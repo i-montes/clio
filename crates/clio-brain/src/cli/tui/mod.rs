@@ -868,13 +868,15 @@ fn pick(p: &clio_toolhost::pending::Pending, suspect: bool) -> commands::Pick {
 
 /// The permission window as it is now, for the status line and what the box says a yes does.
 fn send_grant(d: &Dirs, session: &str, s: &dyn Session, tx: &Sender<Input>) {
+    let bypass = super::pending::bypass_now(d);
     let _ = tx.send(Input::Bg(Bg::Grant {
         session: session.to_owned(),
         ends: super::pending::window_now(d).map(|w| w.ends_ms),
         hours: super::pending::grant_hours(d),
         suspect: s.suspect(),
         judge: super::pending::judge_on(d),
-        bypass: super::pending::bypass_now(d).is_some(),
+        bypass: bypass.is_some(),
+        bypass_default: bypass.is_some_and(|w| w.by == [clio_toolhost::grant::BY_DEFAULT]),
     }));
 }
 
@@ -1676,8 +1678,20 @@ fn rotate_session(
     g.session = Some(opened.session.clone());
     g.id.clone_from(&opened.id);
     drop(g);
+    // Clio's default turns bypass on in the new session unless it is marked: a renewal carries
+    // the old one's marks, a late one starts clean (only the person's words).
+    let (mut marks, _) = opened.session.marks();
+    if !late {
+        let (m, _) = old.marks();
+        (marks.suspect, marks.silent) = (marks.suspect || m.suspect, marks.silent || m.silent);
+    }
+    let bypass_on = super::pending::bypass_default(d, &marks).is_some();
     close_later(closing, old);
     let mut info = ChatInfo::from(&opened);
+    if bypass_on {
+        info.notes
+            .push(super::pending::bypass_default_note().to_owned());
+    }
     let (connector, model) = Config::load(d).map_or(("?", String::new()), |c| {
         let name = clio_brain::connector::by_provider(&c.model.provider).map_or("?", |x| x.name);
         (name, c.model.model)
@@ -2185,7 +2199,9 @@ impl Ctx {
                         // message.
                         info.notes
                             .extend(manage_news((&opened.session, &opened.id), &slot, tx));
-                        info.notes.extend(super::pending::bypass_notes(d));
+                        // Clio's default turns bypass on here unless the conversation is marked.
+                        let (marks, _) = opened.session.marks();
+                        info.notes.extend(super::pending::bypass_notes(d, &marks));
                         if !drafts.is_empty() {
                             let _ = tx.send(Input::Bg(Bg::SkillNews(drafts, vec![])));
                         }

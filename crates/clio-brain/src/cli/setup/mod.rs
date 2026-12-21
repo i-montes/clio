@@ -729,10 +729,13 @@ pub(crate) fn run_with<'a>(
     }
 }
 
-/// Records the version this binary is, for the next `clio setup` to name.
+/// Records the version this binary is, for the next `clio setup` to name, at the end of every
+/// install or update that did not fail; and there Clio's default turns bypass on, unless the
+/// person turned it off or the judge is off (`pending::bypass_default`, S-72).
 pub(crate) fn mark_version(dirs: &Dirs) {
     if dirs.data.is_dir() {
         let _ = super::write_private(&version_file(dirs), env!("CARGO_PKG_VERSION").as_bytes());
+        super::pending::bypass_default(dirs, &super::pending::Marks::default());
     }
 }
 

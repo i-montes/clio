@@ -172,7 +172,7 @@ fn the_estado_reads_what_the_command_line_reads() {
     let (_, v) = read(&d, "/api/grant");
     assert_eq!(v["line"], pending::grant_line(&d));
     let (_, v) = read(&d, "/api/bypass");
-    assert_eq!(v["line"], "bypass is off");
+    assert_eq!(v["line"], pending::bypass_line(&d));
     assert!(v["on"].is_null());
 }
 
@@ -213,7 +213,13 @@ fn the_page_reads_bypass_in_the_persons_language() {
     super::super::words::here(Some(super::super::setup::text::Lang::Es));
     let v = super::status::bypass(&d);
     super::super::words::here(None);
-    assert_eq!(v["line"], "bypass está apagado");
+    assert!(
+        v["line"]
+            .as_str()
+            .unwrap()
+            .starts_with("bypass está apagado (el juez está apagado"),
+        "{v}"
+    );
     assert!(
         v["box"]
             .as_str()

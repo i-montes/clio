@@ -1454,18 +1454,27 @@ fn bypass_on_is_its_box_under_the_approval_timing() {
         rows[i - 1].to_owned()
     };
     assert!(!status(&a).contains("bypass on"), "{}", status(&a));
-    let (a, _) = feed(
-        a,
-        vec![Input::Bg(Bg::Grant {
+    let grant = |bypass_default: bool| {
+        Input::Bg(Bg::Grant {
             session: "sid".into(),
             ends: None,
             hours: 4,
             suspect: false,
             judge: true,
             bypass: true,
-        })],
-    );
+            bypass_default,
+        })
+    };
+    let (a, _) = feed(a, vec![grant(false)]);
     assert!(status(&a).contains("bypass on"), "{}", status(&a));
+    assert!(!status(&a).contains("by default"), "{}", status(&a));
+    // S-72 (2026-12-20): on by Clio's default, the status line says so.
+    let (a, _) = feed(a, vec![grant(true)]);
+    assert!(
+        status(&a).contains("bypass on (by default)"),
+        "{}",
+        status(&a)
+    );
 }
 
 // S-84: the box of `mcp_manage allow` asks to let Clio use one tool without asking each time;

@@ -2029,6 +2029,9 @@ description: "The first conversation with a new person: who they are, connecting
         );
         assert!(flat.contains("Do the same at any step when they do not want to go on."));
         assert!(flat.contains("Clio may offer them bypass now, in the same box as /bypass on"));
+        // S-72 (2026-12-20): bypass is on by default; the offer is only for when it is off.
+        assert!(flat.contains("it is on by default (/bypass off turns it off"));
+        assert!(flat.contains("If bypass is off (no `approvals: bypass on` before their message)"));
         assert!(!flat.contains("offered it now"));
         assert!(
             clio_brain::pi::preprompt::PRESENTATION_ASK.contains(&format!("the entry `{done}`"))

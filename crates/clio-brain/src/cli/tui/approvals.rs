@@ -62,6 +62,8 @@ pub struct Approvals {
     pub judge_off: bool,
     /// Bypass is on: the status line says so, and the card holds only what it never answers.
     pub bypass: bool,
+    /// Bypass is on by Clio's default, not the person's yes: the status line says so.
+    pub bypass_default: bool,
     /// Why bypass leaves each item to the person, by id (`grant::bypass_keeps`), as of the last
     /// check: the box says it.
     pub keeps: std::collections::HashMap<String, String>,
@@ -227,13 +229,13 @@ pub fn checked(app: &mut App, session: &str, waiting: usize, n: u64) {
 
 /// The permission window as the runtime read it: when it ends (wall clock, ms: put on this
 /// chat's clock here, which counts from its start), the hours a yes is worth, whether this
-/// session is `suspect`, whether the judge is on and whether bypass is.
+/// session is `suspect`, whether the judge is on, whether bypass is and by Clio's default.
 pub fn grant_state(
     app: &mut App,
     session: &str,
     ends: Option<i64>,
     hours: u64,
-    (suspect, judge, bypass): (bool, bool, bool),
+    (suspect, judge, bypass, by_default): (bool, bool, bool, bool),
 ) {
     if session != app.chat.session_id {
         return;
@@ -245,6 +247,7 @@ pub fn grant_state(
     a.suspect = suspect;
     a.judge_off = !judge;
     a.bypass = bypass;
+    a.bypass_default = bypass && by_default;
 }
 
 /// What a check offered (`Bg::ChatAsks`): every item of the conversation that waits, less what a
@@ -1317,6 +1320,7 @@ mod tests {
             suspect: false,
             judge: true,
             bypass: false,
+            bypass_default: false,
         })
     }
 
@@ -1782,6 +1786,7 @@ mod tests {
             suspect: false,
             judge: true,
             bypass,
+            bypass_default: false,
         })
     }
 

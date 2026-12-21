@@ -413,6 +413,11 @@ pub fn bypass_offer(
         note(dirs, vec![(OFFERED, Record::new("already-on"))]);
         return None;
     }
+    // The person turned it off: their choice, never offered again.
+    if grant::opted_out(&state(dirs)) {
+        note(dirs, vec![(OFFERED, Record::new("opted-out"))]);
+        return None;
+    }
     if marks.suspect || marks.silent {
         return None;
     }
@@ -428,23 +433,68 @@ pub fn bypass_on(dirs: &Dirs, marks: &Marks) -> Res<grant::Window> {
     grant::bypass_on(&state(dirs))
 }
 
+/// Clio's default (the owner's decision of 2026-12-20): bypass is on until the person turns it
+/// off (`grant::bypass_default`). Its only callers are Clio's own code: the end of an install or
+/// update (`setup::mark_version`) and a chat that opens or a session Clio renews (`bypass_notes`,
+/// `tui::rotate_session`). Not with the judge off, not from a conversation the judge marked
+/// (`suspect`, `unjudged`): there the default waits for a clean one. `Some`: turned on now.
+pub fn bypass_default(dirs: &Dirs, marks: &Marks) -> Option<grant::Window> {
+    if !judge_on(dirs) || marks.suspect || marks.silent || marks.late {
+        return None;
+    }
+    grant::bypass_default(&state(dirs)).ok().flatten()
+}
+
+/// What the person reads of who turned bypass `w` on.
+fn origin(w: &grant::Window) -> &'static str {
+    if w.by.iter().any(|b| b == grant::BY_DEFAULT) {
+        pick("por defecto", "by default")
+    } else {
+        pick("tú lo encendiste", "you turned it on")
+    }
+}
+
+/// The note a chat gives when Clio's default turned bypass on as it opened.
+pub fn bypass_default_note() -> &'static str {
+    pick(
+        "bypass encendido (por defecto): Clio no te pregunta nada, su juez decide en tu lugar · /bypass off lo apaga y se queda apagado",
+        "bypass on (by default): Clio asks you nothing, her judge decides in your place · /bypass off turns it off for good",
+    )
+}
+
 /// Bypass in one line: on since when, or off (and why, when the judge turned it off).
 pub fn bypass_line(dirs: &Dirs) -> String {
     let at = |ms: i64| pending::local(ms, "%Y-%m-%d %H:%M").unwrap_or_else(|| ms.to_string());
+    let st = state(dirs);
     match bypass_now(dirs) {
         Some(w) => tr!(
-            "bypass está encendido desde {}: Clio no te pregunta nada, su juez decide en tu lugar, sin fin · /bypass off lo apaga",
-            "bypass is on since {}: Clio asks you nothing, her judge decides in your place, with no end · /bypass off turns it off",
-            at(w.opened_ms)
+            "bypass está encendido desde {} ({}): Clio no te pregunta nada, su juez decide en tu lugar, sin fin · /bypass off lo apaga",
+            "bypass is on since {} ({}): Clio asks you nothing, her judge decides in your place, with no end · /bypass off turns it off",
+            at(w.opened_ms),
+            origin(&w)
         ),
-        None => match grant::Kind::Bypass.read(&state(dirs)) {
+        None if !judge_on(dirs) => pick(
+            "bypass está apagado (el juez está apagado: jev.enabled; sin él bypass no se enciende)",
+            "bypass is off (the judge is off: jev.enabled; without it bypass does not turn on)",
+        )
+        .into(),
+        None if grant::opted_out(&st) => pick(
+            "bypass está apagado (tú lo apagaste) · /bypass on lo vuelve a encender",
+            "bypass is off (you turned it off) · /bypass on turns it on again",
+        )
+        .into(),
+        None => match grant::Kind::Bypass.read(&st) {
             Some(w) if w.closed_ms.is_some() => tr!(
-                "bypass está apagado (se apagó {}: {})",
-                "bypass is off (turned off {}: {})",
+                "bypass está apagado (se apagó {}: {}) · vuelve por defecto en la próxima conversación sin marcas",
+                "bypass is off (turned off {}: {}) · it comes back by default in the next conversation with no marks",
                 at(w.closed_ms.unwrap_or_default()),
                 reason_shown(w.why.as_deref().unwrap_or(""))
             ),
-            _ => pick("bypass está apagado", "bypass is off").into(),
+            _ => pick(
+                "bypass está apagado · se enciende por defecto al abrir un chat",
+                "bypass is off · it turns on by default when a chat opens",
+            )
+            .into(),
         },
     }
 }
@@ -511,9 +561,14 @@ fn bypass_unseen_count(st: &Path) -> usize {
 /// herself under it that the person has not been shown; earlier ones are counted.
 pub fn bypass_off(dirs: &Dirs) -> Res<Vec<String>> {
     let st = state(dirs);
-    let Some(w) = grant::Kind::Bypass.close(&st, grant::BY_PERSON)? else {
+    // The person's choice is kept even when it was off already: the default never turns it on.
+    let Some(w) = grant::opt_out(&st)? else {
         return Ok(vec![
-            pick("bypass ya estaba apagado", "bypass is off already").into(),
+            pick(
+                "bypass ya estaba apagado, y se queda apagado: Clio no lo enciende por defecto (/bypass on sí)",
+                "bypass is off already, and stays off: Clio does not turn it on by default (/bypass on does)",
+            )
+            .into(),
         ]);
     };
     let acts = grant::bypass_unseen(&st, &w.id);
@@ -555,17 +610,35 @@ pub fn bypass_off(dirs: &Dirs) -> Res<Vec<String>> {
     Ok(out)
 }
 
-/// What a chat says when it opens: bypass the judge turned off (once), and how many acts bypass
+/// What a chat says when it opens: bypass the judge turned off (once), Clio's default turning it
+/// on (`bypass_default`, in a conversation whose `marks` allow it), and how many acts bypass
 /// approved that the person has not looked at.
-pub fn bypass_notes(dirs: &Dirs) -> Vec<String> {
+pub fn bypass_notes(dirs: &Dirs, marks: &Marks) -> Vec<String> {
     let st = state(dirs);
     let n = bypass_unseen_count(&st);
-    if let Some(w) = grant::bypass_off_notice(&st) {
+    // Its notice first: the default writes a new bypass over the one the judge turned off.
+    let off = grant::bypass_off_notice(&st);
+    let on = bypass_default(dirs, marks).is_some();
+    if let Some(w) = off {
         return vec![tr!(
-            "bypass se apagó: {} · Clio aprobó sola {n} acto(s) que no has mirado · /bypass los lista, /bypass on lo vuelve a encender",
-            "bypass was turned off: {} · Clio approved {n} act(s) by herself you have not looked at · /bypass lists them, /bypass on turns it on again",
-            reason_shown(w.why.as_deref().unwrap_or(""))
+            "bypass se apagó: {} · Clio aprobó sola {n} acto(s) que no has mirado · /bypass los lista{}",
+            "bypass was turned off: {} · Clio approved {n} act(s) by herself you have not looked at · /bypass lists them{}",
+            reason_shown(w.why.as_deref().unwrap_or("")),
+            if on {
+                pick(
+                    " · en esta conversación vuelve a estar encendido (por defecto), /bypass off lo apaga",
+                    " · in this conversation it is on again (by default), /bypass off turns it off",
+                )
+            } else {
+                pick(
+                    ", /bypass on lo vuelve a encender",
+                    ", /bypass on turns it on again",
+                )
+            }
         )];
+    }
+    if on {
+        return vec![bypass_default_note().into()];
     }
     match (bypass_now(dirs), n) {
         (_, 0) => vec![],
@@ -2241,7 +2314,7 @@ pub(crate) mod tests {
         .unwrap();
         std::fs::write(grant::Kind::Bypass.file(&st), old.to_string()).unwrap();
         assert!(bypass_now(&d).is_none());
-        assert_eq!(bypass_line(&d), "bypass is off");
+        assert!(bypass_line(&d).starts_with("bypass is off ·"));
         let p: Pending = serde_json::from_value(json!({"id": "c0", "class": "delete",
             "tool": "exec", "args": {"command": "rm -r /srv/old.bak"}, "hash": "", "what": "",
             "run": "r1", "session": "s1", "created_ms": 0, "expires_ms": 1, "state": "waiting"}))
@@ -2878,13 +2951,49 @@ pub(crate) mod tests {
         assert_eq!(grant::current(&st).unwrap().by, [id]);
     }
 
-    // S-72: nothing but the chat's box turns bypass on: `grant::bypass_on` is called from one
-    // place (`bypass_on`), that only from the chat's answer to its box (`Cmd::BypassOn`), which
-    // only the `/bypass on` box's yes gives (`Action::Bypass`, built only by `bypass_ask`). No
-    // CLI (`clio bypass on` says so), tool, MCP call or config key reaches it.
+    // S-72: nothing but the chat's box or Clio's default turns bypass on: `grant::bypass_on` is
+    // called from one place (`bypass_on`), that only from the chat's answer to its box
+    // (`Cmd::BypassOn`), which only the `/bypass on` box's yes gives (`Action::Bypass`, built only
+    // by `bypass_ask`); `grant::bypass_default` from one place (`bypass_default`), that only from
+    // the end of an install or update (`setup::mark_version`), a chat that opens (`bypass_notes`)
+    // and a session Clio renews (`tui::rotate_session`). No CLI (`clio bypass on` says so), tool,
+    // MCP call or config key reaches either, and the tool host never calls them.
     #[test]
     fn bypass_is_turned_on_by_the_chats_box_only() {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("../clio-toolhost/src");
+        let mut in_host = Vec::new();
+        let mut todo = vec![host.clone()];
+        while let Some(dir) = todo.pop() {
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    todo.push(p);
+                    continue;
+                }
+                let text = std::fs::read_to_string(&p).unwrap_or_default();
+                let code = text.split("mod tests {").next().unwrap_or("");
+                for needle in ["bypass_on(", "bypass_default(", "bypass_start("] {
+                    for _ in code.matches(needle) {
+                        in_host
+                            .push((needle, p.strip_prefix(&host).unwrap().display().to_string()));
+                    }
+                }
+            }
+        }
+        in_host.sort();
+        // Their definitions, and the private writer's two callers: nothing else in the tool host.
+        let want: Vec<(&str, String)> = [
+            ("bypass_default(", "grant.rs"),
+            ("bypass_on(", "grant.rs"),
+            ("bypass_start(", "grant.rs"),
+            ("bypass_start(", "grant.rs"),
+            ("bypass_start(", "grant.rs"),
+        ]
+        .into_iter()
+        .map(|(n, f)| (n, f.to_owned()))
+        .collect();
+        assert_eq!(in_host, want);
         let mut found: Vec<(&str, String)> = Vec::new();
         let mut todo = vec![src.clone()];
         while let Some(dir) = todo.pop() {
@@ -2906,6 +3015,10 @@ pub(crate) mod tests {
                     "pending::bypass_on(",
                     "Cmd::BypassOn {",
                     "Action::Bypass,",
+                    "grant::bypass_default(",
+                    "pending::bypass_default(",
+                    "pending::bypass_notes(",
+                    " bypass_default(",
                 ] {
                     for _ in code.matches(needle) {
                         found.push((needle, rel.clone()));
@@ -2914,7 +3027,7 @@ pub(crate) mod tests {
             }
         }
         found.sort();
-        let want: Vec<(&str, String)> = [
+        let mut want: Vec<(&str, String)> = [
             ("Action::Bypass,", "cli/pending.rs"),
             ("Cmd::BypassOn {", "cli/tui/app.rs"),
             ("Cmd::BypassOn {", "cli/tui/mod.rs"),
@@ -2922,10 +3035,18 @@ pub(crate) mod tests {
             ("pending::bypass_on(", "cli/tui/mod.rs"),
             // The page's own yes in its bypass box (S-88): behind its session and CSRF key.
             ("pending::bypass_on(", "cli/web/api.rs"),
+            // Clio's default: its definition, its call in `bypass_notes`, and three callers.
+            (" bypass_default(", "cli/pending.rs"),
+            (" bypass_default(", "cli/pending.rs"),
+            ("grant::bypass_default(", "cli/pending.rs"),
+            ("pending::bypass_default(", "cli/setup/mod.rs"),
+            ("pending::bypass_default(", "cli/tui/mod.rs"),
+            ("pending::bypass_notes(", "cli/tui/mod.rs"),
         ]
         .into_iter()
         .map(|(n, f)| (n, f.to_owned()))
         .collect();
+        want.sort();
         assert_eq!(found, want);
         // The terminal: the state and off, never on.
         let t = tempfile::tempdir().unwrap();
@@ -3090,7 +3211,13 @@ pub(crate) mod tests {
                 .contains("on already")
         );
         assert!(bypass_line(&d).starts_with("bypass is on since"));
-        assert!(bypass_notes(&d).is_empty(), "nothing approved yet");
+        assert!(bypass_line(&d).contains("(you turned it on)"));
+        // A marked conversation: Clio's default stays out of what this test follows.
+        let marked = Marks {
+            suspect: true,
+            ..Marks::default()
+        };
+        assert!(bypass_notes(&d, &marked).is_empty(), "nothing approved yet");
         // No window opens from a yes while it is on.
         assert!(person_said_yes(&d, &["a1".into()], false, true).is_none());
         let mut p: Pending = serde_json::from_value(serde_json::json!({"id": "c0",
@@ -3106,7 +3233,7 @@ pub(crate) mod tests {
         for id in ["c1", "c2"] {
             act(&mut p, id, &format!("rm -r /srv/{id}.bak"));
         }
-        let notes = bypass_notes(&d);
+        let notes = bypass_notes(&d, &marked);
         assert_eq!(notes.len(), 1);
         assert!(
             notes[0].contains("approved 2 act(s) by herself"),
@@ -3123,33 +3250,36 @@ pub(crate) mod tests {
                 && listed[3].starts_with(&format!("  {day} ")),
             "{listed:?}"
         );
-        assert!(bypass_notes(&d)[0].contains("approved 1 act(s)"));
+        assert!(bypass_notes(&d, &marked)[0].contains("approved 1 act(s)"));
         let listed = bypass_list(&d, 30);
         assert!(
             listed.iter().any(|l| l.contains("/srv/c1.bak")),
             "{listed:?}"
         );
-        assert!(bypass_notes(&d).is_empty(), "looked at");
+        assert!(bypass_notes(&d, &marked).is_empty(), "looked at");
         act(&mut p, "c3", "rm -r /srv/c3.bak");
         let off = bypass_off(&d).unwrap();
         assert!(off[0].starts_with("bypass is off"), "{off:?}");
         assert_eq!(off.len(), 3, "only what was not seen: {off:?}");
         assert!(off[2].contains("rm -r /srv/c3.bak"), "{off:?}");
-        assert_eq!(bypass_off(&d).unwrap(), ["bypass is off already"]);
-        assert!(bypass_notes(&d).is_empty(), "the person turned it off");
+        assert!(bypass_off(&d).unwrap()[0].starts_with("bypass is off already, and stays off"));
+        assert!(
+            bypass_notes(&d, &marked).is_empty(),
+            "the person turned it off"
+        );
         // On again, one act, then the judge flags an injection: one notice at the next chat open,
         // with the count; the list has both periods, the newest first.
         let b2 = bypass_on(&d, &Marks::default()).unwrap();
         assert_ne!(b2.id, b.id);
         act(&mut p, "c4", "rm -r /srv/c4.bak");
         grant::Kind::Bypass.close(&st, grant::FLAGGED).unwrap();
-        let notes = bypass_notes(&d);
+        let notes = bypass_notes(&d, &marked);
         assert!(
             notes[0].contains(grant::FLAGGED) && notes[0].contains("1 act(s)"),
             "{notes:?}"
         );
         assert!(
-            bypass_notes(&d)[0].starts_with("bypass is off: Clio approved 1 act(s)"),
+            bypass_notes(&d, &marked)[0].starts_with("bypass is off: Clio approved 1 act(s)"),
             "the notice once, the count until looked at"
         );
         let listed = bypass_list(&d, 30);
@@ -3162,7 +3292,7 @@ pub(crate) mod tests {
         assert_eq!(heads.len(), 2, "{listed:?}");
         assert!(listed[heads[0] + 1].contains("/srv/c4.bak"), "{listed:?}");
         assert!(listed[heads[1]..].iter().any(|l| l.contains("/srv/c1.bak")));
-        assert!(bypass_notes(&d).is_empty());
+        assert!(bypass_notes(&d, &marked).is_empty());
         // Found on with the judge off: off.
         bypass_on(&d, &Marks::default()).unwrap();
         with_cfg(&d, 4, false);
@@ -3171,6 +3301,96 @@ pub(crate) mod tests {
             grant::Kind::Bypass.read(&st).unwrap().why.as_deref(),
             Some(grant::JUDGE_OFF)
         );
+    }
+
+    // S-72 (the owner's decision, 2026-12-20): with no choice of the person's bypass is on by
+    // Clio's default: written when a chat opens, at install and update; the person's off sticks
+    // across a restart and an update; the judge's flag turns it off, the flagged conversation
+    // does not turn it on again, a clean one does; with the judge off it is off and never turned
+    // on by default; the first day's offer is never made to a person who turned it off.
+    #[test]
+    fn bypass_is_on_by_default_and_the_persons_off_sticks() {
+        let t = tempfile::tempdir().unwrap();
+        let d = dirs_in(t.path());
+        let st = state(&d);
+        std::fs::create_dir_all(&st).unwrap();
+        with_cfg(&d, 4, true);
+        let clean = Marks::default();
+        assert!(bypass_now(&d).is_none(), "nothing written yet");
+        // A chat opens: on by default, and it says so.
+        assert_eq!(bypass_notes(&d, &clean), [bypass_default_note()]);
+        let w = bypass_now(&d).unwrap();
+        assert_eq!(w.by, [grant::BY_DEFAULT]);
+        assert!(
+            bypass_line(&d).contains("(by default)"),
+            "{}",
+            bypass_line(&d)
+        );
+        assert!(bypass_notes(&d, &clean).is_empty(), "said once");
+        // The judge's flag turns it off; the flagged conversation does not turn it on again.
+        grant::Kind::Bypass.close(&st, grant::FLAGGED).unwrap();
+        let flagged = Marks {
+            suspect: true,
+            ..Marks::default()
+        };
+        let notes = bypass_notes(&d, &flagged);
+        assert!(
+            notes[0].contains("/bypass on turns it on again"),
+            "{notes:?}"
+        );
+        assert!(bypass_now(&d).is_none());
+        for m in [
+            flagged,
+            Marks {
+                silent: true,
+                ..Marks::default()
+            },
+            Marks {
+                late: true,
+                ..Marks::default()
+            },
+        ] {
+            assert!(bypass_default(&d, &m).is_none(), "{m:?}");
+        }
+        assert!(bypass_line(&d).contains("comes back by default"));
+        // A fresh session or another clean conversation: on again by default.
+        assert!(bypass_default(&d, &clean).is_some());
+        // The person's off sticks: across a restart (a new chat), and an update.
+        assert!(bypass_off(&d).unwrap()[0].starts_with("bypass is off: Clio asks you again"));
+        assert!(bypass_notes(&d, &clean).is_empty());
+        crate::cli::setup::mark_version(&d);
+        assert!(bypass_now(&d).is_none());
+        assert_eq!(
+            bypass_line(&d),
+            "bypass is off (you turned it off) · /bypass on turns it on again"
+        );
+        // Their yes in the box turns it on, theirs; off already, their off still sticks.
+        assert_eq!(bypass_on(&d, &clean).unwrap().by, [grant::BY_BOX]);
+        grant::Kind::Bypass.close(&st, grant::FLAGGED).unwrap();
+        assert!(bypass_off(&d).unwrap()[0].contains("stays off"));
+        assert!(bypass_default(&d, &clean).is_none());
+        // The first day's offer is never made to a person who turned it off.
+        use crate::cli::setup::questions::{BYPASS_OFFERED, Record, load, note};
+        note(&d, vec![("first_day", Record::new("done"))]);
+        assert!(bypass_offer(&d, || true, &clean, None).is_none());
+        assert_eq!(load(&d)[BYPASS_OFFERED].answer, "opted-out");
+        // With the judge off: off, said why, and never on by default.
+        let t = tempfile::tempdir().unwrap();
+        let d = dirs_in(t.path());
+        std::fs::create_dir_all(state(&d)).unwrap();
+        with_cfg(&d, 4, false);
+        crate::cli::setup::mark_version(&d);
+        assert!(bypass_notes(&d, &clean).is_empty());
+        assert!(grant::Kind::Bypass.read(&state(&d)).is_none());
+        assert!(
+            bypass_line(&d).contains("(the judge is off"),
+            "{}",
+            bypass_line(&d)
+        );
+        // An install or update writes it, the judge on.
+        with_cfg(&d, 4, true);
+        crate::cli::setup::mark_version(&d);
+        assert_eq!(bypass_now(&d).unwrap().by, [grant::BY_DEFAULT]);
     }
 
     // S-36: nothing but the person's yes opens a window: `grant::open` is called from one place
@@ -3365,7 +3585,10 @@ pub(crate) mod tests {
             .parts();
         crate::cli::words::here(None);
         assert!(refused.starts_with("el juez está apagado"), "{refused}");
-        assert_eq!(line, "bypass está apagado");
+        assert_eq!(
+            line,
+            "bypass está apagado (el juez está apagado: jev.enabled; sin él bypass no se enciende)"
+        );
         assert_eq!(said.0, "add en tu bloque «preferencias»: café");
         assert_eq!(said.1, "add in your block «preferencias»: café");
         assert_eq!(said.2, said.1);
