@@ -84,6 +84,7 @@ fn propose(link: &MemoryLink, scope: ScopeId, origin: MOrigin, text: &str) -> i6
             valid_to: None,
             title: None,
             category: None,
+            channel: None,
         })
         .unwrap()
         .memory
@@ -368,6 +369,11 @@ struct Host {
 impl Host {
     /// `clio toolhost` with the memory flags given; `None` for the loose binary's behaviour.
     fn start(w: &World, memory: &[&str]) -> Self {
+        Self::start_with(w, memory, &[])
+    }
+
+    /// The same, with these variables in its environment (as `clio` starts it).
+    fn start_with(w: &World, memory: &[&str], env: &[(&str, &str)]) -> Self {
         let sock = w.root.join(format!("sock{}", memory.len()));
         let (work, scratch, run) = (
             w.root.join("work"),
@@ -392,6 +398,7 @@ impl Host {
             .args(memory)
             .env_clear()
             .env("HOME", &w.root)
+            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -488,6 +495,28 @@ fn the_real_service_serves_the_memory_only_when_it_was_given_one() {
     let r = h.call("memory_search", json!({ "query": WORD }));
     assert_eq!(r["ok"], false, "{r}");
     assert_eq!(r["decision"]["outcome"], "deny", "{r}");
+}
+
+// The channel comes from `clio`, in the service's environment: what the session saves carries it.
+#[test]
+fn the_real_service_saves_in_the_channel_clio_gives_it() {
+    let w = world();
+    seed(&w);
+    let data = w.data.display().to_string();
+    let mut h = Host::start_with(
+        &w,
+        &["--memory-data", &data],
+        &[(clio_brain::memory_link::CHANNEL_ENV, "contador")],
+    );
+    let r = h.call(
+        "memory_save",
+        json!({"title": "IVA", "text": "el IVA es del 19 por ciento",
+               "category": "config", "kind": "semantic"}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    drop(h);
+    let (rows, _) = open(&w).search("IVA", 3).unwrap();
+    assert_eq!(rows[0].channel.as_deref(), Some("contador"));
 }
 
 // ---- proposals (stage 2) ----
@@ -1049,6 +1078,7 @@ fn a_memory_file_of_the_old_schema_is_upgraded_when_it_is_first_read() {
         c.execute_batch(
             "DROP INDEX memories_episode; DROP TABLE pins; DROP TABLE reviews; DROP TABLE relations;
              ALTER TABLE memories DROP COLUMN title; ALTER TABLE memories DROP COLUMN category;
+             DROP INDEX memories_channel; ALTER TABLE memories DROP COLUMN channel;
              PRAGMA user_version = 1;",
         )
         .unwrap();
@@ -1061,7 +1091,39 @@ fn a_memory_file_of_the_old_schema_is_upgraded_when_it_is_first_read() {
         .unwrap()
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 2);
+    assert_eq!(v, 3);
+}
+
+// Schema 3 adds the channel: the file every install has now (schema 2) is upgraded the first time
+// Clio reads it, keeps what it had, and what it had has no channel (the main one's).
+#[test]
+fn a_memory_file_of_schema_2_gains_the_channel_when_it_is_first_read() {
+    let w = world();
+    let mine = open(&w).remember("Marta vive en Medellín", None).unwrap();
+    let path = MemoryLink::db_path(&w.data);
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(
+            "DROP INDEX memories_channel; ALTER TABLE memories DROP COLUMN channel;
+             PRAGMA user_version = 2;",
+        )
+        .unwrap();
+    }
+    let link = MemoryLink::open_read(&w.data, &EmbedModel::none())
+        .unwrap()
+        .expect("read after the upgrade");
+    let row = link.get(mine).unwrap();
+    assert_eq!(row.content, "Marta vive en Medellín");
+    assert_eq!(row.owner(), clio_brain::memory_link::MAIN_CHANNEL);
+    drop(link);
+    let v: i64 = rusqlite::Connection::open(&path)
+        .unwrap()
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(v, 3);
+    // The tool host's port reads it too, from a channel.
+    let port = LinkPort::new(&w.data, &[]).in_channel(Some("principal".into()));
+    assert_eq!(MemoryPort::get(&port, mine.0).unwrap().text, row.content);
 }
 
 // ---- projects, the person's and the lessons (spec 2026-11-04-memory-engram-design.md) ----
@@ -1579,6 +1641,7 @@ fn what_is_past_its_review_cycle_says_so_and_comes_up_in_the_context() {
             valid_to: None,
             title: Some("Puerto".into()),
             category: Some(Category::Config),
+            channel: None,
         };
         let old = e.propose(p.clone()).unwrap().memory;
         p.content = "el servidor usa TLS".into();
@@ -1607,6 +1670,7 @@ fn what_is_past_its_review_cycle_says_so_and_comes_up_in_the_context() {
                 valid_to: None,
                 title: None,
                 category: None,
+                channel: None,
             })
             .unwrap();
         }
@@ -2343,4 +2407,180 @@ fn a_text_of_another_block_is_refused() {
     // Adding the same entry to its own block again changes nothing.
     link.block_add("identidad", "Eres Clio").unwrap();
     assert_eq!(texts(&link, "identidad"), ["Eres Clio", "Hablas claro"]);
+}
+
+// ---------------------------------------------------------------- channels (plan 2026-12-20, phase 4)
+
+fn in_channel(w: &World, channel: &str) -> LinkPort {
+    LinkPort::new(&w.data, &[]).in_channel(Some(channel.into()))
+}
+
+fn channel_of(w: &World, id: i64) -> Option<String> {
+    open(w).get(clio_memory::MemoryId(id)).unwrap().channel
+}
+
+fn fact(text: &str) -> clio_toolhost::ProposalDraft {
+    draft(text, ProposalKind::Semantic)
+}
+
+// What a channel saves says so (its name as clio-memory keeps it); a correction, the main
+// channel's or the person's, keeps the channel of the memory it corrects; another agent's port (no
+// channel) writes as before channels.
+#[test]
+fn what_a_channel_saves_carries_it_and_a_correction_keeps_it() {
+    let w = world();
+    let contador = in_channel(&w, "Contador");
+    let id = ask(
+        &contador,
+        "las facturas van el día 5",
+        ProposalKind::Semantic,
+    )
+    .unwrap()
+    .id;
+    assert_eq!(channel_of(&w, id).as_deref(), Some("contador"));
+    let main = in_channel(&w, "principal");
+    let new = MemoryPort::update(
+        &main,
+        id,
+        &fact("las facturas van el día 6"),
+        "s",
+        &judging(false),
+    )
+    .unwrap()
+    .id;
+    assert_ne!(new, id);
+    assert_eq!(channel_of(&w, new).as_deref(), Some("contador"));
+    let again = open(&w)
+        .update_as_person(
+            clio_memory::MemoryId(new),
+            "las facturas van el día 7",
+            None,
+            None,
+        )
+        .unwrap()
+        .memory;
+    assert_eq!(channel_of(&w, again.0).as_deref(), Some("contador"));
+    let plain = ask(&port(&w), "otro dato", ProposalKind::Semantic)
+        .unwrap()
+        .id;
+    assert_eq!(channel_of(&w, plain), None);
+}
+
+// A channel other than the main one corrects, forgets and merges only its own: what the main
+// channel wrote, and what was written without a channel (the main one's), it leaves as it is. The
+// main channel changes anyone's.
+#[test]
+fn another_channel_does_not_change_what_the_main_one_wrote() {
+    let w = world();
+    let main = in_channel(&w, "principal");
+    let mains = ask(&main, "Iván usa Linux", ProposalKind::Semantic)
+        .unwrap()
+        .id;
+    let nobodys = open(&w).remember("Marta vive en Medellín", None).unwrap().0;
+    let contador = in_channel(&w, "contador");
+    let own = ask(
+        &contador,
+        "el IVA es del 19 por ciento",
+        ProposalKind::Semantic,
+    )
+    .unwrap()
+    .id;
+    let count = || open(&w).counts().unwrap();
+    let before = count();
+    for id in [mains, nobodys] {
+        let e =
+            MemoryPort::update(&contador, id, &fact("cambiado"), "s", &judging(false)).unwrap_err();
+        assert!(e.contains("principal"), "{e}");
+        let e = MemoryPort::forget(&contador, id, &judging(false)).unwrap_err();
+        assert!(e.contains("principal"), "{e}");
+        let e = MemoryPort::consolidate(
+            &contador,
+            &[own, id],
+            &fact("uno solo"),
+            "s",
+            &judging(false),
+        )
+        .unwrap_err();
+        assert!(e.contains("principal"), "{e}");
+        let link = open(&w).with_channel(Some("contador"));
+        assert!(link.forget_as_agent(clio_memory::MemoryId(id)).is_err());
+        drop(link);
+        assert_eq!(state_of(&w, id), State::Active);
+    }
+    assert_eq!(count(), before, "nothing was saved or forgotten");
+    let own = MemoryPort::update(
+        &contador,
+        own,
+        &fact("el IVA es del 16 por ciento"),
+        "s",
+        &judging(false),
+    )
+    .unwrap()
+    .id;
+    MemoryPort::forget(&main, own, &judging(false)).unwrap();
+    MemoryPort::forget(&main, nobodys, &judging(false)).unwrap();
+    assert_eq!(
+        (state_of(&w, own), state_of(&w, nobodys)),
+        (State::Quarantine, State::Quarantine)
+    );
+}
+
+// A search reads every channel, the session's own first.
+#[test]
+fn a_channel_finds_its_own_first() {
+    let w = world();
+    let mains = ask(
+        &in_channel(&w, "principal"),
+        "el xilofono rojo",
+        ProposalKind::Semantic,
+    )
+    .unwrap()
+    .id;
+    let theirs = ask(
+        &in_channel(&w, "contador"),
+        "el xilofono azul",
+        ProposalKind::Semantic,
+    )
+    .unwrap()
+    .id;
+    let found = |c: &str| -> Vec<i64> {
+        MemoryPort::search(&in_channel(&w, c), "xilofono", 5)
+            .unwrap()
+            .items
+            .iter()
+            .map(|i| i.id)
+            .collect()
+    };
+    assert_eq!(found("principal"), [mains, theirs]);
+    assert_eq!(found("contador"), [theirs, mains]);
+}
+
+// The context starts with the last summary of the session's own channel, however much the others
+// wrote since; for the main channel, one written without a channel is its own too. Without a
+// channel it is the newest, whoever's, as before channels.
+#[test]
+fn the_context_starts_with_the_channels_own_summary() {
+    let w = world();
+    let summary = |p: &LinkPort, text: &str| {
+        MemoryPort::propose(p, &draft(text, ProposalKind::Session), "s", &judging(false))
+            .unwrap()
+            .id
+    };
+    let first = |p: &LinkPort| MemoryPort::context(p).unwrap()[0].id;
+    let (main, contador) = (in_channel(&w, "principal"), in_channel(&w, "contador"));
+    let nobodys = summary(&port(&w), "Objetivo: antes de los canales");
+    let theirs = summary(&contador, "Objetivo: las facturas de diciembre");
+    assert_eq!((first(&main), first(&contador)), (nobodys, theirs));
+    let mains = summary(&main, "Objetivo: el tablero de tareas");
+    for i in 0..31 {
+        ask(
+            &contador,
+            &format!("factura número {i} pagada"),
+            ProposalKind::Semantic,
+        )
+        .unwrap();
+    }
+    assert_eq!((first(&main), first(&contador)), (mains, theirs));
+    let newest = summary(&contador, "Objetivo: cerrar el año");
+    assert_eq!(first(&port(&w)), newest);
 }

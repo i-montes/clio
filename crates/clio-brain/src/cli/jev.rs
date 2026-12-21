@@ -195,6 +195,8 @@ pub struct MemoryRecall {
     model: Arc<EmbedModel>,
     /// The session's project: its memories are read with the person's and the lessons.
     project: Option<String>,
+    /// The session's channel: its memories come first.
+    channel: &'static str,
 }
 
 impl MemoryRecall {
@@ -206,12 +208,13 @@ impl MemoryRecall {
                 EmbedModel::with_dirs(model_dirs.to_vec()),
             ),
             project: project.map(str::to_owned),
+            channel: clio_brain::memory_link::session_channel(),
         }
     }
 
     fn with_link<T>(&self, f: impl FnOnce(&MemoryLink) -> Option<T>) -> Option<T> {
         match MemoryLink::open_read_in(&self.data, &self.model, self.project.as_deref()) {
-            Ok(Some(link)) => f(&link),
+            Ok(Some(link)) => f(&link.with_channel(Some(self.channel))),
             _ => None,
         }
     }
@@ -791,6 +794,36 @@ mod tests {
             ]
         );
         assert!(fixed.iter().all(|c| c.person));
+    }
+
+    // What the chat recalls for a message is the session channel's first (`principal`: what was
+    // written without a channel too), even when another channel's matches better.
+    #[test]
+    fn recall_puts_the_sessions_channel_first() {
+        use clio_brain::memory_link::{Draft, Place};
+        let tmp = tempfile::tempdir().unwrap();
+        let save = |channel: Option<&str>, text: &str| {
+            MemoryLink::open_write(tmp.path(), &EmbedModel::none())
+                .unwrap()
+                .with_channel(channel)
+                .save_as_agent(
+                    &Draft::plain(text, clio_memory::MemoryType::Semantic),
+                    "s",
+                    Place::Personal,
+                    false,
+                )
+                .unwrap()
+                .memory
+                .0
+        };
+        let mains = save(None, "el xilofono");
+        let theirs = save(Some("contador"), "el xilofono rojo");
+        let ids: Vec<i64> = MemoryRecall::new(tmp.path(), &[], None)
+            .candidates("xilofono rojo", 5)
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids, [mains, theirs]);
     }
 
     // S-72: the first day is over when «preferencias» holds the skill's last entry, said with or

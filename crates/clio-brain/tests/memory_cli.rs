@@ -573,6 +573,7 @@ fn text_from_the_memory_file_never_reaches_the_terminal_raw() {
                 valid_to: None,
                 title: None,
                 category: None,
+                channel: None,
             })
             .unwrap();
     }
@@ -716,6 +717,7 @@ fn projects_review_due_reviewed_and_timeline() {
                 valid_to: None,
                 title: Some("Puerto".into()),
                 category: Some(Category::Config),
+                channel: None,
             })
             .unwrap()
             .memory
@@ -819,6 +821,7 @@ fn a_hostile_title_never_reaches_the_terminal_raw() {
         valid_to: None,
         title: Some("\u{1b}]0;pwned\u{7}\u{1b}[31mrojo\nfalso".into()),
         category: None,
+        channel: None,
     })
     .unwrap()
     .memory;
@@ -843,6 +846,7 @@ fn the_doctor_does_not_upgrade_an_old_memory_file() {
         c.execute_batch(
             "DROP INDEX memories_episode; DROP TABLE pins; DROP TABLE reviews; DROP TABLE relations;
              ALTER TABLE memories DROP COLUMN title; ALTER TABLE memories DROP COLUMN category;
+             DROP INDEX memories_channel; ALTER TABLE memories DROP COLUMN channel;
              PRAGMA user_version = 1;",
         )
         .unwrap();

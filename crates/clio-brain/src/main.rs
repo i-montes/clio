@@ -198,7 +198,11 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
             let project = std::env::var("CLIO_MEMORY_PROJECT")
                 .ok()
                 .and_then(clio_brain::project::checked);
-            let mut port = clio_brain::memory_port::LinkPort::new(data, model).in_project(project);
+            // And the channel, also from `clio` (`CLIO_MEMORY_CHANNEL`).
+            let channel = std::env::var(clio_brain::memory_link::CHANNEL_ENV).ok();
+            let mut port = clio_brain::memory_port::LinkPort::new(data, model)
+                .in_project(project)
+                .in_channel(channel);
             // Only when `clio` started this service with Jev on: it then decides what becomes of
             // each proposal; without it every proposal waits for the person.
             if let Some(judge) = cli::jev::judge_from_env() {

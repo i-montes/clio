@@ -565,6 +565,10 @@ impl SessionSource for LocalSource {
         if let Some(p) = &project {
             service_env.push(("CLIO_MEMORY_PROJECT".into(), p.clone()));
         }
+        service_env.push((
+            clio_brain::memory_link::CHANNEL_ENV.into(),
+            clio_brain::memory_link::session_channel().into(),
+        ));
         // 2. the toolhost
         let exe = std::env::current_exe().map_err(text)?;
         // The service has Pi's HOME, so it cannot find the vector model by itself.

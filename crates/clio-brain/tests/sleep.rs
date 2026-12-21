@@ -84,6 +84,7 @@ fn row(id: i64, text: &str) -> MemoryRow {
         supersedes: None,
         title: None,
         category: None,
+        channel: None,
     }
 }
 
@@ -283,6 +284,7 @@ fn seed(data: &Path) -> (MemoryId, MemoryId) {
             valid_to: None,
             title: None,
             category: None,
+            channel: None,
         })
         .unwrap()
         .memory

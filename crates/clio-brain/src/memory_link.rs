@@ -44,6 +44,15 @@ pub const PERSON_NAME: &str = "persona";
 /// Refusals a close lists one by one.
 const MAX_REJECTED: usize = 20;
 
+pub use clio_memory::MAIN_CHANNEL;
+pub use clio_memory::agent::memory::{CHANNEL_ENV, channel_name};
+
+/// The channel of a Clio session. There are no other channels yet (phase 5 of
+/// `2026-12-20-canales-y-tareas.md`): every session is the main one.
+pub fn session_channel() -> &'static str {
+    MAIN_CHANNEL
+}
+
 pub const SCOPE: &str = "clio";
 pub const DB_FILE: &str = "memory.db";
 /// Tokens for what is recalled (each fixed block has its own budget).
@@ -298,6 +307,9 @@ pub struct MemoryLink {
     writable: bool,
     embeddings: bool,
     embed_error: Option<String>,
+    /// The channel of the session (`with_channel`): none for the person's own commands and for
+    /// other agents.
+    channel: Option<String>,
 }
 
 fn private_dir(dir: &Path) -> Res<()> {
@@ -423,6 +435,7 @@ impl MemoryLink {
             writable: true,
             embeddings,
             embed_error,
+            channel: None,
         }
         .with_others())
     }
@@ -488,9 +501,17 @@ impl MemoryLink {
                 writable: false,
                 embeddings,
                 embed_error,
+                channel: None,
             }
             .with_others(),
         ))
+    }
+
+    /// In channel `channel` (cleaned as clio-memory cleans it; one with nothing left is none).
+    #[must_use]
+    pub fn with_channel(mut self, channel: Option<&str>) -> Self {
+        self.channel = channel.and_then(channel_name);
+        self
     }
 
     pub fn engine(&self) -> &Engine {
@@ -712,6 +733,7 @@ impl MemoryLink {
             valid_to: None,
             title: None,
             category: None,
+            channel: self.channel.clone(),
         });
         match r {
             Ok(o) => rep.saved.push(Saved {
@@ -777,13 +799,15 @@ impl MemoryLink {
     ) -> Res<Outcome> {
         self.need_write()?;
         let row = self.get(old)?;
+        self.may_change(&row)?;
         let place = self
             .place_of(row.scope)
             .ok_or("that memory is not from this place")?;
         let mut p = self.agent_proposal(draft, session, place, tainted);
-        // In the old one's own scope (another project's, too) and of its kind.
+        // In the old one's own scope (another project's, too), of its kind and of its channel.
         p.scope = row.scope;
         p.kind = row.kind;
+        p.channel = row.channel;
         let o = self.engine.replace(old, p).map_err(|e| explain(&e))?;
         if o.kind == OpKind::Update {
             // Best effort: the correction is made; a relation that does not follow is a note lost.
@@ -877,10 +901,29 @@ impl MemoryLink {
     /// record kept; the person's revert brings it back.
     pub fn forget_as_agent(&self, id: MemoryId) -> Res<OpId> {
         self.need_write()?;
-        self.get(id)?; // only a memory of this link's places
+        self.may_change(&self.get(id)?)?; // only a memory of this link's places
         self.engine
             .forget(id, self.actors.agente, "forgotten by the agent")
             .map_err(|e| explain(&e))
+    }
+
+    /// Whether this session may correct, forget or merge `row` (as clio-memory's agent decides): not
+    /// another channel's (one without a channel is the main one's), unless the session is the main
+    /// channel or has none.
+    pub fn may_change(&self, row: &MemoryRow) -> Res<()> {
+        match self.channel.as_deref() {
+            Some(own) if own != MAIN_CHANNEL && own != row.owner() => Err(format!(
+                "m{} is channel {}'s: it is corrected or forgotten from channel {MAIN_CHANNEL}",
+                row.id.0,
+                row.owner()
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether `row` is this session's channel's (every memory is, for a session without one).
+    pub fn is_own(&self, row: &MemoryRow) -> bool {
+        self.channel.as_deref().is_none_or(|own| row.owner() == own)
     }
 
     /// The session of an agent's proposal as it is stored.
@@ -929,6 +972,7 @@ impl MemoryLink {
                 .map(|t| clip(&clean_text(t), TITLE_CHARS))
                 .filter(|t| !t.is_empty()),
             category: draft.category,
+            channel: self.channel.clone(),
         }
     }
 
@@ -959,6 +1003,7 @@ impl MemoryLink {
             valid_to: None,
             title: None,
             category: None,
+            channel: None,
         };
         match old {
             Some(old) => self.engine.replace(old, p),
@@ -1179,6 +1224,8 @@ impl MemoryLink {
                 .map(|t| clip(&clean_text(t), TITLE_CHARS))
                 .filter(|t| !t.is_empty()),
             category,
+            // The person's correction stays with the channel of what it corrects.
+            channel: row.channel,
         };
         let o = self.engine.replace(old, p).map_err(|e| explain(&e))?;
         if o.kind == OpKind::Update {
@@ -1637,6 +1684,8 @@ impl MemoryLink {
                 limit,
                 ..SearchOpts::default()
             },
+            // Every channel's, the session's own first.
+            prefer_channel: self.channel.clone(),
             ..RecallOpts::default()
         };
         let r = self

@@ -45,6 +45,7 @@ fn seed(data: &Path, with_agent: bool) -> i64 {
                 valid_to: None,
                 title: None,
                 category: None,
+                channel: None,
             })
             .unwrap();
     }
@@ -160,6 +161,7 @@ fn propose(link: &MemoryLink, scope: ScopeId, origin: MOrigin, text: &str) -> i6
             valid_to: None,
             title: None,
             category: None,
+            channel: None,
         })
         .unwrap()
         .memory
