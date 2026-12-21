@@ -164,6 +164,9 @@ impl ToolHost {
                     return no("channels/not-asked", NOT_ASKED_CREATE);
                 }
                 let (purpose, brief) = (arg("purpose").unwrap_or(""), arg("brief").unwrap_or(""));
+                if purpose.is_empty() {
+                    return no("channels/limit", "say what the channel is for (purpose)");
+                }
                 if let Err(why) = channels::check_text(name, purpose, brief) {
                     return no("channels/limit", &why);
                 }

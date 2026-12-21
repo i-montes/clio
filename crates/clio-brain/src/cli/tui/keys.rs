@@ -100,6 +100,8 @@ pub enum Act {
     Memory,
     Promote,
     Archive,
+    /// Renames the channel chosen in the drawer.
+    Rename,
     Copy,
     Delete,
     Useful,
@@ -198,6 +200,7 @@ fn spanish(what: &str) -> Option<&'static str> {
         "previous word" => "palabra anterior",
         "quit" => "salir",
         "redraw" => "redibujar",
+        "rename" => "renombrar",
         "refresh" => "actualizar",
         "repeat" => "repetir",
         "search" => "buscar",
@@ -837,9 +840,11 @@ const SESSIONS: &[Bind] = &[
         "last",
         false,
     ),
-    // The drawer's foot shows these three.
+    // The drawer's foot shows these, for the entry chosen.
     b(&[ENTER], Act::Open, "Enter", "open", false),
     b(&[Char('n')], Act::New, "n", "new", false),
+    b(&[Char('e')], Act::Rename, "e", "rename", false),
+    b(&[Char('a')], Act::Archive, "a", "archive", false),
     b(&[Char('x')], Act::Delete, "x", "delete", false),
     b(&[ESC, CTRL_S, F2], Act::Back, "Esc Ctrl-S", "close", true),
     b(&[Char('r')], Act::Refresh, "r", "refresh", false),
@@ -1212,7 +1217,10 @@ mod tests {
                             && bind.act == Act::Back;
                         // `a` is "apply" on a run and "archive" on a memory: the same verb of
                         // accepting a decision, on the one screen that has no runs to apply.
-                        let archive = *c == 'a' && ctx == Ctx::Memory && bind.act == Act::Archive;
+                        // So is a channel in the drawer.
+                        let archive = *c == 'a'
+                            && matches!(ctx, Ctx::Memory | Ctx::Sessions)
+                            && bind.act == Act::Archive;
                         assert!(
                             bind.act == *act || toggle || archive,
                             "{ctx:?}: {c:?} is {:?}, elsewhere {act:?}",
@@ -1300,7 +1308,7 @@ mod tests {
             (Ctx::Help, "Help"),
             (Ctx::Memory, "Memory"),
             (Ctx::MemoryFilter, "Memory, typing the search"),
-            (Ctx::Sessions, "Chat, with the sessions open (Ctrl-S)"),
+            (Ctx::Sessions, "Chat, with the drawer open (Ctrl-S)"),
             (Ctx::Chat, "Chat, idle"),
             (Ctx::ChatRun, "Chat, the agent works"),
         ];

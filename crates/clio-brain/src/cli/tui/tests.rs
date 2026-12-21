@@ -1741,7 +1741,7 @@ fn a_delete_never_comes_over_a_set_aside_question_nor_while_the_chat_is_busy() {
             _ => a.answering = 1,
         }
         a.screen = Screen::Sessions;
-        a.sessions.sel = 2;
+        super::tests_gallery::choose(&mut a, "/s/2_otra.jsonl");
         let (a, cmds) = feed(a, vec![ch('x')]);
         assert!(cmds.is_empty() && a.flash.is_some(), "{busy}: {cmds:?}");
         // A plan asked before it began is dropped when it comes.
@@ -1774,7 +1774,7 @@ fn a_delete_never_comes_over_a_set_aside_question_nor_while_the_chat_is_busy() {
 fn a_question_queued_behind_another_dialog_shows_when_it_closes() {
     let mut a = host_chat();
     a.screen = Screen::Sessions;
-    a.sessions.sel = 2;
+    super::tests_gallery::choose(&mut a, "/s/2_otra.jsonl");
     let (a, _) = feed(
         a,
         vec![
@@ -1827,7 +1827,7 @@ fn while_an_approved_action_runs_the_chat_cannot_be_left() {
         screen: Screen::Sessions,
         ..a
     };
-    a.sessions.sel = 2;
+    super::tests_gallery::choose(&mut a, "/s/2_otra.jsonl");
     for k in [key(KeyCode::Enter), ch('n'), ch('q')] {
         let (next, cmds) = feed(a, vec![k]);
         a = next;

@@ -233,6 +233,9 @@ fn principal_makes_lists_renames_and_archives_and_the_log_never_has_the_brief() 
         false,
     );
     assert_eq!(r.decision.rule, "channels/limit", "{}", r.content);
+    // The model always says what a channel is for (the person may leave it out).
+    let r = call(&h, "channel_create", json!({"name": "sin"}), false);
+    assert_eq!(r.decision.rule, "channels/limit", "{}", r.content);
     let log = e.actions();
     assert!(
         log.contains("«contador»") && log.contains("channels/create"),

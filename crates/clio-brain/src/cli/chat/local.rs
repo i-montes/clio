@@ -86,6 +86,18 @@ pub fn channel_head(d: &Dirs, key: &str) -> Option<(String, String)> {
         .map(|s| (s.id, s.path.display().to_string()))
 }
 
+/// A new session of channel `key` that the person asked for (`/new`, S-90): the next of its
+/// chain, clean (it carries nothing, so no marks); its first when it has none.
+pub fn fresh(d: &Dirs, key: &str) -> Target {
+    match channel_head(d, key) {
+        Some((_, previous)) => Target::Next {
+            previous,
+            clean: true,
+        },
+        None => Target::Channel { key: key.into() },
+    }
+}
+
 /// The session a renewed conversation's session `file` goes on from (its run's `meta.previous`),
 /// when that one is still in Pi's sessions folder: where its history goes on, further up.
 pub fn previous_of(d: &Dirs, file: &str) -> Option<String> {
@@ -327,13 +339,16 @@ impl LocalSource {
             .map_or_else(|_| MAIN.into(), |m| m.channel().to_owned())
     }
 
-    /// The drawer's rows with the channels first (S-90): each open channel once, as `#name`, at its
-    /// current session (`CHANNEL_REF` + its key when it has none yet); then the rest.
+    /// The drawer's rows with the channels first (S-90): each channel once, as `# name · purpose`,
+    /// at its current session (`CHANNEL_REF` + its key when it has none yet), `principal` first
+    /// and the archived ones last (`RowKind::Archived`); then the loose sessions, which no
+    /// channel goes on in.
     fn channel_rows(&self, rows: Vec<Row>) -> Vec<Row> {
-        let all = crate::cli::channels::all(&self.dirs);
+        let mut all = crate::cli::channels::all(&self.dirs);
+        all.sort_by_key(|c| c.archived);
         let mut first: Vec<Row> = Vec::new();
         let mut rest = rows;
-        for c in all.iter().filter(|c| !c.archived && c.key != MAIN) {
+        for c in &all {
             let head = self.head_of(&c.key).map(|s| s.path.display().to_string());
             let at = head
                 .as_ref()
@@ -350,8 +365,17 @@ impl LocalSource {
                 },
                 |i| rest.remove(i),
             );
-            row.kind = RowKind::Channel;
-            row.title = format!("#{} · {}", c.name, c.purpose);
+            row.detail.clone_from(&c.key);
+            row.kind = if c.archived {
+                RowKind::Archived
+            } else {
+                RowKind::Channel
+            };
+            row.title = if c.purpose.is_empty() {
+                format!("# {}", c.name)
+            } else {
+                format!("# {} · {}", c.name, c.purpose)
+            };
             first.push(row);
         }
         first.extend(rest);
@@ -6855,7 +6879,12 @@ pub(crate) mod tests {
     }
 
     fn availability(src: &LocalSource) -> Vec<bool> {
-        src.list().iter().map(|r| r.unavailable.is_none()).collect()
+        // The sessions listed, not the channels not opened yet (`principal` is always one).
+        src.list()
+            .iter()
+            .filter(|r| !r.reference.starts_with(CHANNEL_REF))
+            .map(|r| r.unavailable.is_none())
+            .collect()
     }
 
     #[test]
@@ -7073,23 +7102,74 @@ pub(crate) mod tests {
         assert_eq!(meta.channel(), "contador");
         plant(&sessions, "c.jsonl", &id, &home);
         assert_eq!(channel_head(&d, "contador"), Some((id, file("c.jsonl"))));
-        // The drawer: each channel first, once, at its current session or as not opened yet.
+        // `/new` goes on in the channel's chain, clean; a channel with no session gets its first.
+        assert!(
+            matches!(fresh(&d, "contador"), Target::Next { previous, clean: true } if previous == file("c.jsonl"))
+        );
+        assert!(matches!(fresh(&d, "casa"), Target::Channel { key } if key == "casa"));
+        // The drawer: principal first, then each channel once, at its current session or as not
+        // opened yet, then the archived ones; a session no channel goes on in is loose.
         let root = crate::cli::channels::dir(&d);
         clio_toolhost::channels::create(&root, "contador", "facturas", "", 1).unwrap();
         clio_toolhost::channels::create(&root, "casa", "la casa", "", 1).unwrap();
+        // Made first: archived, it still goes after the open ones.
+        clio_toolhost::channels::create(&root, "viejo", "", "", 0).unwrap();
+        clio_toolhost::channels::archive(&root, "viejo", true).unwrap();
+        run("20261103-dddd", None);
+        plant(&sessions, "d.jsonl", "20261103-dddd", &home);
+        std::fs::File::options()
+            .write(true)
+            .open(sessions.join("d.jsonl"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(500))
+            .unwrap();
         let rows = src.list();
-        let seen: Vec<_> = rows.iter().map(|r| (r.title.as_str(), r.kind)).collect();
-        assert_eq!(rows.len(), 3, "{seen:?}");
-        assert_eq!(rows[0].kind, RowKind::Channel);
-        assert_eq!(rows[1].kind, RowKind::Channel);
-        assert_eq!(rows[2].reference, file("a.jsonl"));
-        assert!(
-            rows.iter()
-                .any(|r| r.reference == "canal:casa" && r.title == "#casa · la casa")
+        let seen: Vec<_> = rows
+            .iter()
+            .map(|r| (r.title.as_str(), r.kind, r.reference.as_str()))
+            .collect();
+        assert_eq!(rows.len(), 5, "{seen:?}");
+        assert_eq!(
+            (
+                rows[0].kind,
+                rows[0].title.as_str(),
+                rows[0].reference.clone()
+            ),
+            (RowKind::Channel, "# principal", file("a.jsonl")),
+            "{seen:?}"
         );
-        assert!(
-            rows.iter()
-                .any(|r| r.reference == file("c.jsonl") && r.title == "#contador · facturas")
+        assert_eq!(
+            (
+                rows[2].kind,
+                rows[2].title.as_str(),
+                rows[2].reference.clone()
+            ),
+            (RowKind::Channel, "# contador · facturas", file("c.jsonl"))
+        );
+        assert_eq!(
+            (
+                rows[1].kind,
+                rows[1].title.as_str(),
+                rows[1].reference.as_str()
+            ),
+            (RowKind::Channel, "# casa · la casa", "canal:casa")
+        );
+        assert_eq!(
+            (
+                rows[3].kind,
+                rows[3].title.as_str(),
+                rows[3].reference.as_str()
+            ),
+            (RowKind::Archived, "# viejo", "canal:viejo")
+        );
+        // A channel's row carries its key: what the drawer renames, archives and marks.
+        assert_eq!(
+            (rows[0].detail.as_str(), rows[3].detail.as_str()),
+            ("principal", "viejo")
+        );
+        assert_eq!(
+            (rows[4].kind, rows[4].reference.clone()),
+            (RowKind::Session, file("d.jsonl"))
         );
         // A channel name that could be a path is principal's.
         run("20261101-aaaa", Some("../x"));

@@ -154,6 +154,14 @@ pub fn line(d: &Dirs, c: &Channel) -> String {
     s
 }
 
+/// The channel run `id` is in, its key and its name (S-90).
+pub fn of_run(d: &Dirs, id: &str) -> Option<(String, String)> {
+    let m: super::runs::Meta = super::runs::read_json(&d.runs.join(id).join("meta.json")).ok()?;
+    let key = m.channel().to_owned();
+    let name = channels::get(&dir(d), &key).map_or_else(|| key.clone(), |c| c.name);
+    Some((key, name))
+}
+
 /// The key of channel `name` (or key), `principal` too (S-90).
 pub fn key_of(d: &Dirs, name: &str) -> Res<String> {
     let _ = channels::ensure_main(&dir(d), super::now_ms());
@@ -183,12 +191,62 @@ pub fn modal(d: &Dirs) -> Result<super::tui::commands::Modal, String> {
     ))
 }
 
-const USAGE: &str = "clio channels [list [--all] | delete <name> --yes]";
+/// What the person does to a channel herself (the drawer, `/canal nuevo|renombrar|archivar`,
+/// `clio channels new`): her own act, so no judge, through the store and the limits the model's
+/// tools use (S-90). A new channel has no brief. What to say, and the channel to go to (a new one).
+pub fn act(d: &Dirs, args: &[&str]) -> Res<(String, Option<String>)> {
+    let root = dir(d);
+    let now = super::now_ms();
+    let _ = channels::ensure_main(&root, now);
+    match args {
+        ["new" | "nuevo", name, purpose @ ..] => {
+            let c = channels::create(&root, name, &purpose.join(" "), "", now)?;
+            let said = tr!("canal «{}» creado", "channel «{}» made", c.name);
+            Ok((said, Some(c.key)))
+        }
+        ["rename" | "renombrar", name, to] => {
+            let c = channels::rename(&root, name, to)?;
+            Ok((tr!("ahora se llama «{}»", "it is called «{}» now", c.name), None))
+        }
+        ["archive" | "archivar", name] => {
+            let c = channels::archive(&root, name, true)?;
+            Ok((
+                tr!(
+                    "«{}» archivado (todo se guarda)",
+                    "«{}» archived (everything is kept)",
+                    c.name
+                ),
+                None,
+            ))
+        }
+        ["unarchive" | "desarchivar", name] => {
+            let c = channels::archive(&root, name, false)?;
+            Ok((
+                tr!("«{}» vuelve del archivo", "«{}» is back", c.name),
+                None,
+            ))
+        }
+        _ => Err(pick(
+            "/canal nuevo <nombre> [propósito] · renombrar <nombre> <nuevo> · archivar|desarchivar <nombre>",
+            "/canal new <name> [purpose] · rename <name> <new> · archive|unarchive <name>",
+        )
+        .into()),
+    }
+}
 
-/// `clio channels [list [--all] | delete <name> --yes]`.
+const USAGE: &str = "clio channels [list [--all] | new <name> [--purpose <text>] | rename <name> <new> | archive <name> | unarchive <name> | delete <name> --yes]";
+
+/// `clio channels [list [--all] | new | rename | archive | unarchive | delete <name> --yes]`.
 pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
+        ["new", name] => println!("{}", act(d, &["new", name])?.0),
+        ["new", name, "--purpose", purpose @ ..] if !purpose.is_empty() => {
+            let mut a = vec!["new", name];
+            a.extend(purpose);
+            println!("{}", act(d, &a)?.0);
+        }
+        ["rename" | "archive" | "unarchive", ..] => println!("{}", act(d, &args)?.0),
         [] | ["list"] | ["list", "--all"] => {
             let every = args.len() == 2;
             for c in all(d).iter().filter(|c| every || !c.archived) {
@@ -248,5 +306,42 @@ mod tests {
         assert!(said.contains("0 "), "{said}");
         assert!(channels::get(&dir(&d), "contador").is_none());
         assert_eq!(all(&d).len(), 1);
+    }
+
+    // The person makes, renames and archives a channel herself, through the store the model's
+    // tools use (its names and limits), and is taken to a new one.
+    #[test]
+    fn the_person_makes_renames_and_archives_a_channel() {
+        let t = tempfile::tempdir().unwrap();
+        let d = dirs_in(t.path());
+        let (said, go) = act(&d, &["nuevo", "contador", "las", "facturas"]).unwrap();
+        assert_eq!(go.as_deref(), Some("contador"), "{said}");
+        assert_eq!(
+            channels::get(&dir(&d), "contador").unwrap().purpose,
+            "las facturas"
+        );
+        let (_, go) = act(&d, &["new", "casa"]).unwrap();
+        assert_eq!(go.as_deref(), Some("casa"));
+        assert!(channels::get(&dir(&d), "casa").unwrap().notes.is_empty());
+        assert!(act(&d, &["nuevo", "casa"]).is_err(), "taken");
+        assert!(act(&d, &["nuevo", "Mal"]).is_err(), "not a name");
+        assert!(act(&d, &["nuevo"]).is_err());
+        let (_, go) = act(&d, &["renombrar", "casa", "hogar"]).unwrap();
+        assert_eq!(go, None);
+        assert_eq!(channels::get(&dir(&d), "casa").unwrap().name, "hogar");
+        act(&d, &["archivar", "hogar"]).unwrap();
+        assert!(channels::get(&dir(&d), "casa").unwrap().archived);
+        act(&d, &["unarchive", "hogar"]).unwrap();
+        assert!(!channels::get(&dir(&d), "casa").unwrap().archived);
+        assert!(act(&d, &["archive", "principal"]).is_err());
+        // `clio channels new <name> [--purpose …]`.
+        let args: Vec<String> = ["new", "viajes", "--purpose", "a", "Japón"]
+            .map(String::from)
+            .into();
+        cmd(&d, &args).unwrap();
+        assert_eq!(
+            channels::get(&dir(&d), "viajes").unwrap().purpose,
+            "a Japón"
+        );
     }
 }

@@ -68,6 +68,69 @@ pub(super) fn rows() -> Vec<Row> {
     ]
 }
 
+/// The rows the local source gives a host-mode drawer: principal at its session, a channel not
+/// opened yet, an archived one and a loose session.
+pub(super) fn channel_rows() -> Vec<Row> {
+    let now = crate::cli::now_ms();
+    let row = |kind, title: &str, key: &str, reference: &str, mins: Option<i64>| Row {
+        kind,
+        title: title.into(),
+        detail: key.into(),
+        messages: if mins.is_some() { 12 } else { 0 },
+        last_ms: mins.map(|m| now - m * 60_000),
+        reference: reference.into(),
+        unavailable: None,
+    };
+    vec![
+        row(
+            RowKind::Channel,
+            "# principal",
+            "principal",
+            "/s/1_sid.jsonl",
+            Some(2),
+        ),
+        row(
+            RowKind::Channel,
+            "# contador · las facturas y el IVA",
+            "contador",
+            "canal:contador",
+            None,
+        ),
+        row(
+            RowKind::Archived,
+            "# viaje · Kioto en abril",
+            "viaje",
+            "/s/2_v.jsonl",
+            Some(60 * 24 * 9),
+        ),
+        row(
+            RowKind::Session,
+            "What weighs the most on the disk?",
+            "/home/ivan",
+            "/s/3_b.jsonl",
+            Some(60 * 30),
+        ),
+    ]
+}
+
+/// Chooses the drawer's row of `reference`, unfolding what hides it (host mode).
+pub(super) fn choose(a: &mut App, reference: &str) {
+    a.sessions.archived = true;
+    a.sessions.loose = true;
+    let i = a
+        .sessions
+        .rows
+        .iter()
+        .position(|r| r.reference == reference)
+        .unwrap();
+    a.sessions.sel = a
+        .sessions
+        .entries(a.host)
+        .iter()
+        .position(|e| *e == super::sessions::Entry::Row(i))
+        .unwrap();
+}
+
 /// A session open (`sid`) with a turn behind it: the person's message, a group of tools, the
 /// agent's answer in markdown, and its usage.
 pub(super) fn conversation(host: bool) -> App {
@@ -392,8 +455,18 @@ pub(super) fn states() -> Vec<(&'static str, App)> {
     out.push(("turn running, typing", a));
     let mut a = conversation(true);
     a.screen = Screen::Sessions;
+    a.sessions.set(channel_rows());
+    a.sessions.sel = 1;
+    out.push(("channels open", a));
+    let mut a = conversation(true);
+    a.screen = Screen::Sessions;
+    a.sessions.set(channel_rows());
+    choose(&mut a, "/s/2_v.jsonl");
+    out.push(("channels open, the archived and loose shown", a));
+    let mut a = conversation(false);
+    a.screen = Screen::Sessions;
     a.sessions.sel = 2;
-    out.push(("sessions open", a));
+    out.push(("sessions open, in a copy", a));
     let mut a = conversation(true);
     approve(&mut a, false);
     out.push(("set-aside question, within the second", a));
@@ -702,7 +775,7 @@ pub(super) fn states() -> Vec<(&'static str, App)> {
     out.push(("skill registered, the review left notes", a));
     let mut a = conversation(true);
     a.screen = Screen::Sessions;
-    a.sessions.sel = 2;
+    choose(&mut a, "/s/2_b.jsonl");
     // As the drawer builds it: the plan of the delete comes back, the dialog asks.
     let (a, _) = super::app::update(
         a,

@@ -2158,6 +2158,12 @@ impl Ctx {
                             },
                             OpenTarget::Existing { reference } => Target::Existing { reference },
                             OpenTarget::Channel { key } => Target::Channel { key },
+                            // The person asked for a clean start: the channel's history goes on,
+                            // nothing is carried, so its marks and its wakes stay behind (S-90).
+                            OpenTarget::Fresh { key } => crate::cli::chat::local::fresh(
+                                d,
+                                &super::channels::key_of(d, &key)?,
+                            ),
                             // Turned into the session it names above.
                             OpenTarget::Last { .. } => return Err(NOTHING_TO_REOPEN.into()),
                         };
@@ -2192,6 +2198,9 @@ impl Ctx {
                         let (drafts, notes) = opened.session.skill_news();
                         let mut info = ChatInfo::from(&opened);
                         info.notes.extend(notes);
+                        if opened.host {
+                            info.channel = super::channels::of_run(d, &opened.id);
+                        }
                         info.subagents = opened.session.subagents();
                         info.first_day = super::pending::offer_due(d, opened.host);
                         info.late = opened.session.late_news();
@@ -2317,6 +2326,10 @@ impl Ctx {
             Cmd::Channels => self.spawn(
                 move |d, _| super::channels::modal(d),
                 |r| Bg::Modal(r.and_then(|x| x)),
+            ),
+            Cmd::ChannelAct(args) => self.spawn(
+                move |d, _| super::channels::act(d, &args.split_whitespace().collect::<Vec<_>>()),
+                |r| Bg::ChannelActed(r.and_then(|x| x)),
             ),
             Cmd::Tasks(args) => self.spawn(
                 move |d, _| super::tasks::chat_command(d, &args),
