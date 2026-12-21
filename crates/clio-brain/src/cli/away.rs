@@ -65,6 +65,8 @@ const BLOCKED: &str = "blocked.json";
 pub const PERSON_WANTS: &str = "person.wants";
 /// In a run folder: `clio away stop`.
 const AWAY_STOP: &str = "away.stop";
+/// In a run folder: the page's stop (`cut`), which cuts the turn at once.
+const CUT: &str = "away.cut";
 /// The only words of the desktop notice (in Spanish too where it is sent): fixed, nothing of the
 /// conversation.
 const WAITS: &str = "Clio: decisions wait for you";
@@ -78,6 +80,8 @@ pub enum AwayWhy {
     Wake(String),
     /// What the round found.
     News,
+    /// The person's messages from the page (`clio away web <channel>`): her words, not Clio's.
+    Web,
 }
 
 impl AwayWhy {
@@ -97,6 +101,7 @@ impl AwayWhy {
             Self::Resume => vec!["resume"],
             Self::Wake(id) => vec!["wake", id],
             Self::News => vec!["news"],
+            Self::Web => vec!["web"],
         }
     }
 
@@ -191,7 +196,13 @@ struct Ctx<'a> {
     /// A wake's turn: the wakes in a row that led to it. `None`: not a wake's (a resume takes
     /// its cut turn's from the mark).
     chain: Option<u8>,
+    /// The page's turn (`web`): each event of its turns, and each turn's end, for the page.
+    sink: Option<&'a dyn Fn(&Event)>,
+    turned: Option<&'a Turned<'a>>,
 }
+
+/// What the page's turn does at each turn's end (`Ctx::turned`).
+type Turned<'a> = dyn Fn(&dyn Session) + 'a;
 
 fn root(d: &Dirs) -> PathBuf {
     d.data.join("away")
@@ -210,7 +221,7 @@ fn try_lock(p: &Path) -> Res<Option<fs::File>> {
 }
 
 /// Reads, changes and writes `root/file` (JSON) under the folder's lock.
-fn with_json<T, R>(root: &Path, file: &str, f: impl FnOnce(&mut T) -> R) -> Res<R>
+pub(crate) fn with_json<T, R>(root: &Path, file: &str, f: impl FnOnce(&mut T) -> R) -> Res<R>
 where
     T: Default + Serialize + for<'a> Deserialize<'a>,
 {
@@ -257,7 +268,13 @@ pub fn wakes_dir(d: &Dirs) -> PathBuf {
 
 /// Whether Clio may go on by herself in conversation `run` now, or why not.
 pub fn ready(d: &Dirs, run: &str) -> Result<(), String> {
-    if is_off(d) {
+    ready_for(d, run, false)
+}
+
+/// `ready`, for the page's turn (`web`): the person's own words, so neither her `clio away off`
+/// nor a limit's stop (which waits for her next message, this one) holds it back.
+fn ready_for(d: &Dirs, run: &str, web: bool) -> Result<(), String> {
+    if !web && is_off(d) {
         return Err("you turned it off (clio away on turns it back on)".into());
     }
     let cfg = Config::load(d)?;
@@ -278,7 +295,7 @@ pub fn ready(d: &Dirs, run: &str) -> Result<(), String> {
     if m.silent {
         return Err("the judge did not answer for text this conversation read".into());
     }
-    if dir.join(STOPPED).exists() {
+    if !web && dir.join(STOPPED).exists() {
         return Err("a limit stopped its last turn: it waits for you".into());
     }
     round::key_ready(d, &cfg)
@@ -311,7 +328,8 @@ fn not_run(d: &Dirs, run: &str, why: &AwayWhy, reason: &str) -> Outcome {
     let new = with_json::<BTreeMap<String, String>, _>(&root(d), BLOCKED, |b| {
         b.insert(run.to_owned(), reason.to_owned()).as_deref() != Some(reason)
     });
-    if new.unwrap_or(true) {
+    // The page's turn says it on the page, as an error of its own.
+    if new.unwrap_or(true) && *why != AwayWhy::Web {
         push(
             d,
             &format!(
@@ -513,6 +531,8 @@ pub fn run(
             notify: notifier(),
             leaving: &turn_mark::LEAVING_BY_SIGNAL,
             chain,
+            sink: None,
+            turned: None,
         },
     )
 }
@@ -544,6 +564,7 @@ fn run_with(
             root.join(RUNNING),
             dir.join(PERSON_WANTS),
             dir.join(AWAY_STOP),
+            dir.join(CUT),
         ] {
             let _ = fs::remove_file(f);
         }
@@ -626,7 +647,10 @@ fn run_with(
     // `Err((why, final))`: `final` is the judge's own word on what it carried (a flag, or its silence
     // the host reports as withheld), which will not change; the tool host not marking or not
     // answering the judge's request (`JUDGE_SILENT` here) says nothing of it.
+    let web = *why == AwayWhy::Web;
     let starts = match data {
+        // The person's own words: her message, never outside text to judge.
+        Some(_) if web => Ok(()),
         Some(data) => s
             .judged(data)
             .map(|shown| s.queue_judged(&shown, ask))
@@ -651,7 +675,8 @@ fn run_with(
         return Ok(if judged { Outcome::Withheld(reason) } else { o });
     }
     let _ = with_json::<BTreeMap<String, String>, _>(&root, BLOCKED, |b| b.remove(run));
-    let (outcome, turns, last) = go(d, run, &*s, c, began);
+    let words = data.filter(|_| web).unwrap_or("");
+    let (outcome, turns, last) = go(d, run, &*s, c, began, words);
     // Its first turn failed before any prompt: nothing ran, so nothing of it is settled as run.
     if let Outcome::NotRun(reason) = &outcome {
         s.shutdown();
@@ -704,7 +729,10 @@ fn run_with(
             super::words::pick("Clio: hay decisiones que te esperan", WAITS),
         );
     }
-    push(d, &text);
+    // The page's turn is on the page: no notice for the next chat.
+    if !web {
+        push(d, &text);
+    }
     clean();
     s.shutdown();
     logged?;
@@ -734,9 +762,16 @@ struct Ended {
     timed: bool,
 }
 
-/// The turns: the first, then each the chat's decision lets go on. The outcome, the turns run,
-/// and Clio's last words.
-fn go(d: &Dirs, run: &str, s: &dyn Session, c: &Ctx<'_>, began: Instant) -> (Outcome, u8, String) {
+/// The turns: the first (with the person's `words`, the page's; empty: Clio's own), then each
+/// the chat's decision lets go on. The outcome, the turns run, and Clio's last words.
+fn go(
+    d: &Dirs,
+    run: &str,
+    s: &dyn Session,
+    c: &Ctx<'_>,
+    began: Instant,
+    words: &str,
+) -> (Outcome, u8, String) {
     let dir = d.runs.join(run);
     let (mut turns, mut last, mut list) = (0u8, String::new(), Vec::new());
     // Something was done at a turn's end that the model has not been told in a turn of its own.
@@ -749,13 +784,20 @@ fn go(d: &Dirs, run: &str, s: &dyn Session, c: &Ctx<'_>, began: Instant) -> (Out
     };
     // Asked before the first turn too: nothing of hers to finish yet.
     let asked = || {
-        if dir.join(AWAY_STOP).exists() {
+        if dir.join(CUT).exists() {
+            Some(Outcome::Stopped("you stopped her (the page)".into()))
+        } else if dir.join(AWAY_STOP).exists() {
             Some(Outcome::Stopped("you stopped her (clio away stop)".into()))
         } else {
             yield_wanted(&dir).then_some(Outcome::Yielded)
         }
     };
     if let Some(o) = asked() {
+        // The page's words, not sent yet, wait for the chat that wants the conversation.
+        let o = match o {
+            Outcome::Yielded if !words.is_empty() => Outcome::Busy,
+            o => o,
+        };
         return (o, 0, last);
     }
     let signal = || Outcome::Stopped("a signal ended her (the machine or the person)".into());
@@ -764,7 +806,18 @@ fn go(d: &Dirs, run: &str, s: &dyn Session, c: &Ctx<'_>, began: Instant) -> (Out
             break signal();
         }
         turns += 1;
-        let t = turn(d, run, s, c, began, &mut list);
+        let t = turn(
+            d,
+            run,
+            s,
+            c,
+            began,
+            &mut list,
+            if turns == 1 { words } else { "" },
+        );
+        if let Some(f) = c.turned {
+            f(s);
+        }
         if let Ok(sum) = &t.ran
             && !sum.text.trim().is_empty()
         {
@@ -846,8 +899,9 @@ fn act(d: &Dirs, s: &dyn Session) -> bool {
     granted || !notes.is_empty() || !runs.is_empty()
 }
 
-/// One turn: Clio's own (no words), watched for a judge flag (`round::ender`), her checklist,
-/// the person wanting the conversation and the run's time.
+/// One turn: Clio's own (no words) or the page's (the person's `words`), watched for a judge
+/// flag (`round::ender`), her checklist, the person wanting the conversation or cutting it from
+/// the page, and the run's time.
 fn turn(
     d: &Dirs,
     run: &str,
@@ -855,6 +909,7 @@ fn turn(
     c: &Ctx<'_>,
     began: Instant,
     list: &mut Vec<todo::Item>,
+    words: &str,
 ) -> Ended {
     let dir = d.runs.join(run);
     let cancel = Cancel::new();
@@ -879,6 +934,11 @@ fn turn(
                     cancel.cancel();
                     return;
                 }
+                // The page's stop cuts now: the person is the one asking, for this turn.
+                if dir.join(CUT).exists() {
+                    cancel.cancel();
+                    return;
+                }
                 if yield_wanted(&dir) && asked.get_or_insert_with(Instant::now).elapsed() >= grace {
                     cancel.cancel();
                     return;
@@ -893,8 +953,11 @@ fn turn(
             if let Some(l) = todo::parse(e) {
                 *list = l;
             }
+            if let Some(f) = c.sink {
+                f(e);
+            }
         };
-        let r = round::ran_of(s.run_prompt("", &cancel, &mut watch));
+        let r = round::ran_of(s.run_prompt(words, &cancel, &mut watch));
         done.store(true, Ordering::SeqCst);
         looker.thread().unpark();
         r
@@ -1765,6 +1828,117 @@ pub(crate) fn stop(d: &Dirs) -> Res<String> {
     ))
 }
 
+/// The page's stop: the away run working in conversation `run` now cuts its turn at once and
+/// ends. Nothing to do when none does.
+pub(crate) fn cut(d: &Dirs, run: &str) -> Res<()> {
+    if working_in(d, run).is_none() || !valid_id(run) {
+        return Err("no away run is working there".into());
+    }
+    write_private(&d.runs.join(run).join(CUT), b"")
+}
+
+/// Starts `clio away web <key>` apart, as `start` starts a run (the page's server, `web::chat`).
+pub(crate) fn start_web(d: &Dirs, key: &str) -> Res<()> {
+    let tool = super::outside::tool().ok_or_else(|| {
+        crate::tr!(
+            "no hay gestor de servicios que corra el turno aparte ({})",
+            "no service manager here to run the turn apart ({})",
+            super::outside::MISSING
+        )
+    })?;
+    let max = Config::load(d)
+        .map(|c| c.away)
+        .unwrap_or_default()
+        .max_seconds;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    super::outside::start_detached(
+        &tool,
+        Some(max.saturating_add(300)),
+        &exe,
+        &["away", "web", key],
+    )
+}
+
+/// `clio away web <key>`: what the page left for channel `key` (`web::chat`) goes as the person's
+/// words in one away run in the channel's conversation (its first session, when it has none), with
+/// its events written for the page. A conversation another holds gives the messages back.
+fn web(d: &Dirs, key: &str) -> Res<Outcome> {
+    use super::web::chat;
+    let Some(taken) = chat::take(d, key)? else {
+        return Ok(Outcome::Busy);
+    };
+    let head = super::chat::local::channel_head(d, key);
+    let (run, target) = match head {
+        Some((run, reference)) => (run, Target::Existing { reference }),
+        None => match super::chat::local::prepare_channel(d, key) {
+            Ok(id) => (id.clone(), Target::First { id }),
+            Err(e) => {
+                chat::failed(d, key, &taken, &e);
+                return Ok(Outcome::NotRun(e));
+            }
+        },
+    };
+    for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGHUP] {
+        signal_hook::flag::register(sig, turn_mark::LEAVING_BY_SIGNAL.clone())
+            .map_err(|e| format!("signals: {e}"))?;
+    }
+    let cfg = Config::load(d).map(|c| c.away).unwrap_or_default();
+    let dirs = Arc::new(d.clone());
+    let open = || -> Result<Arc<dyn Session>, String> {
+        LocalSource::new(dirs.clone())
+            .away()
+            .open(&target)
+            .map(|o| o.session)
+    };
+    let scrub = super::debug::scrubber(d);
+    let sink = |e: &Event| {
+        if let Some(v) = chat::event_of(e, &scrub) {
+            chat::push(d, key, v);
+        }
+    };
+    // Each item set aside in a turn is a card on the page, once.
+    let shown = std::sync::Mutex::new(std::collections::HashSet::<String>::new());
+    let turned = |s: &dyn Session| {
+        let mut seen = shown
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for p in s.waiting() {
+            if seen.insert(p.id.clone()) {
+                chat::push(
+                    d,
+                    key,
+                    serde_json::json!({"kind": "card", "pending_id": p.id}),
+                );
+            }
+        }
+    };
+    let o = run_with(
+        d,
+        &run,
+        &AwayWhy::Web,
+        Some(&taken.text()),
+        "",
+        &Ctx {
+            ready: ready_for(d, &run, true),
+            open: &open,
+            max_turns: cfg.max_turns,
+            max: Duration::from_secs(cfg.max_seconds),
+            elapsed: &|b: Instant| b.elapsed(),
+            grace: GRACE,
+            notify: notifier(),
+            leaving: &turn_mark::LEAVING_BY_SIGNAL,
+            chain: None,
+            sink: Some(&sink),
+            turned: Some(&turned),
+        },
+    );
+    match &o {
+        Ok(o) => chat::ended(d, key, taken, o),
+        Err(e) => chat::ended(d, key, taken, &Outcome::NotRun(e.clone())),
+    }
+    o
+}
+
 /// `clio away off` (`off`) and `on`: whether Clio goes on by herself while the person is not at
 /// the chat. What to say.
 pub(crate) fn set_off(d: &Dirs, off: bool) -> Res<String> {
@@ -1820,10 +1994,20 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
                 AwayWhy::Resume => run(d, id, &why, None, RESUME_ASK, None)?,
                 AwayWhy::Wake(w) => wake_run(d, id, w)?,
                 AwayWhy::News => news_run(d, id)?,
+                // `parse` never gives it: the page's turn is `clio away web <channel>`.
+                AwayWhy::Web => return Err("usage: clio away web <channel>".into()),
             };
             println!("away: {}", o.said());
             Ok(())
         }
+        // The page's turn (`web::chat::tick` starts it): the channel's name is checked first.
+        Some("web") => match args.get(1) {
+            Some(key) if clio_toolhost::channels::valid_name(key) => {
+                println!("away: {}", web(d, key)?.said());
+                Ok(())
+            }
+            _ => Err("usage: clio away web <channel>".into()),
+        },
         Some(other) => Err(crate::tr!(
             "clio away: {other:?} desconocido (stop, off, on, run <run> resume | wake <id> | news)",
             "clio away: unknown {other:?} (stop, off, on, run <run> resume | wake <id> | news)"

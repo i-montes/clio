@@ -114,6 +114,9 @@ pub enum Target {
     Next { previous: String, clean: bool },
     /// The first session of channel `key` (host mode only, S-90): its run's `meta.channel`.
     Channel { key: String },
+    /// The first session of run `id`, a channel's that `local::prepare_channel` made without one
+    /// (the page's first message to a channel, `away::web`).
+    First { id: String },
 }
 
 /// What the status bar needs after a run: Pi's own totals and whether the guard marked the session

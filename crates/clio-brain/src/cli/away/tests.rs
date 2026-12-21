@@ -36,6 +36,8 @@ struct Fake {
     fail_before: Option<&'static str>,
     /// Each turn fails with this error after its events.
     fail_after: Option<&'static str>,
+    /// A turn of the page: its first carries the person's words.
+    person: bool,
 }
 
 impl Fake {
@@ -55,6 +57,7 @@ impl Fake {
             own_ok: true,
             fail_before: None,
             fail_after: None,
+            person: false,
         }
     }
     fn say(&self, s: String) {
@@ -84,7 +87,10 @@ impl Session for Fake {
         cancel: &Cancel,
         on_event: &mut dyn FnMut(&Event),
     ) -> Result<RunSummary, PiError> {
-        assert_eq!(text, "", "Clio's own turn has no words of the person");
+        if !text.is_empty() {
+            assert!(self.person, "Clio's own turn has no words of the person");
+            self.say(format!("words {text}"));
+        }
         let n = self.turns.fetch_add(1, Ordering::SeqCst) + 1;
         self.say(format!("turn {n}"));
         if let Some(e) = self.fail_before {
@@ -235,6 +241,8 @@ fn ctx<'a>(open: &'a dyn Fn() -> Result<Arc<dyn Session>, String>) -> Ctx<'a> {
         notify: None,
         leaving: &NOT_LEAVING,
         chain: None,
+        sink: None,
+        turned: None,
     }
 }
 
@@ -2995,4 +3003,111 @@ fn a_wake_turn_whose_reload_failed_waits_again() {
     let e = clio_brain::pi::PiError::Reload(Box::new(clio_brain::pi::PiError::Cancelled));
     assert_eq!(turn.end(Err(&e.to_string()), T0 + H), None);
     assert_eq!(state_of(&d, "w1"), WakeState::Waiting);
+}
+
+/// Runs the page's turn in `r1` with the person's `words`, against `fake`, with `tweak`.
+fn drive_web(d: &Dirs, fake: &Arc<Fake>, words: &str, tweak: impl FnOnce(&mut Ctx<'_>)) -> Outcome {
+    let f = fake.clone();
+    let open = move || Ok(f.clone() as Arc<dyn Session>);
+    let mut c = ctx(&open);
+    tweak(&mut c);
+    run_with(d, "r1", &AwayWhy::Web, Some(words), "", &c).unwrap()
+}
+
+// The page's turn (plan 2026-12-21, fase 6a): the person's words are the first turn's prompt,
+// never judged as outside text, and Clio's own turns after it carry none; each event goes to the
+// page and each turn's end to its look; the turn is told to the tool host as one nobody is at,
+// and no notice is left for the chat (the page says it).
+#[test]
+fn the_pages_turn_carries_the_persons_words_and_its_events() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let mut f = Fake::new(Box::new(|n, _, w| {
+        w(&Event::TurnStart);
+        w(&list(n == 1));
+        said(&format!("t{n}"))
+    }));
+    f.person = true;
+    let fake = Arc::new(f);
+    let (events, turned) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let sink = |_: &Event| {
+        events.fetch_add(1, Ordering::SeqCst);
+    };
+    let look = |_: &dyn Session| {
+        turned.fetch_add(1, Ordering::SeqCst);
+    };
+    let fk = fake.clone();
+    let open = move || Ok(fk.clone() as Arc<dyn Session>);
+    let mut c = ctx(&open);
+    c.sink = Some(&sink);
+    c.turned = Some(&look);
+    let o = run_with(&d, "r1", &AwayWhy::Web, Some("hola"), "", &c).unwrap();
+    assert_eq!(o, Outcome::Done);
+    let said = fake.said();
+    assert_eq!(
+        said.iter().filter(|s| s.starts_with("words")).count(),
+        1,
+        "{said:?}"
+    );
+    assert!(said.contains(&"words hola".to_owned()), "{said:?}");
+    assert!(said.contains(&"own_turn true".to_owned()), "{said:?}");
+    assert!(!said.iter().any(|s| s.starts_with("judged")), "{said:?}");
+    assert_eq!(fake.turns(), 2, "her list was open after the first");
+    assert_eq!(events.load(Ordering::SeqCst), 4);
+    assert_eq!(turned.load(Ordering::SeqCst), 2);
+    assert!(notices(&d).is_empty());
+    assert_eq!(log(&d)[0].why, "web");
+}
+
+// The page's stop cuts the turn at once, not after the grace a chat's ask gets; with nothing
+// working there it writes nothing.
+#[test]
+fn the_pages_stop_cuts_the_turn_at_once() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    assert!(cut(&d, "r1").is_err());
+    let file = d.runs.join("r1").join(CUT);
+    assert!(!file.exists());
+    let at = file.clone();
+    let mut f = Fake::new(Box::new(move |_, c, _| {
+        std::fs::write(&at, "").unwrap();
+        until_cancelled(c)
+    }));
+    f.person = true;
+    let fake = Arc::new(f);
+    let began = Instant::now();
+    let o = drive_web(&d, &fake, "hola", |c| c.grace = Duration::from_secs(3600));
+    assert_eq!(o, Outcome::Stopped("you stopped her (the page)".into()));
+    assert!(began.elapsed() < Duration::from_secs(10));
+    assert!(!file.exists(), "cleaned");
+}
+
+// A chat that wants the conversation before the page's turn starts gets it, and the person's
+// words were never sent: the turn gives them back (busy). Her `clio away off`, and a limit's
+// stop that waits for her next message, do not hold her own words back.
+#[test]
+fn the_pages_words_wait_for_the_chat_and_are_not_held_by_away_off() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let mut f = Fake::new(endless());
+    f.person = true;
+    let fake = Arc::new(f);
+    // The chat asks while the run opens (a stale ask is cleaned before).
+    let (fk, wants) = (fake.clone(), d.runs.join("r1").join(PERSON_WANTS));
+    let open = move || {
+        std::fs::write(&wants, "").unwrap();
+        Ok(fk.clone() as Arc<dyn Session>)
+    };
+    let o = run_with(&d, "r1", &AwayWhy::Web, Some("hola"), "", &ctx(&open)).unwrap();
+    assert_eq!(o, Outcome::Busy);
+    assert_eq!(fake.turns(), 0);
+    cmd(&d, &["off".into()]).unwrap();
+    std::fs::write(d.runs.join("r1/stopped.json"), r#""steps""#).unwrap();
+    let e = ready(&d, "r1").unwrap_err();
+    assert!(e.contains("turned it off"), "{e}");
+    let e = ready_for(&d, "r1", true).unwrap_err();
+    assert!(
+        !e.contains("turned it off") && !e.contains("a limit"),
+        "{e}"
+    );
 }

@@ -98,6 +98,21 @@ pub fn fresh(d: &Dirs, key: &str) -> Target {
     }
 }
 
+/// A new host run of channel `key` (its `meta.channel`), with no session yet: what
+/// `Target::Channel` opens, and `Target::First` opens later.
+pub fn prepare_channel(d: &Dirs, key: &str) -> Res<String> {
+    if !clio_toolhost::channels::valid_name(key) {
+        return Err("a channel's session is the person's conversation".into());
+    }
+    clean_old_runs(d);
+    let id = runs::prepare_host(d, "Pi session")?;
+    let meta = d.runs.join(&id).join("meta.json");
+    let mut m: runs::Meta = runs::read_json(&meta)?;
+    m.channel = (key != MAIN).then(|| key.to_owned());
+    runs::write_json(&meta, &m)?;
+    Ok(id)
+}
+
 /// The session a renewed conversation's session `file` goes on from (its run's `meta.previous`),
 /// when that one is still in Pi's sessions folder: where its history goes on, further up.
 pub fn previous_of(d: &Dirs, file: &str) -> Option<String> {
@@ -536,16 +551,31 @@ impl SessionSource for LocalSource {
                 (id.clone(), SessionTarget::New { id: Some(id) }, true)
             }
             Target::Channel { key } => {
-                if !clio_toolhost::channels::valid_name(key) || self.round || self.agent.is_some() {
+                if self.round || self.agent.is_some() {
                     return Err("a channel's session is the person's conversation".into());
                 }
-                clean_old_runs(d);
-                let id = runs::prepare_host(d, "Pi session")?;
-                let meta = d.runs.join(&id).join("meta.json");
-                let mut m: runs::Meta = runs::read_json(&meta)?;
-                m.channel = (key != MAIN).then(|| key.clone());
-                runs::write_json(&meta, &m)?;
+                let id = prepare_channel(d, key)?;
                 (id.clone(), SessionTarget::New { id: Some(id) }, true)
+            }
+            Target::First { id } => {
+                // A host run with no session of its own yet: never a second Pi file in one run.
+                let fresh = valid_id(id)
+                    && runs::read_json::<runs::Meta>(&d.runs.join(id).join("meta.json"))
+                        .is_ok_and(|m| m.host)
+                    && !list_sessions(&paths.sessions_dir())
+                        .sessions
+                        .iter()
+                        .any(|s| s.id == *id);
+                if !fresh || self.round || self.agent.is_some() {
+                    return Err("a channel's session is the person's conversation".into());
+                }
+                (
+                    id.clone(),
+                    SessionTarget::New {
+                        id: Some(id.clone()),
+                    },
+                    true,
+                )
             }
             Target::New { .. } if self.mode.unwrap_or(cfg.mode) == Mode::Host => {
                 clean_old_runs(d);
@@ -612,7 +642,10 @@ impl SessionSource for LocalSource {
         // A file Pi can write: if it is not as Clio left it, what it says is outside content.
         let session_file = match target {
             Target::Existing { reference } => Some(PathBuf::from(reference)),
-            Target::New { .. } | Target::Next { .. } | Target::Channel { .. } => None,
+            Target::New { .. }
+            | Target::Next { .. }
+            | Target::Channel { .. }
+            | Target::First { .. } => None,
         };
         // A renewed session goes on with a conversation: no presentation, its system prompt new.
         let (renewed, fresh) = (

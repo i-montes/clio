@@ -26,7 +26,7 @@ const MAX_TOTAL: usize = 16_000;
 
 /// What the person typed in a stored message: no envelope, and nothing of the data Clio appends
 /// after it (outcomes, findings, notices: each a block that opens with this marker).
-fn person_words(stored: &str) -> &str {
+pub(crate) fn person_words(stored: &str) -> &str {
     let typed = clio_brain::pi::envelope::strip(stored);
     typed
         .split_once("<<<UNTRUSTED-DATA")

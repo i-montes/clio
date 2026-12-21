@@ -99,6 +99,18 @@ fn files_of(d: &Dirs, key: &str) -> Vec<String> {
     out
 }
 
+/// Channel `key`'s sessions as (run, Pi file), newest first: what the page reads its history from.
+pub(crate) fn chain(d: &Dirs, key: &str) -> Vec<(String, String)> {
+    let listed = list_sessions(&super::pi::paths(d).sessions_dir()).sessions;
+    files_of(d, key)
+        .into_iter()
+        .filter_map(|f| {
+            let s = listed.iter().find(|s| s.path.display().to_string() == f)?;
+            Some((s.id.clone(), f))
+        })
+        .collect()
+}
+
 /// The person deletes channel `name` (never a tool, S-90): its sessions go to the trash (30 days,
 /// `clio sessions restore`), its file goes; its memories and tasks stay. What to say.
 pub fn delete(d: &Dirs, name: &str) -> Res<String> {

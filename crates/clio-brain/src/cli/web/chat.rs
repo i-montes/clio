@@ -1,0 +1,632 @@
+//! The page's chat (plan 2026-12-21, fase 6a): the channels, their history, and the person's
+//! messages, each turn run apart as an away run (`away::web`, S-81) and read back by polling.
+//!
+//! `<data>/web/chat/<key>.json` holds, under one lock, what waits for the channel's next turn
+//! (`queue`), the client ids already taken (`seen`), the turn and event counters and when the
+//! page last read the channel; `<key>.events.jsonl` is what the turn writes as it goes, one JSON
+//! line per event with its `seq`. The server only reads and writes these files: the turn is a
+//! process of its own, started by `tick` when nothing else holds the channel's conversation.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use clio_brain::pi::rpc::Event;
+use clio_brain::pi::sessions::{parse_iso_ms, read_history};
+use clio_toolhost::channels::{self, MAIN};
+use clio_vault::Scrubber;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::super::chat::carry::person_words;
+use super::super::chat::local::channel_head;
+use super::super::home::Dirs;
+use super::super::tui::chat::content_text;
+use super::super::tui::sanitize;
+use super::super::{Res, away, channels as person_channels, now_ms, pending, words};
+
+/// The most one message may hold, in bytes.
+pub(crate) const MAX_TEXT: usize = 16 * 1024;
+/// Messages waiting for a channel's next turn, at most.
+pub(crate) const MAX_QUEUED: usize = 8;
+/// A client id: what the page made to send a message once, however often it retries.
+const MAX_CLIENT_ID: usize = 64;
+/// Client ids remembered per channel.
+const SEEN: usize = 64;
+/// Events one answer gives, at most.
+const MAX_EVENTS: usize = 1000;
+/// Past this size the events file keeps only its last `KEEP_EVENTS` lines (at a turn's start).
+const EVENTS_CAP: u64 = 512 * 1024;
+const KEEP_EVENTS: usize = 1000;
+/// Turns one page of history gives, by default and at most.
+const TURNS: usize = 20;
+const MAX_TURNS: usize = 40;
+/// How long `tick` waits before it starts a channel's turn again (its process takes the queue at
+/// once; one that has not yet is starting).
+const KICK_AGAIN: Duration = Duration::from_secs(15);
+
+/// Starts the turn of channel `key` apart (`clio away web <key>`; a test's own).
+pub(crate) type Start = fn(&Dirs, &str) -> Res<()>;
+
+/// A message waiting for its turn.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Queued {
+    pub client_id: String,
+    pub text: String,
+    pub at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Seen {
+    client_id: String,
+    turn: u64,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct State {
+    /// The number of the next turn a queue is taken for (from 1).
+    #[serde(default)]
+    next_turn: u64,
+    /// The last event's `seq`.
+    #[serde(default)]
+    seq: u64,
+    #[serde(default)]
+    queue: Vec<Queued>,
+    #[serde(default)]
+    seen: Vec<Seen>,
+    /// When the page last opened the channel's newest messages.
+    #[serde(default)]
+    read_ms: i64,
+}
+
+/// What a turn took from the queue.
+pub(crate) struct Taken {
+    pub turn: u64,
+    pub queued: Vec<Queued>,
+}
+
+impl Taken {
+    /// The person's words of the turn: each message, in order.
+    pub fn text(&self) -> String {
+        self.queued
+            .iter()
+            .map(|q| q.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    fn ids(&self) -> Vec<&str> {
+        self.queued.iter().map(|q| q.client_id.as_str()).collect()
+    }
+}
+
+fn dir(d: &Dirs) -> PathBuf {
+    d.data.join("web/chat")
+}
+
+fn events_file(d: &Dirs, key: &str) -> PathBuf {
+    dir(d).join(format!("{key}.events.jsonl"))
+}
+
+/// Reads, changes and writes channel `key`'s state under the folder's lock.
+fn with_state<R>(d: &Dirs, key: &str, f: impl FnOnce(&mut State) -> R) -> Res<R> {
+    if !channels::valid_name(key) {
+        return Err("not a channel".into());
+    }
+    away::with_json(&dir(d), &format!("{key}.json"), f)
+}
+
+/// Appends `ev` to `key`'s events with the next `seq` (`s` is the state, under its lock).
+fn append(d: &Dirs, key: &str, s: &mut State, mut ev: Value) -> Res<u64> {
+    s.seq += 1;
+    ev["seq"] = json!(s.seq);
+    ev["at_ms"] = json!(now_ms());
+    let p = events_file(d, key);
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(&p)
+        .map_err(|e| super::super::io_err(&p, &e))?;
+    writeln!(f, "{ev}").map_err(|e| super::super::io_err(&p, &e))?;
+    Ok(s.seq)
+}
+
+/// One event of channel `key`'s turn, for the page.
+pub(crate) fn push(d: &Dirs, key: &str, ev: Value) {
+    if let Err(e) = with_state(d, key, |s| append(d, key, s, ev)).and_then(|r| r) {
+        eprintln!("clio: the page's event was lost: {e}");
+    }
+}
+
+/// The person's message from the page: queued for channel `key`'s next turn. The turn it goes
+/// in and the `seq` to read events after; a client id already taken gives what it gave then.
+pub(crate) fn queue(d: &Dirs, key: &str, text: &str, client_id: &str) -> Result<(u64, u64), Out> {
+    let r = with_state(d, key, |s| {
+        if let Some(x) = s.seen.iter().find(|x| x.client_id == client_id) {
+            return Ok((x.turn, s.seq));
+        }
+        if s.queue.iter().any(|q| q.client_id == client_id) {
+            return Ok((s.next_turn.max(1), s.seq));
+        }
+        if s.queue.len() >= MAX_QUEUED {
+            return Err(err(
+                429,
+                &crate::tr!(
+                    "ya esperan {} mensajes en este canal: espera a que Clio los tome",
+                    "{} messages already wait in this channel: wait for Clio to take them",
+                    MAX_QUEUED
+                ),
+            ));
+        }
+        s.queue.push(Queued {
+            client_id: client_id.to_owned(),
+            text: text.to_owned(),
+            at_ms: now_ms(),
+        });
+        Ok((s.next_turn.max(1), s.seq))
+    });
+    r.map_err(|e| err(500, &e))?
+}
+
+/// What waits for channel `key`'s next turn, taken for turn `turn` (said in a `turn_start`
+/// event); `None` when nothing waits. The events file is cut here when it grew too big.
+pub(crate) fn take(d: &Dirs, key: &str) -> Res<Option<Taken>> {
+    with_state(d, key, |s| {
+        if s.queue.is_empty() {
+            return Ok(None);
+        }
+        trim(d, key);
+        let turn = s.next_turn.max(1);
+        s.next_turn = turn + 1;
+        let t = Taken {
+            turn,
+            queued: std::mem::take(&mut s.queue),
+        };
+        for id in t.ids() {
+            s.seen.push(Seen {
+                client_id: id.to_owned(),
+                turn,
+            });
+        }
+        let over = s.seen.len().saturating_sub(SEEN);
+        s.seen.drain(..over);
+        let ev = json!({"kind": "turn_start", "turn": turn, "client_ids": t.ids()});
+        append(d, key, s, ev)?;
+        Ok(Some(t))
+    })?
+}
+
+/// A turn that could not take the conversation after all (another held it): its messages wait
+/// again, first, for the next.
+pub(crate) fn put_back(d: &Dirs, key: &str, t: Taken) {
+    let r = with_state(d, key, |s| {
+        let ids = t.ids();
+        s.seen.retain(|x| !ids.contains(&x.client_id.as_str()));
+        let ev = json!({"kind": "turn_end", "turn": t.turn, "outcome": "waiting"});
+        let mut q = t.queued;
+        q.append(&mut s.queue);
+        s.queue = q;
+        append(d, key, s, ev)
+    });
+    if let Err(e) = r.and_then(|r| r) {
+        eprintln!("clio: the page's messages were lost: {e}");
+    }
+}
+
+/// Keeps the last `KEEP_EVENTS` lines of a big events file (their `seq` with them).
+fn trim(d: &Dirs, key: &str) {
+    let p = events_file(d, key);
+    if fs::metadata(&p).map_or(0, |m| m.len()) <= EVENTS_CAP {
+        return;
+    }
+    let text = fs::read_to_string(&p).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    let kept = lines[lines.len().saturating_sub(KEEP_EVENTS)..].join("\n") + "\n";
+    let tmp = p.with_extension("tmp");
+    if super::super::write_private(&tmp, kept.as_bytes()).is_ok() {
+        let _ = fs::rename(&tmp, &p);
+    }
+}
+
+/// What a turn's event is for the page (`None`: nothing it shows): Clio's words as they come, a
+/// tool by its name only (its arguments may hold anything), scrubbed of keys.
+pub(crate) fn event_of(e: &Event, s: &Scrubber) -> Option<Value> {
+    match e {
+        Event::MessageUpdate {
+            kind,
+            delta: Some(t),
+            ..
+        } if kind == "text_delta" => Some(json!({"kind": "text_delta", "text": s.scrub(t)})),
+        Event::ToolStart { name, .. } => {
+            Some(json!({"kind": "tool", "name": sanitize::line(name), "state": "start"}))
+        }
+        Event::ToolEnd { name, is_error, .. } => Some(json!({
+            "kind": "tool", "name": sanitize::line(name), "state": "end", "error": is_error,
+        })),
+        _ => None,
+    }
+}
+
+/// How an away run of the page ended, for its events (`Busy` gives its messages back first).
+pub(crate) fn ended(d: &Dirs, key: &str, t: Taken, o: &away::Outcome) {
+    use away::Outcome as O;
+    let outcome = match o {
+        O::Busy => return put_back(d, key, t),
+        O::Done | O::Left(_) => "done",
+        O::Stopped(why) => {
+            push(d, key, json!({"kind": "note", "text": sanitize::line(why)}));
+            "stopped"
+        }
+        O::Yielded => {
+            let text = words::pick(
+                "la terminal tomó el canal: Clio paró al terminar lo que hacía",
+                "the terminal took the channel: Clio stopped once done with what she was doing",
+            );
+            push(d, key, json!({"kind": "note", "text": text}));
+            "yielded"
+        }
+        O::NotRun(why) | O::Withheld(why) => {
+            failed(d, key, &t, why);
+            "not_run"
+        }
+        O::Gone => {
+            failed(d, key, &t, "its conversation is gone");
+            "not_run"
+        }
+    };
+    push(
+        d,
+        key,
+        json!({"kind": "turn_end", "turn": t.turn, "outcome": outcome}),
+    );
+}
+
+/// The turn did not run: why, and which messages it carried (the page has their words).
+pub(crate) fn failed(d: &Dirs, key: &str, t: &Taken, why: &str) {
+    push(
+        d,
+        key,
+        json!({"kind": "error", "turn": t.turn, "text": sanitize::line(why), "client_ids": t.ids()}),
+    );
+}
+
+/// The events of channel `key` after `seq`, and whether some of those were cut away.
+fn events_after(d: &Dirs, key: &str, after: u64) -> (Vec<Value>, bool) {
+    let text = fs::read_to_string(events_file(d, key)).unwrap_or_default();
+    let all: Vec<Value> = text
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let first = all.first().and_then(|v| v["seq"].as_u64()).unwrap_or(1);
+    let gap = after + 1 < first && after > 0;
+    let out = all
+        .into_iter()
+        .filter(|v| v["seq"].as_u64().is_some_and(|s| s > after))
+        .take(MAX_EVENTS)
+        .collect();
+    (out, gap)
+}
+
+/// Whether the run folder's session lock is held now (looked at, not kept).
+fn held(d: &Dirs, run: &str) -> bool {
+    fs::File::open(d.runs.join(run).join("session.lock")).is_ok_and(|f| !super::super::lock_now(&f))
+}
+
+/// The page's turns: for each channel whose messages wait, its turn started apart when nothing
+/// else holds its conversation (another away run, the terminal) and it was not started just now.
+/// One at a time, as away runs are. A start that fails says why and drops what waited.
+pub(crate) fn tick(d: &Dirs, kicked: &mut HashMap<String, Instant>, start: Start) {
+    let Ok(entries) = fs::read_dir(dir(d)) else {
+        return;
+    };
+    if away::working_now(d).is_some() {
+        return;
+    }
+    for key in entries.flatten().filter_map(|e| {
+        let n = e.file_name().into_string().ok()?;
+        n.strip_suffix(".json")
+            .filter(|k| channels::valid_name(k))
+            .map(str::to_owned)
+    }) {
+        let waits = with_state(d, &key, |s| !s.queue.is_empty()).unwrap_or(false);
+        if !waits
+            || kicked.get(&key).is_some_and(|t| t.elapsed() < KICK_AGAIN)
+            || channel_head(d, &key).is_some_and(|(run, _)| held(d, &run))
+        {
+            continue;
+        }
+        kicked.insert(key.clone(), Instant::now());
+        if let Err(e) = start(d, &key) {
+            let dropped = with_state(d, &key, |s| Taken {
+                turn: s.next_turn.max(1),
+                queued: std::mem::take(&mut s.queue),
+            });
+            if let Ok(t) = dropped {
+                failed(d, &key, &t, &e);
+            }
+        }
+        return;
+    }
+}
+
+// ---- the API ----------------------------------------------------------------------------------
+
+type Out = (u16, Value);
+
+fn err(status: u16, why: &str) -> Out {
+    (status, json!({ "error": sanitize::multiline(why) }))
+}
+
+fn said(r: Res<String>) -> Out {
+    match r {
+        Ok(t) => (200, json!({ "said": sanitize::multiline(&t) })),
+        Err(e) => err(422, &e),
+    }
+}
+
+fn not_found() -> Out {
+    err(404, words::pick("no existe", "not found"))
+}
+
+/// A query's value of `name`, if any.
+fn param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix(name)?.strip_prefix('='))
+}
+
+/// `/api/channels…`: `None` for any other address.
+pub(crate) fn route(d: &Dirs, method: &str, path: &str, query: &str, body: &Value) -> Option<Out> {
+    let rest = path
+        .strip_prefix("/api/channels")
+        .filter(|r| r.is_empty() || r.starts_with('/'))?;
+    let w: Vec<&str> = rest.split('/').skip(1).collect();
+    if let [key, ..] = w.as_slice()
+        && channels::get(&person_channels::dir(d), key).is_none()
+    {
+        return Some(not_found());
+    }
+    Some(match (method, w.as_slice()) {
+        ("GET", []) => (200, list(d)),
+        ("POST", []) => create(d, body),
+        ("POST", [key, verb @ ("rename" | "archive" | "unarchive")]) => act(d, key, verb, body),
+        ("GET", [key, "messages"]) => messages(d, key, query),
+        ("POST", [key, "send"]) => send(d, key, body),
+        ("GET", [key, "events"]) => match param(query, "after").map(str::parse::<u64>) {
+            None => events(d, key, 0),
+            Some(Ok(n)) => events(d, key, n),
+            Some(Err(_)) => err(400, "after: a number"),
+        },
+        ("POST", [key, "stop"]) => stop(d, key),
+        _ => not_found(),
+    })
+}
+
+/// The channel's current session, and whether it is open elsewhere (the terminal) or an away
+/// run works in it now.
+fn where_is(d: &Dirs, key: &str) -> (Option<(String, String)>, bool, bool) {
+    let head = channel_head(d, key);
+    let running = head
+        .as_ref()
+        .is_some_and(|(run, _)| away::working_in(d, run).is_some());
+    let elsewhere = !running && head.as_ref().is_some_and(|(run, _)| held(d, run));
+    (head, running, elsewhere)
+}
+
+/// `GET /api/channels`: every channel, `principal` first, archived ones too (the page folds them).
+fn list(d: &Dirs) -> Value {
+    let all: Vec<Value> = person_channels::all(d)
+        .iter()
+        .map(|c| {
+            let (head, running, elsewhere) = where_is(d, &c.key);
+            let last_ms = head.as_ref().and_then(|(_, f)| {
+                let t = fs::metadata(f).and_then(|m| m.modified()).ok()?;
+                let ms = t.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
+                i64::try_from(ms).ok()
+            });
+            let (read_ms, queued) =
+                with_state(d, &c.key, |s| (s.read_ms, s.queue.len())).unwrap_or((0, 0));
+            json!({
+                "key": c.key,
+                "name": sanitize::line(&c.name),
+                "purpose": sanitize::line(&c.purpose),
+                "main": c.key == MAIN,
+                "archived": c.archived,
+                "unread": last_ms.is_some_and(|l| l > read_ms),
+                "last_ms": last_ms,
+                "open_elsewhere": elsewhere,
+                "running": running,
+                "queued": queued,
+            })
+        })
+        .collect();
+    json!({ "channels": all })
+}
+
+fn str_field<'a>(body: &'a Value, k: &str) -> Option<&'a str> {
+    body.get(k)?.as_str()
+}
+
+/// `POST /api/channels {name, purpose?}`: the person makes a channel (`channels::act`).
+fn create(d: &Dirs, body: &Value) -> Out {
+    let (Some(name), purpose) = (str_field(body, "name"), body.get("purpose")) else {
+        return err(400, "name: the channel's name");
+    };
+    let purpose = match purpose {
+        None | Some(Value::Null) => "",
+        Some(Value::String(p)) => p.as_str(),
+        Some(_) => return err(400, "purpose: text"),
+    };
+    match person_channels::act(d, &["new", name, purpose]) {
+        Ok((said, key)) => (200, json!({ "said": said, "key": key })),
+        Err(e) => err(422, &e),
+    }
+}
+
+/// `POST /api/channels/<key>/rename {to}`, `archive`, `unarchive`.
+fn act(d: &Dirs, key: &str, verb: &str, body: &Value) -> Out {
+    let Some(c) = channels::get(&person_channels::dir(d), key) else {
+        return not_found();
+    };
+    match verb {
+        "rename" => match str_field(body, "to") {
+            Some(to) => said(person_channels::act(d, &["rename", &c.name, to]).map(|r| r.0)),
+            None => err(400, "to: the new name"),
+        },
+        _ => said(person_channels::act(d, &[verb, &c.name]).map(|r| r.0)),
+    }
+}
+
+/// `POST /api/channels/<key>/send {text, client_id}`: queued for the channel's next turn, which
+/// `tick` starts. The turn it goes in (a `turn_start` event says which, for sure) and the `seq`
+/// to read events after.
+fn send(d: &Dirs, key: &str, body: &Value) -> Out {
+    let (Some(text), Some(id)) = (str_field(body, "text"), str_field(body, "client_id")) else {
+        return err(400, "text and client_id");
+    };
+    let text = text.trim();
+    if text.is_empty() || text.len() > MAX_TEXT {
+        return err(
+            400,
+            &crate::tr!(
+                "el mensaje va de 1 a {} bytes",
+                "a message is 1 to {} bytes",
+                MAX_TEXT
+            ),
+        );
+    }
+    let id_ok = !id.is_empty()
+        && id.len() <= MAX_CLIENT_ID
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !id_ok {
+        return err(400, "client_id: 1 to 64 of a-z, A-Z, 0-9, - and _");
+    }
+    match queue(d, key, text, id) {
+        Ok((turn, seq)) => {
+            let (_, running, elsewhere) = where_is(d, key);
+            (
+                200,
+                json!({"turn": turn, "seq": seq, "running": running, "open_elsewhere": elsewhere}),
+            )
+        }
+        Err(o) => o,
+    }
+}
+
+/// `GET /api/channels/<key>/events?after=<seq>`.
+fn events(d: &Dirs, key: &str, after: u64) -> Out {
+    let (list, gap) = events_after(d, key, after);
+    let (_, running, elsewhere) = where_is(d, key);
+    let queued = with_state(d, key, |s| s.queue.len()).unwrap_or(0);
+    (
+        200,
+        json!({
+            "events": list,
+            "gap": gap,
+            "running": running || queued > 0,
+            "queued": queued,
+            "open_elsewhere": elsewhere,
+        }),
+    )
+}
+
+/// `POST /api/channels/<key>/stop`: what waits is dropped and the away run working in the
+/// channel now is cut (`away::cut`).
+fn stop(d: &Dirs, key: &str) -> Out {
+    let dropped = with_state(d, key, |s| std::mem::take(&mut s.queue).len()).unwrap_or(0);
+    let cut = channel_head(d, key)
+        .filter(|(run, _)| away::working_in(d, run).is_some())
+        .is_some_and(|(run, _)| away::cut(d, &run).is_ok());
+    (200, json!({ "stopped": cut, "dropped": dropped }))
+}
+
+/// `GET /api/channels/<key>/messages?before=<cursor>&limit=<turns>`: a page of the channel's
+/// history across its sessions (`meta.previous`), oldest first, and the cursor of the one before.
+/// The newest page ends with the cards of what waits in the channel and marks it read.
+fn messages(d: &Dirs, key: &str, query: &str) -> Out {
+    let turns = match param(query, "limit").map(str::parse::<usize>) {
+        None => TURNS,
+        Some(Ok(n)) if (1..=MAX_TURNS).contains(&n) => n,
+        Some(_) => return err(400, "limit: 1 to 40 turns"),
+    };
+    let chain = person_channels::chain(d, key);
+    let (at, before) = match param(query, "before") {
+        None => (0, None),
+        Some(c) => {
+            let (run, line) = c.split_once(':').unwrap_or((c, ""));
+            let Some(i) = chain.iter().position(|(r, _)| r == run) else {
+                return err(400, "before: a cursor this channel gave");
+            };
+            match line {
+                "" => (i, None),
+                l => match l.parse::<usize>() {
+                    Ok(n) => (i, Some(n)),
+                    Err(_) => return err(400, "before: a cursor this channel gave"),
+                },
+            }
+        }
+    };
+    let Some((run, file)) = chain.get(at) else {
+        return (200, json!({ "items": [], "before": null }));
+    };
+    let h = match read_history(std::path::Path::new(file), before, turns) {
+        Ok(h) => h,
+        Err(e) => return err(500, &e),
+    };
+    let s = Scrubber::default();
+    let mut items: Vec<Value> = h.entries.iter().filter_map(|e| msg(e, &s)).collect();
+    let next = if h.more {
+        Some(format!("{run}:{}", h.first))
+    } else {
+        chain.get(at + 1).map(|(r, _)| r.clone())
+    };
+    if !h.more && next.is_some() {
+        let ts = items.first().and_then(|m| m["ts"].as_i64());
+        items.insert(
+            0,
+            json!({"id": format!("sep:{run}"), "role": "separator", "ts": ts}),
+        );
+    }
+    if param(query, "before").is_none() {
+        let runs: Vec<&str> = chain.iter().map(|(r, _)| r.as_str()).collect();
+        items.extend(
+            pending::waiting(d)
+                .iter()
+                .filter(|p| runs.contains(&p.run.as_str()))
+                .map(|p| {
+                    json!({"id": format!("card:{}", p.id), "role": "card", "ts": p.created_ms,
+                        "card": {"pending_id": p.id}})
+                }),
+        );
+        let _ = with_state(d, key, |s| s.read_ms = now_ms());
+    }
+    (200, json!({ "items": items, "before": next }))
+}
+
+/// One history entry as the page shows it: the person's words (no envelope, nothing Clio
+/// appended) or Clio's text, as Markdown the page renders safely; nothing else.
+fn msg(entry: &Value, s: &Scrubber) -> Option<Value> {
+    if entry["type"] != "message" {
+        return None;
+    }
+    let m = &entry["message"];
+    let text = content_text(&m["content"]);
+    let (role, text) = match m["role"].as_str()? {
+        "user" => ("person", person_words(&text).to_owned()),
+        "assistant" => ("clio", s.scrub(text.trim())),
+        _ => return None,
+    };
+    if text.is_empty() {
+        return None;
+    }
+    let ts = m["timestamp"]
+        .as_i64()
+        .or_else(|| entry["timestamp"].as_str().and_then(parse_iso_ms));
+    Some(json!({ "id": entry["id"], "role": role, "text": text, "ts": ts }))
+}

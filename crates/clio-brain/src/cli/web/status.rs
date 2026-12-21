@@ -55,6 +55,8 @@ pub(crate) fn pending_list(d: &Dirs) -> Value {
             let mut item = json!({
                 "id": p.id,
                 "run": sanitize::line(&p.run),
+                // The channel whose conversation set it aside: the page's cards go there.
+                "channel": super::super::channels::of_run(d, &p.run).map(|(k, _)| k),
                 "tool": sanitize::line(&p.tool),
                 "class": p.class.to_string(),
                 "reason": p.reason.as_deref().map(|r| clean(&s, &pending::reason_shown(r))),
