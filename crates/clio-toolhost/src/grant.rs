@@ -1582,6 +1582,19 @@ mod tests {
         fs::create_dir_all(t2.path().join("bypass")).unwrap();
         std::os::unix::fs::symlink("nowhere", opt_out_file(t2.path())).unwrap();
         assert!(opted_out(t2.path()));
+        // A choice that cannot be looked at (a folder Clio may not enter) is one too.
+        let t3 = tempfile::tempdir().unwrap();
+        let dir = t3.path().join("bypass");
+        fs::create_dir_all(&dir).unwrap();
+        let mode = |m| fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(m));
+        mode(0o000).unwrap();
+        // Root enters any folder: there is nothing to test.
+        if fs::symlink_metadata(opt_out_file(t3.path()))
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+        {
+            assert!(opted_out(t3.path()));
+        }
+        mode(0o700).unwrap();
     }
 
     // Each one's record is `<id>.jsonl`: two with one id would share a record, its marks
