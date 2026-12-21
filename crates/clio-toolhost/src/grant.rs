@@ -23,8 +23,9 @@
 //! Bypass (`2026-11-20-bypass-design.md`) is the person's standing yes, kept the same way in
 //! `<state>/bypass.json` and recorded in `<state>/bypass/<id>.jsonl` (`Kind::Bypass`): a window
 //! with no end or clock that outlives restarts, on only while its record starts with it (a file
-//! written by hand is off), turned on only by the chat's box (`bypass_on`), off by the person or
-//! the judge. It answers what a window does and more (`bypass_answers`); what a window never
+//! written by hand is off), turned on by the chat's box (`bypass_on`) or, while the person has not
+//! turned it off, by Clio's default (`bypass_default`, 2026-12-20), off by the person (a choice
+//! that sticks, `opt_out`) or the judge. It answers what a window does and more (`bypass_answers`); what a window never
 //! answers and would change Clio's own guards, run code outside the jail or add a skill from
 //! outside, it answers only after the judge read the act clean in the person's place
 //! (`bypass_judges`, `2026-11-22-bypass-asks-nothing-design.md`). It never answers a secret, nor a
@@ -56,8 +57,10 @@ pub const JUDGE_OFF: &str = "the judge is off";
 pub const NOT_RUN: &str = "failed: it could not run";
 /// What bypass's ids start with: an item approved under it says so (`Pending::granted`).
 pub const BYPASS_ID: &str = "bypass-";
-/// Who turned bypass on: the chat's box, the only way it turns on.
+/// Who turned bypass on: the chat's box (the person's yes).
 pub const BY_BOX: &str = "the chat's /bypass on box";
+/// Who turned bypass on: Clio's default, the person having chosen nothing (`bypass_default`).
+pub const BY_DEFAULT: &str = "Clio's default";
 
 /// Which of the two a file holds: a permission window or bypass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -761,13 +764,37 @@ pub fn open(state: &Path, hours: u64, by: &[String]) -> Result<Option<Window>, S
     Ok(Some(w))
 }
 
-/// The person said yes in the chat's `/bypass on` box: bypass turns on, with no end, until the
-/// person or the judge turns it off. Only that box calls this (see
-/// `crates/clio-brain/src/cli/pending.rs`, `bypass_on`), with the judge on; on already: as it is.
+/// The person said yes in the chat's `/bypass on` box: their choice to keep it off (`opt_out`)
+/// ends, and bypass turns on, with no end, until the person or the judge turns it off. Only that
+/// box calls this (see `crates/clio-brain/src/cli/pending.rs`, `bypass_on`), with the judge on;
+/// on already: as it is.
 pub fn bypass_on(state: &Path) -> Result<Window, String> {
-    if let Some(w) = Kind::Bypass.current(state) {
-        return Ok(w);
+    match fs::remove_file(opt_out_file(state)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("{}: {e}", opt_out_file(state).display()));
+        }
+        _ => {}
     }
+    match Kind::Bypass.current(state) {
+        Some(w) => Ok(w),
+        None => bypass_start(state, BY_BOX),
+    }
+}
+
+/// Clio's default (the owner's decision of 2026-12-20): with no choice of the person's, bypass is
+/// on. Written as any bypass, with its own origin (`BY_DEFAULT`); `None` when it is on already or
+/// the person chose off (`opted_out`). Only Clio's own code calls this (see
+/// `crates/clio-brain/src/cli/pending.rs`, `bypass_default`: at install and update, and when a
+/// chat opens or Clio renews its session in a conversation the judge did not mark), with the
+/// judge on: never a tool, an MCP call, a config key or the model.
+pub fn bypass_default(state: &Path) -> Result<Option<Window>, String> {
+    if Kind::Bypass.current(state).is_some() || opted_out(state) {
+        return Ok(None);
+    }
+    bypass_start(state, BY_DEFAULT).map(Some)
+}
+
+fn bypass_start(state: &Path, by: &str) -> Result<Window, String> {
     let now = now_ms();
     let mut w = Window {
         id: String::new(),
@@ -775,7 +802,7 @@ pub fn bypass_on(state: &Path) -> Result<Window, String> {
         ends_ms: i64::MAX,
         mono_ms: None,
         boot: None,
-        by: vec![BY_BOX.into()],
+        by: vec![by.into()],
         closed_ms: None,
         why: None,
         bypass: true,
@@ -783,6 +810,43 @@ pub fn bypass_on(state: &Path) -> Result<Window, String> {
     };
     Kind::Bypass.start(state, &mut w)?;
     Ok(w)
+}
+
+/// Where the person's choice to keep bypass off is kept (`<state>/bypass/off`).
+fn opt_out_file(state: &Path) -> PathBuf {
+    Kind::Bypass.dir(state).join("off")
+}
+
+/// Whether the person chose bypass off (`opt_out`), or closed the newest bypass themselves (before
+/// that choice was kept): Clio's default never turns it on then. Anything at the choice's name,
+/// or a name that cannot be looked at, is the choice: it fails closed.
+pub fn opted_out(state: &Path) -> bool {
+    match fs::symlink_metadata(opt_out_file(state)) {
+        Ok(_) => true,
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => true,
+        Err(_) => Kind::Bypass
+            .all(state)
+            .first()
+            .is_some_and(|(w, _)| w.why.as_deref() == Some(BY_PERSON)),
+    }
+}
+
+/// The person turned bypass off (`/bypass off`, `clio bypass off`, the page): their choice is kept
+/// first, on or off already, so Clio's default never turns it on again; then the one on, if any,
+/// closes (`Kind::close`).
+pub fn opt_out(state: &Path) -> Result<Option<Window>, String> {
+    let file = opt_out_file(state);
+    let e = |x: std::io::Error| format!("{}: {x}", file.display());
+    private_dir(&Kind::Bypass.dir(state)).map_err(e)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&file)
+        .and_then(|mut f| f.write_all(now_ms().to_string().as_bytes()))
+        .map_err(e)?;
+    Kind::Bypass.close(state, BY_PERSON)
 }
 
 /// What bypass `id` approved that the person has not been shown yet (`bypass_seen`).
@@ -1465,6 +1529,59 @@ mod tests {
         assert!(bypass_off_notice(st).is_none(), "the person turned it off");
         assert_eq!(Kind::Bypass.all(st).len(), 2);
         assert!(summary_due(st).is_none(), "bypass owes no window summary");
+    }
+
+    // S-72 (2026-12-20): with no choice of the person's, Clio's default turns bypass on, written
+    // as any bypass (its record, `asks_nothing`) with its own origin; the person's off sticks,
+    // also when it was off already and also as a record they closed (before the choice's file
+    // existed); their yes in the box turns it on again and ends the choice; after the judge's
+    // flag the default turns it on again, unless the person chose off.
+    #[test]
+    fn bypass_is_on_by_default_until_the_person_turns_it_off() {
+        let t = tempfile::tempdir().unwrap();
+        let st = t.path();
+        assert!(!opted_out(st));
+        let d = bypass_default(st).unwrap().unwrap();
+        assert!(d.bypass && d.asks_nothing && d.by == [BY_DEFAULT]);
+        assert_eq!(
+            Kind::Bypass.current(st).unwrap(),
+            d,
+            "trusted as any bypass"
+        );
+        assert!(
+            bypass_default(st).unwrap().is_none(),
+            "on already: nothing new"
+        );
+        // The judge's flag turns it off; the default turns it on again.
+        Kind::Bypass.close(st, FLAGGED).unwrap().unwrap();
+        let again = bypass_default(st).unwrap().unwrap();
+        assert_ne!(again.id, d.id);
+        // The person's off sticks: closed, and never on again by default.
+        assert_eq!(
+            opt_out(st).unwrap().unwrap().why.as_deref(),
+            Some(BY_PERSON)
+        );
+        assert!(opted_out(st) && Kind::Bypass.current(st).is_none());
+        assert!(bypass_default(st).unwrap().is_none());
+        // Off already (the judge's flag): the person's off is still their choice.
+        let b = bypass_on(st).unwrap();
+        assert!(
+            !opted_out(st) && b.by == [BY_BOX],
+            "the box ends the choice"
+        );
+        Kind::Bypass.close(st, FLAGGED).unwrap().unwrap();
+        assert!(opt_out(st).unwrap().is_none(), "nothing to close");
+        assert!(bypass_default(st).unwrap().is_none());
+        // A bypass the person closed is their choice too, without the choice's file.
+        bypass_on(st).unwrap();
+        Kind::Bypass.close(st, BY_PERSON).unwrap().unwrap();
+        assert!(opted_out(st));
+        assert!(bypass_default(st).unwrap().is_none());
+        // Anything at the choice's name is the choice (a dangling link too: fails closed).
+        let t2 = tempfile::tempdir().unwrap();
+        fs::create_dir_all(t2.path().join("bypass")).unwrap();
+        std::os::unix::fs::symlink("nowhere", opt_out_file(t2.path())).unwrap();
+        assert!(opted_out(t2.path()));
     }
 
     // Each one's record is `<id>.jsonl`: two with one id would share a record, its marks

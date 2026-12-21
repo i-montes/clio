@@ -1773,7 +1773,11 @@ fn status_line(app: &App, w: usize) -> Line<'static> {
             spans.push(Span::styled(format!(" {} ", t.dot()), t.dim()));
         }
         spans.push(Span::styled(
-            crate::cli::words::pick("bypass activo", "bypass on"),
+            if app.chat.approvals.bypass_default {
+                crate::cli::words::pick("bypass activo (por defecto)", "bypass on (by default)")
+            } else {
+                crate::cli::words::pick("bypass activo", "bypass on")
+            },
             t.warn(),
         ));
     }

@@ -480,6 +480,8 @@ pub enum Bg {
         judge: bool,
         /// Bypass is on.
         bypass: bool,
+        /// It is on by Clio's default, not the person's yes.
+        bypass_default: bool,
     },
     /// What the permission window approved: a quiet note (or why it could not).
     Granted(Result<String, String>),
@@ -2290,8 +2292,10 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             suspect,
             judge,
             bypass,
+            bypass_default,
         } => {
-            super::approvals::grant_state(app, &session, ends, hours, (suspect, judge, bypass));
+            let state = (suspect, judge, bypass, bypass_default);
+            super::approvals::grant_state(app, &session, ends, hours, state);
             vec![]
         }
         // An act approved inline, in the turn that asked for it (or one that could not be done):

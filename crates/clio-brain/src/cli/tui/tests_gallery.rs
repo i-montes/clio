@@ -513,6 +513,7 @@ pub(super) fn states() -> Vec<(&'static str, App)> {
                 suspect: false,
                 judge: true,
                 bypass: false,
+                bypass_default: false,
             }),
             Input::Bg(Bg::Approvals {
                 session: "sid".into(),

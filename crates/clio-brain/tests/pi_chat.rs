@@ -2020,6 +2020,10 @@ fn word_chat(test: &str, script: &Value, extra: Value) -> (Value, bool, bool) {
     cfg["jev"] =
         json!({"enabled": true, "memory": false, "tool_hints": false, "base_url": jev.base});
     std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+    // The boxes these cases watch are a person's without bypass: they turned it off (S-72).
+    let off = w.home().join(".local/share/clio/host/bypass/off");
+    std::fs::create_dir_all(off.parent().unwrap()).unwrap();
+    std::fs::write(&off, "0").unwrap();
     let v = w.pty_with("word", extra, &[("CLIO_JAIL", "off")], &decoy());
     assert_eq!(v["procs_after_quit"], json!(0), "{test}: {v:#}");
     let added = w
@@ -3930,6 +3934,9 @@ fn a_flag_in_a_child_stops_it_withholds_its_report_and_closes_the_window_and_byp
             clio_toolhost::grant::open(&state, 4, &["x1".into()])
                 .unwrap()
                 .unwrap();
+            // The window's case: the person turned bypass off, so Clio's default stays out.
+            std::fs::create_dir_all(state.join("bypass")).unwrap();
+            std::fs::write(state.join("bypass/off"), "0").unwrap();
         }
         let v = w.pty_with(
             "subagents",

@@ -732,6 +732,17 @@ fn away_line(o: &mut Report, dirs: &Dirs) {
     }
 }
 
+/// Bypass (S-72): on by Clio's default or the person's yes, off by the person's choice, the judge
+/// or the judge being off, in `/bypass`'s own line. A warning only when the judge keeps it off.
+fn bypass_line(o: &mut Report, dirs: &Dirs) {
+    let level = if super::pending::judge_on(dirs) {
+        Level::Pass
+    } else {
+        Level::Warn
+    };
+    o.say(level, super::pending::bypass_line(dirs), None);
+}
+
 /// The desktop notifier Clio alerts the person with (`notify` and the notice of decisions that
 /// wait): without one the chat's notices are all there is.
 fn notify_line(o: &mut Report, found: Option<&Path>) {
@@ -1676,6 +1687,7 @@ pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_
     }
     questions_line(&mut o, dirs);
     away_line(&mut o, dirs);
+    bypass_line(&mut o, dirs);
     round_connectors_line(&mut o, dirs);
     notify_line(&mut o, super::away::notifier().as_deref());
     let sys = super::setup::Sys::from_env();
