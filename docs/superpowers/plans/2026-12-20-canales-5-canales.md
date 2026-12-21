@@ -17,8 +17,8 @@ o lo crea cuando él lo pide. Los canales se hablan con notas, y la respuesta qu
 - Cada sesión sabe su canal: la memoria (`CLIO_MEMORY_CHANNEL`) y las tareas lo llevan.
 - `clio --canal contador`, `/canal <nombre>`, el cajón de canales y `clio channels`.
 
-**Fuera de este plan:** la web (fase 6); un prompt nuevo (lo hace la fase 3b, `clio-host@32`: aquí
-no se crea ninguno, ver «Texto para el prompt»); mover una tarea de canal.
+**Fuera de este plan:** la web (fase 6); mover una tarea de canal. El prompt: `clio-host@33` es
+`@32` (fase 3b) con la sección «Channels» de abajo, añadida al rebasar sobre 3b.
 
 ## Reglas de siempre
 
@@ -148,7 +148,7 @@ escapados; el texto de una nota; `strict(NOTE_ASK)`; `clio channels delete` sin 
 **Pruebas:** `tests_commands.rs` (`/canal`, `/canal x`, nombre que no existe), `tui/sessions.rs`
 (filas de canal primero; abrir uno sin sesión pide su primera; `x` sobre un canal no borra).
 
-## Texto para el prompt (para `clio-host@33`, no se crea aquí)
+## Texto para el prompt (`clio-host@33`: `@32` más esta sección «Channels»)
 
 > Channels: the person has one main conversation (principal) and channels for lasting topics
 > (channel_list). From principal: create one only when the person asks, or recommend one in the
@@ -169,3 +169,12 @@ Mientras tanto, lo esencial va en las descripciones de las herramientas y en la 
 4. Desde `principal`: «dile al contador que revise la factura de diciembre» → la respuesta queda en
    `contador`; `principal` dice a dónde ir.
 5. `clio channels delete contador --yes`.
+
+## Al rebasar sobre 3b (#274) y clio-memory 0.23.0
+
+- `clio-host@33` = `@32` más «Channels» (prueba de diferencias en `pi/session.rs`); las
+  descripciones de las herramientas se acortan y la nota fija de cada canal (`channel_ask`) se queda.
+- clio-memory 0.23.0 (tag `v0.23.0`): `rev` en `Cargo.toml`, `LIBRARY` y `MEMORY_VERSION`, la suma
+  de su `SHA256SUMS`. `clio update` instala el programa si el que hay es más viejo; `clio doctor`
+  avisa cuando el `clio-memory` instalado es más viejo que la biblioteca (con esquemas distintos uno
+  de los dos no abre la memoria).
