@@ -231,6 +231,8 @@ pub struct Chat {
     pub previous: Option<String>,
     /// The history came from the file: Pi's own copy (`get_messages`) is not drawn.
     pub from_file: bool,
+    /// Host mode: the channel this chat is in (S-90), its key and its name; none is `principal`.
+    pub channel: Option<(String, String)>,
     /// `clio` is reopening the last conversation by itself: if it cannot, a draft.
     pub resume: bool,
     /// How many times an answer's markdown was parsed (a test counts it).
@@ -314,6 +316,7 @@ impl Chat {
             loading_earlier: false,
             previous: None,
             from_file: false,
+            channel: None,
             resume: false,
             parsed: Cell::new(0),
             review: super::review::Review::default(),
@@ -827,6 +830,11 @@ pub fn summarised_note() -> &'static str {
     )
 }
 
+/// The quiet line where the person started a new session of the channel (`/new`).
+pub fn new_session_note() -> &'static str {
+    crate::cli::words::pick("sesión nueva", "new session")
+}
+
 /// The quiet line between a renewed conversation's sessions, in its history.
 pub fn renewed_note() -> &'static str {
     crate::cli::words::pick("sesión renovada", "session renewed")
@@ -1180,11 +1188,19 @@ pub fn send_text(app: &mut App, text: String) -> Vec<Cmd> {
         c.opening = true;
         app.chat_seq += 1;
         c.seq = app.chat_seq;
-        return vec![Cmd::ChatOpen {
-            seq: app.chat_seq,
-            target: OpenTarget::New {
+        // Host mode: a new session of its channel, never one outside every channel (S-90).
+        let target = match &c.channel {
+            _ if !app.host => OpenTarget::New {
                 project: app.cwd.clone(),
             },
+            Some((key, _)) => OpenTarget::Fresh { key: key.clone() },
+            None => OpenTarget::Fresh {
+                key: clio_toolhost::channels::MAIN.into(),
+            },
+        };
+        return vec![Cmd::ChatOpen {
+            seq: app.chat_seq,
+            target,
         }];
     }
     // The session is starting or compacting: the message goes out once it can (one at a time).
@@ -2792,6 +2808,7 @@ mod tests {
                 news: vec![],
                 first_day: false,
                 late: None,
+                channel: None,
             };
             update(
                 app,
@@ -3256,6 +3273,8 @@ mod tests {
             row("session one", "/s/1_aaa.jsonl"),
             row("session two", "/s/2_bbb.jsonl"),
         ]);
+        // In host mode they are loose sessions: shown.
+        app.sessions.loose = host;
         let _ = super::super::tests::screen_text(&app, w, 24);
         app
     }
@@ -3481,6 +3500,7 @@ mod tests {
             news: vec![],
             first_day: false,
             late: None,
+            channel: None,
         };
         let (app, cmds) = update(
             app,

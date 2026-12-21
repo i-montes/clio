@@ -137,12 +137,13 @@ fn taken(all: &[Channel], name: &str, but: &str) -> bool {
         .any(|c| c.key != but && (c.name == name || c.key == name))
 }
 
-/// What costs nothing to check: the name, a purpose in one line, the lengths.
+/// What costs nothing to check: the name, a purpose in one line (it may be empty: the person's
+/// own channel; the model's tool asks for one), the lengths.
 pub fn check_text(name: &str, purpose: &str, brief: &str) -> Result<(), String> {
     if !valid_name(name) {
         return Err(BAD_NAME.into());
     }
-    if purpose.trim().is_empty() || purpose.contains(['\n', '\r']) {
+    if purpose.contains(['\n', '\r']) {
         return Err("a channel's purpose is one line".into());
     }
     if purpose.chars().count() > MAX_PURPOSE {
@@ -371,7 +372,10 @@ mod tests {
     fn the_limits_hold() {
         let t = tempfile::tempdir().unwrap();
         assert!(create(t.path(), "a", "two\nlines", "", 1).is_err());
-        assert!(create(t.path(), "a", " ", "", 1).is_err());
+        // The person may leave the purpose out (their own channel); never two lines.
+        assert_eq!(create(t.path(), "b", " ", "", 1).unwrap().purpose, "");
+        assert!(create(t.path(), "c", "\r", "", 1).is_err());
+        remove(t.path(), "b").unwrap();
         assert!(create(t.path(), "a", &"p".repeat(MAX_PURPOSE + 1), "", 1).is_err());
         assert!(create(t.path(), "a", "p", &"b".repeat(MAX_NOTE + 1), 1).is_err());
         create(t.path(), "a", "p", "", 1).unwrap();

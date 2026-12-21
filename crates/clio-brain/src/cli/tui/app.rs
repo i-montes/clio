@@ -69,6 +69,11 @@ pub enum OpenTarget {
     Channel {
         key: String,
     },
+    /// A new session of channel `key` (`/new` in host mode, S-90): its conversation goes on in a
+    /// fresh session that carries nothing (`Target::Next`, clean); its first if it has none.
+    Fresh {
+        key: String,
+    },
 }
 
 /// Why the last conversation was not reopened when there was none: no note, a plain draft.
@@ -181,6 +186,9 @@ pub enum Cmd {
     Tasks(String),
     /// `/canal` with no name (S-90): the person's channels.
     Channels,
+    /// `/canal nuevo|renombrar|archivar|desarchivar …` and the drawer's keys (S-90): the person's
+    /// own act on a channel (`channels::act`).
+    ChannelAct(String),
     /// `/suggestions` or `/hide N` (S-85): the person's.
     Suggestions(String),
     /// `/start N`: suggestion N's prompt, for the composer (`Bg::SuggestionStart`).
@@ -500,6 +508,8 @@ pub enum Bg {
     },
     /// Lines to show in a box with that title.
     Modal(Result<Modal, String>),
+    /// What `Cmd::ChannelAct` did, and the channel to go to (a new one).
+    ChannelActed(Result<(String, Option<String>), String>),
     /// The agent services' `/usage` line: added to the usage box if it is still the one open.
     AgentUsage(Option<String>),
     /// The day's `/usage` line: added to the usage box like the agent services' one.
@@ -593,6 +603,8 @@ pub struct ChatInfo {
     pub first_day: bool,
     /// The note of a flag the judge found late while no chat was open (`Session::late_news`).
     pub late: Option<String>,
+    /// A host-mode session's channel (S-90): its key and its name.
+    pub channel: Option<(String, String)>,
 }
 
 impl From<&Opened> for ChatInfo {
@@ -611,6 +623,7 @@ impl From<&Opened> for ChatInfo {
             // Set by the runtime, which reads answers.json (`pending::offer_due`).
             first_day: false,
             late: None,
+            channel: None,
         }
     }
 }
@@ -1896,6 +1909,9 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                         .opened(info.id, info.workspace, history, info.refresh, app.now_ms);
                     app.chat.subagents.past = info.subagents;
                     app.chat.first_day = info.first_day;
+                    if info.channel.is_some() {
+                        app.chat.channel = info.channel;
+                    }
                     // A cap's stop kept from before: nothing starts by itself until they write.
                     app.chat.onward.capped = info.capped;
                     app.chat
@@ -2427,6 +2443,22 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             }
             vec![]
         }
+        Bg::ChannelActed(r) => {
+            let (said, go) = match r {
+                Ok(x) => x,
+                Err(e) => {
+                    app.flash = Some(e);
+                    return vec![];
+                }
+            };
+            app.flash = Some(said);
+            app.sessions.loading = true;
+            let mut cmds = vec![Cmd::LoadSessions];
+            if let Some(key) = go {
+                cmds.extend(super::sessions::open_channel(app, &key));
+            }
+            cmds
+        }
         Bg::Modal(r) => {
             match r {
                 Ok(m) => app.modal = Some(m),
@@ -2690,19 +2722,39 @@ fn folder_name(path: &str) -> String {
         .map_or_else(|| path.to_owned(), |n| n.to_string_lossy().into_owned())
 }
 
-/// The chat's title: the session's, as the list has it, or "new session" for a draft.
+/// The chat's title: the session's, as the list has it, or "new session" for a draft; in host
+/// mode after its channel (`#principal · …`, S-90).
 fn chat_title(app: &App) -> String {
+    use crate::cli::chat::RowKind;
     let c = &app.chat;
-    if c.is_draft() {
-        return crate::cli::words::pick("sesión nueva", "new session").into();
+    let entries = app.sessions.entries(app.host);
+    let row = super::sessions::open_pos(app).and_then(|p| match entries.get(p) {
+        Some(super::sessions::Entry::Row(i)) => app.sessions.rows.get(*i),
+        _ => None,
+    });
+    let title = if c.is_draft() {
+        Some(crate::cli::words::pick("sesión nueva", "new session").to_owned())
+    } else if row.is_some_and(|r| r.kind != RowKind::Session) {
+        // A channel's row is the channel itself: its name says it.
+        None
+    } else {
+        Some(
+            row.map(|r| r.title.clone())
+                .filter(|t| !t.is_empty())
+                .or_else(|| (!c.title.is_empty()).then(|| c.title.clone()))
+                .unwrap_or_else(|| super::home::short_id(&c.session_id)),
+        )
+    };
+    let channel = match &c.channel {
+        Some((_, name)) => Some(format!("#{name}")),
+        None if app.host => Some(format!("#{}", clio_toolhost::channels::MAIN)),
+        None => None,
+    };
+    match (channel, title) {
+        (Some(ch), Some(t)) if !t.starts_with('#') => format!("{ch} {} {t}", app.theme.dot()),
+        (Some(ch), _) => ch,
+        (None, t) => t.unwrap_or_default(),
     }
-    super::sessions::open_pos(app)
-        .and_then(|p| p.checked_sub(1))
-        .and_then(|i| app.sessions.rows.get(i))
-        .map(|r| r.title.clone())
-        .filter(|t| !t.is_empty())
-        .or_else(|| (!c.title.is_empty()).then(|| c.title.clone()))
-        .unwrap_or_else(|| super::home::short_id(&c.session_id))
 }
 
 /// What is wrong, for the top bar: only what is wrong, and nothing about what is fine.

@@ -54,7 +54,7 @@ const USAGE: &str = "clio: a personal agent that works on your machine (or on a 
   clio tasks [list [--all] | show|done|cancel <id>] the person's board: what Clio works on, what waits for
                                               you; done/cancel close a task (and cancel its wake)
   clio --canal <name>                         the chat, in that channel (principal: your main conversation)
-  clio channels [list [--all] | delete <name> --yes]
+  clio channels [list [--all] | new <name> [--purpose <text>] | rename <name> <new> | archive <name> | unarchive <name> | delete <name> --yes]
                                               principal and Clio's channels; delete (only yours) sends a channel's
                                               sessions to the trash and keeps its memories and tasks
   clio mcp [list | get [--schema]|on|off|confirm|remove|logs <name> | allow|ask <name> <tool> | add [<name>]] [--yes]

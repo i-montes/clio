@@ -46,6 +46,7 @@ pub(super) fn opened(id: &str, history: Vec<Value>) -> Box<ChatInfo> {
         news: vec![],
         first_day: false,
         late: None,
+        channel: None,
     })
 }
 
@@ -57,7 +58,7 @@ fn open_second() -> (App, u64) {
 /// `open_second` from `a`.
 fn open_second_from(mut a: App) -> (App, u64) {
     a.screen = Screen::Sessions;
-    a.sessions.sel = 2;
+    super::tests_gallery::choose(&mut a, "/s/2_b.jsonl");
     let (a, cmds) = feed(a, vec![key(KeyCode::Enter)]);
     let seq = match &cmds[..] {
         [
@@ -283,7 +284,10 @@ fn clio_reopens_the_last_conversation_and_sends_what_was_typed_meanwhile() {
     );
     assert!(a.chat.running && a.chat.input == "draft");
     // The title is the session's, and the drawer marks it open.
-    assert_eq!(super::sessions::open_pos(&a), Some(1));
+    let mut a = a;
+    a.sessions.loose = true;
+    let at = super::sessions::open_pos(&a).unwrap();
+    assert_eq!(a.sessions.entries(true)[at], super::sessions::Entry::Row(0));
     assert_eq!(a.chat.file.as_deref(), Some("/s/1_sid.jsonl"));
 }
 
@@ -316,9 +320,10 @@ fn with_none_or_a_failure_clio_opens_a_draft() {
         matches!(
             &cmds[..],
             [Cmd::ChatOpen {
-                target: OpenTarget::New { .. },
+                // Host mode: a new session of principal, never outside every channel (S-90).
+                target: OpenTarget::Fresh { key },
                 ..
-            }]
+            }] if key == "principal"
         ),
         "{cmds:?}"
     );
@@ -1681,7 +1686,7 @@ fn a_chat_whose_reload_failed_opens_again_with_the_message_given_back() {
     // Its own row opens it again, with what the composer holds.
     let (mut a, _) = feed(a, vec![Input::Bg(Bg::Unsent("sí".into(), "gone".into()))]);
     a.screen = Screen::Sessions;
-    a.sessions.sel = 2;
+    super::tests_gallery::choose(&mut a, "/s/2_b.jsonl");
     let (a, cmds) = feed(a, vec![key(KeyCode::Enter)]);
     assert!(
         matches!(&cmds[..], [Cmd::ChatOpen { target: OpenTarget::Existing { reference }, .. }] if reference == "/s/2_b.jsonl"),

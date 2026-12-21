@@ -3680,6 +3680,8 @@ mod tests {
             "clio channels",
             "clio channels list --all",
             "clio channels delete contador --yes",
+            "clio channels new contador --purpose facturas",
+            "clio channels archive contador",
         ] {
             assert_eq!(r.classify_command(c), Some(Control), "{c}");
             assert!(persons_own(c), "{c}");

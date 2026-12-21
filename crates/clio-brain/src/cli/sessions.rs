@@ -676,6 +676,11 @@ mod tests {
         }))
         .list()
         .iter()
+        // The sessions listed, not the channels not opened yet (`principal` is always one).
+        .filter(|r| {
+            !r.reference
+                .starts_with(super::super::chat::local::CHANNEL_REF)
+        })
         .map(|r| r.unavailable.is_none())
         .collect()
     }

@@ -1385,16 +1385,17 @@ fn slash_canal_lists_and_goes_to_a_channel() {
     assert!(crate::cli::channels::key_of(&d, "casa").is_err());
     // The drawer: a channel row opens the channel; its `x` only says how.
     let mut a = open();
+    a.host = true;
     a.sessions.set(vec![crate::cli::chat::Row {
         kind: crate::cli::chat::RowKind::Channel,
-        title: "#contador · facturas".into(),
-        detail: String::new(),
+        title: "# contador · facturas".into(),
+        detail: "contador".into(),
         messages: 0,
         last_ms: None,
         reference: "canal:contador".into(),
         unavailable: None,
     }]);
-    a.sessions.sel = 1;
+    a.sessions.sel = 0;
     a.screen = super::app::Screen::Sessions;
     let x = crossterm::event::KeyEvent::from(crossterm::event::KeyCode::Char('x'));
     assert!(super::sessions::key(&mut a, &x).is_empty());
@@ -1403,6 +1404,205 @@ fn slash_canal_lists_and_goes_to_a_channel() {
     let cmds = super::sessions::key(&mut a, &enter);
     assert!(
         matches!(&cmds[..], [Cmd::ChatOpen { target: OpenTarget::Channel { key }, .. }] if key == "contador"),
+        "{cmds:?}"
+    );
+}
+
+// The drawer is the channels (S-90): principal first, then the others, "new channel", and the
+// archived ones and the loose sessions folded behind a row each, which Enter opens. `n` and
+// "new channel" put `/canal nuevo ` in the message line; `e` and `a` rename and archive a
+// channel, never principal; `x` deletes no channel.
+#[test]
+fn the_drawer_is_the_channels_with_the_archived_and_the_loose_sessions_folded() {
+    use super::sessions::Entry::{Archived, Loose, NewChannel, Row};
+    let press =
+        |a: &mut App, c: KeyCode| super::sessions::key(a, &crossterm::event::KeyEvent::from(c));
+    let mut a = open();
+    a.host = true;
+    a.sessions.set(super::tests_gallery::channel_rows());
+    a.screen = Screen::Sessions;
+    assert_eq!(
+        a.sessions.entries(true),
+        [Row(0), Row(1), NewChannel, Archived(1), Loose(1)]
+    );
+    // In copy mode: the sessions, never a channel not opened yet nor an archived one.
+    assert_eq!(
+        a.sessions.entries(false),
+        [super::sessions::Entry::NewSession, Row(0), Row(3)]
+    );
+    // The open session is principal's.
+    assert_eq!(super::sessions::open_pos(&a), Some(0));
+    a.sessions.sel = 3;
+    assert!(press(&mut a, KeyCode::Enter).is_empty());
+    assert_eq!(
+        a.sessions.entries(true),
+        [Row(0), Row(1), NewChannel, Archived(1), Row(2), Loose(1)]
+    );
+    a.sessions.sel = 5;
+    press(&mut a, KeyCode::Enter);
+    assert_eq!(a.sessions.entries(true)[6], Row(3));
+    // A loose session still opens.
+    a.sessions.sel = 6;
+    let cmds = press(&mut a, KeyCode::Enter);
+    assert!(
+        matches!(&cmds[..], [Cmd::ChatOpen { target: super::app::OpenTarget::Existing { reference }, .. }] if reference == "/s/3_b.jsonl"),
+        "{cmds:?}"
+    );
+    // Archive, unarchive; principal does not change.
+    let mut a = open();
+    a.host = true;
+    a.sessions.set(super::tests_gallery::channel_rows());
+    a.sessions.archived = true;
+    a.screen = Screen::Sessions;
+    a.sessions.sel = 1;
+    assert_eq!(
+        press(&mut a, KeyCode::Char('a')),
+        [Cmd::ChannelAct("archivar contador".into())]
+    );
+    a.sessions.sel = 4;
+    assert_eq!(
+        press(&mut a, KeyCode::Char('a')),
+        [Cmd::ChannelAct("desarchivar viaje".into())]
+    );
+    a.sessions.sel = 0;
+    assert!(press(&mut a, KeyCode::Char('a')).is_empty());
+    assert!(press(&mut a, KeyCode::Char('e')).is_empty());
+    assert!(a.flash.as_deref().unwrap().contains("principal"));
+    assert!(press(&mut a, KeyCode::Char('x')).is_empty());
+    assert!(a.flash.as_deref().unwrap().contains("not deleted"));
+    a.sessions.sel = 1;
+    assert!(press(&mut a, KeyCode::Char('x')).is_empty());
+    assert!(
+        a.flash
+            .as_deref()
+            .unwrap()
+            .contains("`clio channels delete contador --yes`")
+    );
+    // Rename: the command, to finish in the message line.
+    a.screen = Screen::Sessions;
+    assert!(press(&mut a, KeyCode::Char('e')).is_empty());
+    assert_eq!(a.chat.input, "/canal renombrar contador ");
+    assert_eq!(a.screen, Screen::Chat);
+    // "+ new channel", and `n`: the same; a message typed is never lost to it.
+    let mut a = open();
+    a.host = true;
+    a.sessions.set(super::tests_gallery::channel_rows());
+    a.screen = Screen::Sessions;
+    a.sessions.sel = 2;
+    assert!(press(&mut a, KeyCode::Enter).is_empty());
+    assert_eq!(
+        (a.chat.input.as_str(), a.screen),
+        ("/canal nuevo ", Screen::Chat)
+    );
+    a.screen = Screen::Sessions;
+    a.chat.set_input("hola".into());
+    press(&mut a, KeyCode::Char('n'));
+    assert_eq!(a.chat.input, "hola");
+}
+
+// The person makes a channel herself (S-90): `/canal nuevo <name> [purpose]` (and the drawer's
+// rename and archive) go to `channels::act`; once made, the chat goes to it and the drawer is
+// read again. A name that is not one never reaches it.
+#[test]
+fn slash_canal_nuevo_makes_a_channel_and_goes_to_it() {
+    use super::app::OpenTarget;
+    let (_, cmds) = run(open(), "/canal nuevo contador las facturas");
+    assert_eq!(
+        cmds,
+        [Cmd::ChannelAct("nuevo contador las facturas".into())]
+    );
+    let (_, cmds) = run(open(), "/canal renombrar contador cuentas");
+    assert_eq!(cmds, [Cmd::ChannelAct("renombrar contador cuentas".into())]);
+    let (a, cmds) = run(open(), "/canal contador otra");
+    assert!(cmds.is_empty() && a.flash.is_some(), "{cmds:?}");
+    let (a, cmds) = feed(
+        open(),
+        vec![Input::Bg(Bg::ChannelActed(Ok((
+            "channel «contador» made".into(),
+            Some("contador".into()),
+        ))))],
+    );
+    assert!(
+        matches!(&cmds[..], [Cmd::LoadSessions, Cmd::ChatOpen { target: OpenTarget::Channel { key }, .. }] if key == "contador"),
+        "{cmds:?}"
+    );
+    assert_eq!(
+        a.chat.channel.as_ref().map(|c| c.0.as_str()),
+        Some("contador")
+    );
+    let (a, cmds) = feed(
+        open(),
+        vec![Input::Bg(Bg::ChannelActed(Err(
+            "there is already a channel «contador»".into(),
+        )))],
+    );
+    assert!(cmds.is_empty());
+    assert!(a.flash.as_deref().unwrap().contains("already"));
+}
+
+// `/new` in host mode is a new session of the channel open (S-90): what was on screen stays,
+// under a thin line, and its first message opens it in that channel (`Fresh`), never outside
+// every channel; the top bar says the channel. In copy mode it is a new session, as before.
+#[test]
+fn slash_new_starts_a_session_in_the_channel_open() {
+    use super::app::OpenTarget;
+    let mut a = open();
+    a.host = true;
+    a.chat.channel = Some(("contador".into(), "cuentas".into()));
+    a.chat.items.push(Item::User("¿cuánto IVA?".into()));
+    assert!(
+        screen_text(&a, 100, 20)
+            .lines()
+            .next()
+            .unwrap()
+            .contains("#cuentas")
+    );
+    let (a, cmds) = run(a, "/new");
+    assert_eq!(cmds, [Cmd::ChatClose]);
+    assert!(a.chat.is_draft());
+    assert_eq!(
+        a.chat.items,
+        [
+            Item::User("¿cuánto IVA?".into()),
+            Item::Note("new session".into())
+        ]
+    );
+    let top = screen_text(&a, 100, 20);
+    assert!(
+        top.lines()
+            .next()
+            .unwrap()
+            .contains("#cuentas · new session"),
+        "{top}"
+    );
+    let (_, cmds) = run(a, "hola");
+    assert!(
+        matches!(&cmds[..], [Cmd::ChatOpen { target: OpenTarget::Fresh { key }, .. }] if key == "contador"),
+        "{cmds:?}"
+    );
+    // A draft of no channel yet is principal's.
+    let mut a = open();
+    a.host = true;
+    let (a, _) = run(a, "/new");
+    let (_, cmds) = run(a, "hola");
+    assert!(
+        matches!(&cmds[..], [Cmd::ChatOpen { target: OpenTarget::Fresh { key }, .. }] if key == "principal"),
+        "{cmds:?}"
+    );
+    // Copy mode: a session of its own, nothing kept on screen.
+    let mut a = open();
+    a.chat.items.push(Item::User("x".into()));
+    let (a, _) = run(a, "/new");
+    assert!(a.chat.items.is_empty());
+    let (_, cmds) = run(a, "hola");
+    assert!(
+        matches!(
+            &cmds[..],
+            [Cmd::ChatOpen {
+                target: OpenTarget::New { .. },
+                ..
+            }]
+        ),
         "{cmds:?}"
     );
 }

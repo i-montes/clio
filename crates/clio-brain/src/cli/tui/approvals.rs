@@ -2179,6 +2179,7 @@ mod tests {
             news: vec![],
             first_day: false,
             late: None,
+            channel: None,
         };
         let seq = a.chat_seq;
         let (a, cmds) = feed(

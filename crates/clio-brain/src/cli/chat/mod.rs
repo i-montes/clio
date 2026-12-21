@@ -80,6 +80,8 @@ pub enum RowKind {
     /// One of the person's channels (S-90): its current session, or (`local::CHANNEL_REF`) the
     /// channel not opened yet.
     Channel,
+    /// An archived channel, as `Channel` (the drawer keeps them behind one row).
+    Archived,
     /// A row of the remote source, once it lists any (the drawer already draws them).
     #[allow(dead_code)]
     Remote,
@@ -90,7 +92,7 @@ pub enum RowKind {
 pub struct Row {
     pub kind: RowKind,
     pub title: String,
-    /// The folder (or the host) the session is about.
+    /// The folder (or the host) the session is about; a channel's row, the channel's key.
     pub detail: String,
     pub messages: u32,
     pub last_ms: Option<i64>,

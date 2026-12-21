@@ -87,8 +87,8 @@ fn spanish(what: &str) -> Option<&'static str> {
         "go back to before one of your messages, and restore the files changed since (Esc Esc)" => {
             "volver a antes de uno de tus mensajes y restaurar los archivos cambiados desde entonces (Esc Esc)"
         }
-        "start a new session" => "empezar una sesión nueva",
-        "open the sessions drawer" => "abrir el panel de sesiones",
+        "start a new session in this channel" => "empezar una sesión nueva en este canal",
+        "open the drawer: your channels" => "abrir el panel: tus canales",
         "title the session" => "ponerle título a la sesión",
         "summarise the conversation now; N: compact past N % of the window" => {
             "resumir la conversación ahora; N: compactar pasado el N % de la ventana"
@@ -127,8 +127,8 @@ fn spanish(what: &str) -> Option<&'static str> {
         "the person's board: what Clio works on and what waits for you; close one as done or cancelled" => {
             "tu tablero: en qué trabaja Clio y qué te espera; cerrar una tarea como hecha o cancelada"
         }
-        "go to one of your channels (principal: your main conversation); with no name, list them" => {
-            "ir a uno de tus canales (principal: tu conversación principal); sin nombre, listarlos"
+        "go to one of your channels (principal: your main conversation); with no name, list them; nuevo makes one" => {
+            "ir a uno de tus canales (principal: tu conversación principal); sin nombre, listarlos; nuevo crea uno"
         }
         "the ideas Clio left you: /start N puts one in your message line, /hide N hides it" => {
             "las ideas que Clio te dejó: /start N pone una en tu línea de mensaje, /hide N la oculta"
@@ -208,12 +208,19 @@ pub const COMMANDS: &[Command] = &[
         true,
         Run::Rewind,
     ),
-    c("new", &["clear"], "", "start a new session", true, Run::New),
+    c(
+        "new",
+        &["clear"],
+        "",
+        "start a new session in this channel",
+        true,
+        Run::New,
+    ),
     c(
         "sessions",
         &["resume"],
         "",
-        "open the sessions drawer",
+        "open the drawer: your channels",
         false,
         Run::Sessions,
     ),
@@ -341,8 +348,8 @@ pub const COMMANDS: &[Command] = &[
     c(
         "channel",
         &["canal"],
-        "[name]",
-        "go to one of your channels (principal: your main conversation); with no name, list them",
+        "[name | nuevo <name> [purpose]]",
+        "go to one of your channels (principal: your main conversation); with no name, list them; nuevo makes one",
         true,
         Run::Channel,
     ),
@@ -985,9 +992,12 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
         Run::Round => vec![Cmd::Round],
         Run::Wakes => vec![Cmd::Wakes(args.trim().to_owned())],
         Run::Tasks => vec![Cmd::Tasks(args.trim().to_owned())],
-        Run::Channel => match args.trim() {
+        Run::Channel => match args.split_whitespace().next().unwrap_or("") {
             "" => vec![Cmd::Channels],
-            name if clio_toolhost::channels::valid_name(name) => {
+            // The person's own act on a channel (S-90): `channels::act` checks the rest.
+            "nuevo" | "new" | "renombrar" | "rename" | "archivar" | "archive" | "desarchivar"
+            | "unarchive" => vec![Cmd::ChannelAct(args.trim().to_owned())],
+            name if clio_toolhost::channels::valid_name(name) && name == args.trim() => {
                 super::sessions::open_channel(app, name)
             }
             _ => {
