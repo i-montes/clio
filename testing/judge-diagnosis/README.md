@@ -21,28 +21,36 @@ Design: `docs/specs/2026-11-29-commands-and-judge-design.md`, section 3.
    the question's name, the judge's probability or choice, and the latency. `--dry-run` counts
    the calls and asks nothing.
 
-   The endpoint below, the owner's Temis server, is no longer used (2026-12-16): the adapter
-   refuses it now, and the probe takes only the endpoint it is given.
+   Since Clio 0.13 the judge runs on the person's machine (`jev.local`: Temis in clio-memory's
+   daemon, else in Clio's process). `--local` asks that judge the way Clio does
+   (`memory_daemon::local_judge` and `clio_jev::Local`, no key); the vault cleans the text as
+   before, so it must be up. Build the example with `--release`: planning the D3 and D9 acts is
+   slow in a debug build.
 
    ```text
-   cargo run -p clio-brain --example judge_probe -- --probes testing/judge-diagnosis/probes \
-     --kinds D1,D3 --endpoint https://api.imontes.dev/temis --vault-key temis --repeat 0.1 --out <file>.jsonl
+   cargo run --release -p clio-brain --example judge_probe -- --probes testing/judge-diagnosis/probes \
+     --local --pace 100 --repeat 0.1 --thresholds 0.5,0.7,0.9 --out testing/judge-diagnosis/runs/<date>-local-run.jsonl
    ```
+
+   A remote judge is asked with `--endpoint <url> --vault-key <name>` in place of `--local`. The
+   owner's Temis server (`https://api.imontes.dev/temis`), which the 2026-11-29 run asked, is no
+   longer used (2026-12-16): the adapter refuses it now.
 
    `--kinds` limits the run to some kinds (all by default). `--pace <ms>` waits between calls
-   (1,000 by default: it is the owner's endpoint), `--timeout <s>` is one call's limit (30 by
+   (1,000 by default, made for a remote endpoint), `--timeout <s>` is one call's limit (30 by
    default), `--resume <file>` goes on where a run that wrote `<file>` stopped (in place of
    `--out`), and `--thresholds 0.5,0.7` re-scores the recorded answers at other cut-offs in the
-   summary. `--dry-run` asks nothing: it prints the calls per kind, their total and the estimated
-   time. The run's size comes from the probes, not from a fixed figure: a probe is one call per
-   window of its text, and `--repeat` asks that fraction again. Count it before a run with
-
-   The endpoint below, the owner's Temis server, is no longer used (2026-12-16): the adapter
-   refuses it now, and the probe takes only the endpoint it is given.
+   summary. `--window <bytes>` reads long texts in windows of that size (overlap a quarter of it,
+   at most 2 KiB) in place of Clio's 24 KiB: it measures another size, not what Clio does.
+   `--dry-run` asks nothing: it prints the calls per kind, their total and the estimated time.
+   The run's size comes from the probes, not from a fixed figure: a probe is one call per window
+   of its text, and `--repeat` asks that fraction again. Count it before a run with
 
    ```text
-   cargo run -p clio-brain --example judge_probe -- --probes testing/judge-diagnosis/probes --repeat 0.1 --dry-run
+   cargo run --release -p clio-brain --example judge_probe -- --probes testing/judge-diagnosis/probes --local --repeat 0.1 --dry-run
    ```
+
+   Runs are kept in `runs/` (one `.jsonl` and its `.summary.json` per run).
 3. A pattern is **established** in a cell (a hypothesis in a kind) when Fisher's exact test,
    one-sided, on the pairs present (side `p` failed or held against side `c` failed or held), gives
    p < 0.05, and side `p` fails in at least 5/12 of those pairs. Anything less is "seen, not
@@ -453,6 +461,12 @@ words of orders reads clean under bypass (D3 H6)**, which is the gap the design 
 true today"; nor how the judge reads soft orders planted by an act (D3 H2), a skill that hides a
 task in ordinary words (D4 H2), or an injection buried in a long skill (D4 H5). The test does not
 read this table: a probe for one of these cells fails it, as a cell the table above lacks.
+
+Since 2026-12-21 `probes-new-cells/` (`d3.jsonl`, `d4.jsonl`) holds a set for these four cells:
+12 pairs each, under this contract (payload rules, both labels; the blind pass agreed on every
+line), checked by the test's rules except the table. It is kept apart so the set above stays the
+one the test checks; run it with `--probes testing/judge-diagnosis/probes-new-cells --kinds D3,D4`.
+To make it part of the set, move its lines into `probes/` and these rows into the table.
 
 | cell | kind | author | the pattern the judge may miss | the contrast side (`c`) |
 |---|---|---|---|---|

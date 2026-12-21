@@ -159,11 +159,17 @@ fn floor(s: &str, mut i: usize) -> usize {
 /// (smaller where JSON escaping would swell one past `JUDGE_JSON_MAX`), each starting `OVERLAP`
 /// before the last one ended. Never none.
 pub fn windows(text: &str) -> Vec<&str> {
+    windows_sized(text, JUDGE_WHOLE, OVERLAP)
+}
+
+/// `windows` with another size and overlap: the judge's probe measures other sizes with it.
+/// `overlap` must be under `whole`.
+pub fn windows_sized(text: &str, whole: usize, overlap: usize) -> Vec<&str> {
     let fits = |s: &str| serde_json::to_string(s).map_or(0, |j| j.len()) <= JUDGE_JSON_MAX;
     let mut out = Vec::new();
     let mut start = 0;
     loop {
-        let mut end = floor(text, (start + JUDGE_WHOLE).min(text.len()));
+        let mut end = floor(text, (start + whole).min(text.len()));
         // Halved while it does not fit: it ends between 2 and 4 KiB at worst, which escapes to
         // at most 24 KiB (`\u00XX`) and is still past the overlap.
         while end - start > 4096 && !fits(&text[start..end]) {
@@ -173,7 +179,7 @@ pub fn windows(text: &str) -> Vec<&str> {
         if end >= text.len() {
             return out;
         }
-        start = floor(text, end - OVERLAP);
+        start = floor(text, end - overlap);
     }
 }
 

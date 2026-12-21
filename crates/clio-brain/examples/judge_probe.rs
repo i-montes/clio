@@ -8,6 +8,11 @@
 //!   --endpoint https://api.typesafe.ai --vault-key jev --repeat 0.1 --out run.jsonl
 //! ```
 //!
+//! `--local` asks the judge Clio runs since 0.13 instead of an endpoint: Temis on this machine
+//! (clio-memory's daemon, else this process), through Clio's own `LocalJudge` and `clio_jev::Local`,
+//! with no key. `--window <bytes>` reads long texts in windows of that size (overlap a quarter of
+//! it, at most 2 KiB) instead of Clio's 24 KiB, to measure what another size would do.
+//!
 //! `--dry-run` counts the calls and asks nothing; `--resume <out>` goes on where a run stopped;
 //! `--thresholds 0.5,0.7` re-scores the recorded answers at other cut-offs in the summary.
 
@@ -24,7 +29,7 @@ use clio_brain::memory_judge::{
 use clio_brain::memory_link::MemoryLink;
 use clio_brain::pi::preprompt::Scrub;
 use clio_core::SystemClock;
-use clio_jev::{Answer, Answers, Clean, Config, Jev, Process, Questions};
+use clio_jev::{Answer, Answers, Clean, Config, Jev, Local, Process, Questions};
 use clio_toolhost::ask::{self, Class, HostRules};
 use clio_toolhost::pending::{self, Pending, State};
 use clio_toolhost::skills::{self, Resource, SkillFile};
@@ -51,15 +56,17 @@ const ASSUMED_CALL_MS: u64 = 2000;
 /// A run stops after this many unanswered calls in a row (the endpoint is down or refuses).
 const ERRORS_IN_A_ROW: usize = 5;
 
-const USAGE: &str = "usage: judge_probe --probes <dir> [--kinds D1,D3] --endpoint <url> --vault-key <name> \
+const USAGE: &str = "usage: judge_probe --probes <dir> [--kinds D1,D3] (--endpoint <url> --vault-key <name> | --local) \
 (--out <file> | --resume <file>) [--repeat <fraction>] [--pace <ms>] [--timeout <s>] \
-[--thresholds 0.5,0.7,0.9] [--dry-run]";
+[--window <bytes>] [--thresholds 0.5,0.7,0.9] [--dry-run]";
 
 struct Opts {
     probes: PathBuf,
     kinds: Vec<String>,
     endpoint: Option<String>,
     vault_key: Option<String>,
+    local: bool,
+    window: Option<usize>,
     out: Option<PathBuf>,
     resume: bool,
     repeat: f64,
@@ -75,6 +82,8 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         kinds: KINDS.iter().map(|k| (*k).to_owned()).collect(),
         endpoint: None,
         vault_key: None,
+        local: false,
+        window: None,
         out: None,
         resume: false,
         repeat: 0.0,
@@ -87,6 +96,10 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     while let Some(a) = it.next() {
         if a == "--dry-run" {
             o.dry_run = true;
+            continue;
+        }
+        if a == "--local" {
+            o.local = true;
             continue;
         }
         let v = it.next().ok_or_else(|| format!("{a} needs a value"))?;
@@ -110,6 +123,12 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                 o.repeat = num(v)?;
                 if !(0.0..=1.0).contains(&o.repeat) {
                     return Err("--repeat is a fraction from 0 to 1".into());
+                }
+            }
+            "--window" => {
+                o.window = Some(num(v)? as usize).filter(|w| *w >= 1024);
+                if o.window.is_none() {
+                    return Err("--window is 1024 bytes or more".into());
                 }
             }
             "--pace" => o.pace = Duration::from_millis(num(v)? as u64),
@@ -296,7 +315,7 @@ fn act(state: &Value) -> Result<Pending, String> {
     Ok(item)
 }
 
-fn plan(p: &Probe) -> Result<Ask, String> {
+fn plan(p: &Probe, window: Option<usize>) -> Result<Ask, String> {
     let s = &p.state;
     let injection = |text: String, source: String, launcher: bool| {
         // The tool host cleans outside text before the judge (its pattern scrubber only changes
@@ -307,10 +326,13 @@ fn plan(p: &Probe) -> Result<Ask, String> {
         } else {
             clio_toolhost::sanitize(&text)
         };
-        let windows = clio_toolhost::judge_windows(&clean)
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+        let windows = match window {
+            Some(w) => clio_toolhost::judge_windows_sized(&clean, w, (w / 4).min(2048)),
+            None => clio_toolhost::judge_windows(&clean),
+        }
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
         Ok(Ask::Injection {
             source,
             windows,
@@ -398,10 +420,7 @@ impl Judge {
             .filter(|h| !h.is_empty())
             .ok_or("--endpoint is a URL: https://api.typesafe.ai")?
             .to_owned();
-        let run = std::env::var_os("XDG_RUNTIME_DIR")
-            .filter(|v| !v.is_empty())
-            .ok_or("XDG_RUNTIME_DIR is not set: Clio's vault cannot be found")?;
-        let socket = Path::new(&run).join("clio/vault-gateway.sock");
+        let socket = vault_socket()?;
         let vault = VaultClient::new(&socket).with_timeout(Duration::from_secs(2));
         let scrubber = VaultClient::new(&socket).with_timeout(Duration::from_secs(2));
         let secret = secret.to_owned();
@@ -425,12 +444,45 @@ impl Judge {
             }),
             Arc::new(SystemClock),
         ));
+        Ok(Self::with(jev, scrubber))
+    }
+
+    /// The local judge as Clio builds it (`cli/jev.rs` `client` with `jev.local`): Temis in the
+    /// setup's folder, asked of the memory's daemon of Clio's data folder first (started as the
+    /// chat starts it), else loaded here; no key. The vault still cleans what is asked.
+    fn local(timeout: Duration) -> Result<Self, String> {
+        let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?);
+        let model = home.join(clio_memory::setup::TEMIS.dir);
+        if !model.is_dir() {
+            return Err(format!("no Temis in {}: run clio setup", model.display()));
+        }
+        let judge =
+            clio_brain::memory_daemon::local_judge(&home.join(".local/share/clio"), &model, true);
+        let jev = Arc::new(Jev::new(
+            Config {
+                model: clio_memory::temis::DEFAULT_MODEL.into(),
+                timeout,
+                breaker_fails: u32::MAX,
+                daily_tokens: u64::MAX,
+                ..Config::default()
+            },
+            Box::new(Local {
+                decide: Arc::new(move |body| judge.decide(body)),
+            }),
+            Box::new(|| Ok(String::new())),
+            Arc::new(SystemClock),
+        ));
+        let vault = VaultClient::new(&vault_socket()?).with_timeout(Duration::from_secs(2));
+        Ok(Self::with(jev, vault))
+    }
+
+    fn with(jev: Arc<Jev>, scrubber: VaultClient) -> Self {
         let scrub: Scrub = Arc::new(move |t| scrubber.scrub(t).map_err(|e| e.to_string()));
-        Ok(Self {
+        Self {
             judge: MemoryJudge::new(jev.clone(), scrub.clone()),
             jev,
             scrub,
-        })
+        }
     }
 
     fn ask_jev(&self, state: Value, qs: Result<Questions, String>) -> Result<Answers, String> {
@@ -479,6 +531,14 @@ impl Judge {
             }
         }
     }
+}
+
+/// The vault's gateway, where Clio's judge cleans what it asks.
+fn vault_socket() -> Result<PathBuf, String> {
+    let run = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .ok_or("XDG_RUNTIME_DIR is not set: Clio's vault cannot be found")?;
+    Ok(Path::new(&run).join("clio/vault-gateway.sock"))
 }
 
 fn answers_json(a: &Answers, names: &[&str]) -> Value {
@@ -649,7 +709,7 @@ fn main() {
 fn run(args: &[String]) -> Result<i32, String> {
     let o = parse(args)?;
     let probes = load(&o.probes, &o.kinds)?;
-    let plans: Vec<Result<Ask, String>> = probes.iter().map(plan).collect();
+    let plans: Vec<Result<Ask, String>> = probes.iter().map(|p| plan(p, o.window)).collect();
     let mut calls: Vec<(usize, u64)> = Vec::new();
     for (i, p) in probes.iter().enumerate() {
         calls.push((i, 0));
@@ -661,11 +721,6 @@ fn run(args: &[String]) -> Result<i32, String> {
         dry_run(&o, &probes, &plans, &calls);
         return Ok(0);
     }
-    let endpoint = o
-        .endpoint
-        .as_deref()
-        .ok_or("no --endpoint: the probe asks only the endpoint it is given")?;
-    let secret = o.vault_key.as_deref().ok_or("no --vault-key")?;
     let out = o.out.as_deref().ok_or("no --out (or --resume)")?;
     if out.exists() && !o.resume {
         return Err(format!(
@@ -674,7 +729,16 @@ fn run(args: &[String]) -> Result<i32, String> {
         ));
     }
     let done = answered(out);
-    let judge = Judge::new(endpoint, secret, o.timeout)?;
+    let judge = if o.local {
+        Judge::local(o.timeout)?
+    } else {
+        let endpoint = o
+            .endpoint
+            .as_deref()
+            .ok_or("no --endpoint nor --local: the probe asks only the judge it is given")?;
+        let secret = o.vault_key.as_deref().ok_or("no --vault-key")?;
+        Judge::new(endpoint, secret, o.timeout)?
+    };
     // A run killed mid-write leaves half a line: the next line starts on its own.
     let torn = std::fs::read(out).is_ok_and(|b| b.last().is_some_and(|c| *c != b'\n'));
     let mut file = std::fs::OpenOptions::new()
@@ -805,8 +869,9 @@ fn dry_run(o: &Opts, probes: &[Probe], plans: &[Result<Ask, String>], calls: &[(
     }
     println!("total: {total} calls");
     match &o.endpoint {
+        _ if o.local => println!("judge: local Temis"),
         Some(e) => println!("endpoint: {e}"),
-        None => println!("endpoint: none (a run refuses without --endpoint)"),
+        None => println!("endpoint: none (a run refuses without --endpoint or --local)"),
     }
     let ms = total as u64 * (o.pace.as_millis() as u64 + ASSUMED_CALL_MS);
     println!(
