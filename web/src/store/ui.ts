@@ -7,18 +7,24 @@ export type Lang = "es" | "en";
 type Ui = {
   theme: Theme;
   lang: Lang;
+  /** The channel the chat shows. */
+  channel: string;
+  setChannel: (c: string) => void;
   setTheme: (t: Theme) => void;
   setLang: (l: Lang) => void;
 };
 
 const browserLang: Lang = navigator.language.toLowerCase().startsWith("es") ? "es" : "en";
 
-/** What the page remembers in this browser: the theme, and the language Clio last said. */
+/** What the page remembers in this browser: the theme, the language Clio last said and the
+ * channel open. */
 export const useUi = create<Ui>()(
   persist(
     (set) => ({
       theme: "system",
       lang: browserLang,
+      channel: "principal",
+      setChannel: (channel) => set({ channel }),
       setTheme: (theme) => set({ theme }),
       setLang: (lang) => set({ lang }),
     }),
