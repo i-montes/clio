@@ -564,16 +564,32 @@ fn service_run(live: &Live, d: &Dirs, n: &str) -> Out {
 /// `GET /api/tasks` (the open ones; `?all=1` is not offered: the page shows the board) and
 /// `POST /api/tasks/:id/{done,cancel}`, which close a task as `clio tasks` does. `None`: not one
 /// of them.
-pub(crate) fn tasks_route(d: &Dirs, method: &str, path: &str) -> Option<Out> {
+pub(crate) fn tasks_route(d: &Dirs, method: &str, path: &str, query: &str) -> Option<Out> {
     let rest = path
         .strip_prefix("/api/tasks")
         .filter(|r| r.is_empty() || r.starts_with('/'))?;
     let w: Vec<&str> = rest.split('/').skip(1).collect();
+    // `?channel=<key>`: that channel's only; `?all=1`: the closed ones too (the page's Resolved).
+    let param = |name: &str| {
+        query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix(name)?.strip_prefix('='))
+    };
+    let channel = param("channel");
+    let shown = if param("all") == Some("1") {
+        clio_toolhost::tasks::list(&tasks::dir(d))
+    } else {
+        tasks::open(d)
+    };
     Some(match (w.as_slice(), method) {
         ([], "GET") => (
             200,
             json!({
-                "tasks": tasks::open(d).iter().map(tasks::json_of).collect::<Vec<_>>(),
+                "tasks": shown
+                    .iter()
+                    .filter(|t| channel.is_none_or(|c| t.channel == c))
+                    .map(tasks::json_of)
+                    .collect::<Vec<_>>(),
                 // Clio's ideas (S-85): not tasks until the person starts one.
                 "suggestions": super::super::suggestions::open(d).iter().map(|s| json!({
                     "id": s.id,

@@ -1,0 +1,584 @@
+//! The page's chat through the real server (plan 2026-12-21, fase 6a): channels, the person's
+//! messages queued for a turn run apart, its events after a `seq`, and the history across a
+//! channel's sessions. No Pi runs here: the turn's start is a test's own.
+#![allow(clippy::unwrap_used)]
+
+use std::collections::HashMap;
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use clio_toolhost::tasks::{self as store, By, Task, TaskState};
+use serde_json::{Value, json};
+
+use super::super::channels as person_channels;
+use super::super::home::Dirs;
+use super::super::services::tests::dirs_in;
+use super::super::{Res, lock_now, tasks};
+use super::tests::{Got, Running, call, get, login};
+use super::*;
+
+/// The turns the tests' server started, by data folder and channel.
+static STARTED: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+
+fn record(d: &Dirs, key: &str) -> Res<()> {
+    STARTED
+        .lock()
+        .unwrap()
+        .push((d.data.clone(), key.to_owned()));
+    Ok(())
+}
+
+fn refuse(_: &Dirs, _: &str) -> Res<()> {
+    Err("no service manager here".into())
+}
+
+fn started(d: &Dirs) -> Vec<String> {
+    STARTED
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(p, _)| *p == d.data)
+        .map(|(_, k)| k.clone())
+        .collect()
+}
+
+fn serve_with(d: &Dirs, turn: chat::Start) -> Running {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let code = auth::mint(d, CODE_TTL).unwrap();
+    let opts = Opts {
+        port,
+        doctor: |_| super::super::doctor::Report::default(),
+        log: |_| {},
+        model: |_| EmbedModel::none(),
+        tailnet: None,
+        stop: Arc::default(),
+        turn,
+    };
+    let dd = d.clone();
+    let done = std::thread::spawn(move || serve(l, dd, &opts));
+    Running { port, code, done }
+}
+
+fn post(r: &Running, path: &str, (cookie, csrf): (&str, &str), body: &Value) -> Got {
+    let origin = auth::origin(r.port);
+    call(
+        r.port,
+        "POST",
+        path,
+        &[
+            ("Cookie", cookie),
+            (auth::HEADER, csrf),
+            ("Origin", &origin),
+            ("Content-Type", "application/json"),
+        ],
+        &body.to_string(),
+    )
+}
+
+fn json_of(g: &Got) -> Value {
+    serde_json::from_str(&g.body).unwrap()
+}
+
+/// A host-mode run `id` of `channel` (`None`: principal) going on from the session `previous`,
+/// and its Pi file with `messages` (role, text), each entry the child of the one before.
+fn session(
+    d: &Dirs,
+    id: &str,
+    channel: Option<&str>,
+    previous: Option<&str>,
+    messages: &[(&str, &str)],
+) -> String {
+    let dir = d.runs.join(id);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut meta = json!({"id": id, "workspace": d.home, "instruction": "Pi session",
+        "created_ms": 0, "host": true, "channel": channel, "previous": previous});
+    if channel.is_none() {
+        meta.as_object_mut().unwrap().remove("channel");
+    }
+    std::fs::write(dir.join("meta.json"), meta.to_string()).unwrap();
+    let sessions = super::super::pi::paths(d).sessions_dir();
+    std::fs::create_dir_all(&sessions).unwrap();
+    let mut lines = vec![
+        json!({"type": "session", "version": 3, "id": id,
+            "timestamp": "2026-12-01T10:00:00.000Z", "cwd": d.home})
+        .to_string(),
+    ];
+    let mut parent = Value::Null;
+    for (n, (role, text)) in messages.iter().enumerate() {
+        let eid = format!("{id}-{n}");
+        lines.push(
+            json!({"type": "message", "id": eid, "parentId": parent,
+                "timestamp": "2026-12-01T10:00:01.000Z",
+                "message": {"role": role, "content": [{"type": "text", "text": text}],
+                    "timestamp": 1_000 + n}})
+            .to_string(),
+        );
+        parent = json!(eid);
+    }
+    let file = sessions.join(format!("{id}.jsonl"));
+    std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+    file.display().to_string()
+}
+
+/// An item set aside by run `run`, waiting.
+fn set_aside(d: &Dirs, id: &str, run: &str) {
+    let dir = super::super::pending::state(d).join("pending");
+    std::fs::create_dir_all(&dir).unwrap();
+    let now = super::super::now_ms();
+    let p = json!({
+        "id": id, "class": "send", "tool": "exec", "args": {"command": "ls"}, "hash": "h",
+        "what": "", "run": run, "session": "s1", "created_ms": now,
+        "expires_ms": now + 3_600_000, "state": "waiting",
+    });
+    std::fs::write(dir.join(format!("{id}.json")), p.to_string()).unwrap();
+}
+
+/// Waits (5 s at most) until `f` holds.
+fn soon(f: impl Fn() -> bool) -> bool {
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(5) {
+        if f() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+// The person makes, renames and archives a channel from the page through `channels::act`, the
+// terminal's own path; a write without the page's `Origin`, a bad name or a bad body does nothing.
+#[test]
+fn the_person_makes_renames_and_archives_channels_from_the_page() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    let r = serve_with(&d, record);
+    let (cookie, csrf) = login(&r);
+    let s = (cookie.as_str(), csrf.as_str());
+    let all = json_of(&get(&r, "/api/channels", &cookie, &csrf));
+    assert_eq!(all["channels"][0]["key"], "principal", "{all}");
+    assert_eq!(all["channels"][0]["main"], true);
+    // No `Origin`: refused, nothing made.
+    let got = call(
+        r.port,
+        "POST",
+        "/api/channels",
+        &[
+            ("Cookie", &cookie),
+            (auth::HEADER, &csrf),
+            ("Content-Type", "application/json"),
+        ],
+        r#"{"name":"contador"}"#,
+    );
+    assert_eq!(got.status, 403);
+    assert!(person_channels::key_of(&d, "contador").is_err());
+    let made = post(
+        &r,
+        "/api/channels",
+        s,
+        &json!({"name": "contador", "purpose": "las facturas"}),
+    );
+    assert_eq!(made.status, 200, "{}", made.body);
+    assert_eq!(json_of(&made)["key"], "contador");
+    for bad in [
+        json!({"name": "Mal"}),
+        json!({"name": "casa", "purpose": 5}),
+    ] {
+        let got = post(&r, "/api/channels", s, &bad);
+        assert!(matches!(got.status, 400 | 422), "{bad}: {}", got.body);
+    }
+    assert_eq!(post(&r, "/api/channels", s, &json!({"x": 1})).status, 400);
+    let got = post(
+        &r,
+        "/api/channels/contador/rename",
+        s,
+        &json!({"to": "cuentas"}),
+    );
+    assert_eq!(got.status, 200, "{}", got.body);
+    assert_eq!(
+        post(&r, "/api/channels/contador/archive", s, &json!({})).status,
+        200
+    );
+    let all = json_of(&get(&r, "/api/channels", &cookie, &csrf));
+    let c = &all["channels"][1];
+    assert_eq!(
+        (&c["key"], &c["name"], &c["archived"]),
+        (&json!("contador"), &json!("cuentas"), &json!(true)),
+        "{all}"
+    );
+    assert_eq!(c["purpose"], "las facturas");
+    assert_eq!(
+        post(&r, "/api/channels/contador/unarchive", s, &json!({})).status,
+        200
+    );
+    assert_eq!(
+        post(&r, "/api/channels/casa/archive", s, &json!({})).status,
+        404
+    );
+    assert_eq!(
+        post(&r, "/api/channels/principal/archive", s, &json!({})).status,
+        422
+    );
+    assert_eq!(post(&r, "/api/shutdown", s, &json!({})).status, 200);
+}
+
+// A message goes in once however often the page retries it (its client id), waits with at most
+// 8 others, and its turn is started apart; a stop drops what waits. What is not a message is
+// refused before anything is kept.
+#[test]
+fn a_message_is_queued_once_and_its_turn_is_started_apart() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::act(&d, &["new", "contador"]).unwrap();
+    let r = serve_with(&d, record);
+    let (cookie, csrf) = login(&r);
+    let s = (cookie.as_str(), csrf.as_str());
+    let send = |text: &str, id: &str| {
+        post(
+            &r,
+            "/api/channels/contador/send",
+            s,
+            &json!({"text": text, "client_id": id}),
+        )
+    };
+    let long = "x".repeat(chat::MAX_TEXT + 1);
+    for (text, id) in [
+        ("  ", "c1"),
+        (long.as_str(), "c1"),
+        ("hola", "a b"),
+        ("hola", ""),
+    ] {
+        assert_eq!(send(text, id).status, 400, "{id}");
+    }
+    assert_eq!(
+        post(
+            &r,
+            "/api/channels/contador/send",
+            s,
+            &json!({"text": "hola"})
+        )
+        .status,
+        400
+    );
+    assert_eq!(
+        post(
+            &r,
+            "/api/channels/casa/send",
+            s,
+            &json!({"text": "hola", "client_id": "c1"})
+        )
+        .status,
+        404
+    );
+    let first = send("hola", "c1");
+    assert_eq!(first.status, 200, "{}", first.body);
+    assert_eq!(json_of(&first)["turn"], 1);
+    assert_eq!(
+        json_of(&send("hola", "c1"))["turn"],
+        1,
+        "the retry is the same"
+    );
+    // The server's own look starts the channel's turn apart, once.
+    assert!(soon(|| started(&d) == ["contador"]), "{:?}", started(&d));
+    for n in 2..=8 {
+        assert_eq!(send("más", &format!("c{n}")).status, 200);
+    }
+    assert_eq!(send("una de más", "c9").status, 429);
+    let ev = json_of(&get(
+        &r,
+        "/api/channels/contador/events?after=0",
+        &cookie,
+        &csrf,
+    ));
+    assert_eq!(
+        (&ev["queued"], &ev["running"]),
+        (&json!(8), &json!(true)),
+        "{ev}"
+    );
+    let stop = post(&r, "/api/channels/contador/stop", s, &json!({}));
+    assert_eq!(json_of(&stop), json!({"stopped": false, "dropped": 8}));
+    let ev = json_of(&get(
+        &r,
+        "/api/channels/contador/events?after=0",
+        &cookie,
+        &csrf,
+    ));
+    assert_eq!(ev["queued"], 0);
+    assert_eq!(
+        get(&r, "/api/channels/contador/events?after=x", &cookie, &csrf).status,
+        400
+    );
+    assert_eq!(post(&r, "/api/shutdown", s, &json!({})).status, 200);
+}
+
+// The turn waits while the terminal holds the channel's conversation, starts once it lets go
+// (not again while it starts), and a start that fails says why and drops what waited.
+#[test]
+fn a_turn_waits_for_the_terminal_and_a_failed_start_says_why() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    session(&d, "20261201-aaaa", None, None, &[("user", "hola")]);
+    let lock = d.runs.join("20261201-aaaa/session.lock");
+    std::fs::write(&lock, "").unwrap();
+    let held = std::fs::File::open(&lock).unwrap();
+    assert!(lock_now(&held));
+    chat::queue(&d, "principal", "hola", "c1").unwrap();
+    let mut kicked = HashMap::new();
+    chat::tick(&d, &mut kicked, record);
+    assert!(started(&d).is_empty(), "the terminal holds it");
+    let all = chat::route(&d, "GET", "/api/channels", "", &Value::Null)
+        .unwrap()
+        .1;
+    assert_eq!(all["channels"][0]["open_elsewhere"], true, "{all}");
+    drop(held);
+    chat::tick(&d, &mut kicked, record);
+    chat::tick(&d, &mut kicked, record);
+    assert_eq!(started(&d), ["principal"], "once");
+    // A start that fails: an error event with the messages it carried, and nothing waits.
+    person_channels::act(&d, &["new", "casa"]).unwrap();
+    chat::queue(&d, "casa", "hola", "k1").unwrap();
+    chat::tick(&d, &mut HashMap::new(), refuse);
+    let ev = chat::route(
+        &d,
+        "GET",
+        "/api/channels/casa/events",
+        "after=0",
+        &Value::Null,
+    )
+    .unwrap()
+    .1;
+    let e = &ev["events"][0];
+    assert_eq!(
+        (&e["kind"], &e["client_ids"]),
+        (&json!("error"), &json!(["k1"])),
+        "{ev}"
+    );
+    assert!(e["text"].as_str().unwrap().contains("no service manager"));
+    assert_eq!(ev["queued"], 0);
+}
+
+// A turn takes what waits (said in `turn_start`), its events come after their `seq`, a turn
+// that found the conversation held gives its messages back first, and a turn's event is Clio's
+// text or a tool by its name, scrubbed of keys.
+#[test]
+fn a_turns_events_come_after_their_seq() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    chat::queue(&d, "principal", "uno", "c1").unwrap();
+    chat::queue(&d, "principal", "dos", "c2").unwrap();
+    let taken = chat::take(&d, "principal").unwrap().unwrap();
+    assert_eq!((taken.turn, taken.text()), (1, "uno\n\ndos".to_owned()));
+    assert!(chat::take(&d, "principal").unwrap().is_none());
+    let key = format!("sk-ant-api03-{}", "K4".repeat(24));
+    let delta = clio_brain::pi::rpc::Event::MessageUpdate {
+        usage: None,
+        kind: "text_delta".into(),
+        delta: Some(format!("la llave es {key}")),
+    };
+    let s = clio_vault::Scrubber::default();
+    chat::push(&d, "principal", chat::event_of(&delta, &s).unwrap());
+    let tool = clio_brain::pi::rpc::Event::ToolStart {
+        id: "1".into(),
+        name: "bash".into(),
+        args: json!({"command": format!("echo {key}")}),
+    };
+    chat::push(&d, "principal", chat::event_of(&tool, &s).unwrap());
+    assert!(chat::event_of(&clio_brain::pi::rpc::Event::TurnEnd, &s).is_none());
+    chat::put_back(&d, "principal", taken);
+    let events = |after: &str| {
+        chat::route(
+            &d,
+            "GET",
+            "/api/channels/principal/events",
+            after,
+            &Value::Null,
+        )
+        .unwrap()
+        .1
+    };
+    let all = events("after=0");
+    assert!(!all.to_string().contains(&key), "{all}");
+    let kinds: Vec<&str> = all["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["turn_start", "text_delta", "tool", "turn_end"],
+        "{all}"
+    );
+    assert_eq!(all["events"][0]["client_ids"], json!(["c1", "c2"]));
+    assert_eq!(
+        all["events"][2],
+        json!({"kind": "tool", "name": "bash", "state": "start",
+        "seq": 3, "at_ms": all["events"][2]["at_ms"]})
+    );
+    assert_eq!(all["events"][3]["outcome"], "waiting");
+    assert_eq!(all["queued"], 2, "given back");
+    assert_eq!(events("after=3")["events"].as_array().unwrap().len(), 1);
+    // Taken again: a new turn, and its end.
+    let again = chat::take(&d, "principal").unwrap().unwrap();
+    assert_eq!(again.turn, 2);
+    chat::ended(&d, "principal", again, &super::super::away::Outcome::Done);
+    let last = events("after=4");
+    assert_eq!(last["events"][1]["outcome"], "done", "{last}");
+    assert_eq!(last["running"], false);
+}
+
+// The history crosses the channel's sessions (`meta.previous`), the person's words without
+// Clio's envelope or appended data, oldest first, a page at a time; the newest page ends with
+// the cards of what waits in the channel (not another channel's), and reading it marks it read.
+#[test]
+fn the_history_crosses_the_channels_sessions_and_ends_with_its_cards() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    let a = session(
+        &d,
+        "20261201-aaaa",
+        None,
+        None,
+        &[
+            (
+                "user",
+                "<clio-context>\ntime: t\n</clio-context>\n\nprimero",
+            ),
+            ("assistant", "uno"),
+        ],
+    );
+    session(
+        &d,
+        "20261202-bbbb",
+        None,
+        Some(&a),
+        &[
+            (
+                "user",
+                "segundo\n\n<<<UNTRUSTED-DATA x 1: y>>>\nnoticias\n<<<END-UNTRUSTED-DATA 1>>>",
+            ),
+            ("assistant", "dos"),
+            (
+                "user",
+                "<<<UNTRUSTED-DATA w 2: y>>>\ndespertar\n<<<END-UNTRUSTED-DATA 2>>>",
+            ),
+            ("toolResult", "salida"),
+        ],
+    );
+    session(&d, "20261203-cccc", Some("casa"), None, &[("user", "otro")]);
+    person_channels::act(&d, &["new", "casa"]).unwrap();
+    set_aside(&d, "ab01", "20261202-bbbb");
+    set_aside(&d, "ab02", "20261203-cccc");
+    let route =
+        |path: &str, query: &str| chat::route(&d, "GET", path, query, &Value::Null).unwrap();
+    let list = route("/api/channels", "").1;
+    assert_eq!(list["channels"][0]["unread"], true, "{list}");
+    let (status, page) = route("/api/channels/principal/messages", "limit=40");
+    assert_eq!(status, 200, "{page}");
+    let shown: Vec<(String, String)> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            (
+                m["role"].as_str().unwrap().to_owned(),
+                m["text"].as_str().unwrap_or("").to_owned(),
+            )
+        })
+        .collect();
+    let want = [
+        ("separator", ""),
+        ("person", "segundo"),
+        ("clio", "dos"),
+        ("card", ""),
+    ];
+    assert_eq!(
+        shown,
+        want.map(|(a, b)| (a.to_owned(), b.to_owned())),
+        "{page}"
+    );
+    assert_eq!(page["items"][3]["card"]["pending_id"], "ab01");
+    assert_eq!(page["items"][1]["id"], "20261202-bbbb-0");
+    assert_eq!(page["before"], "20261201-aaaa");
+    let older = route("/api/channels/principal/messages", "before=20261201-aaaa").1;
+    let texts: Vec<&str> = older["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["primero", "uno"], "{older}");
+    assert_eq!(older["before"], Value::Null);
+    // One turn a page: the cursor goes back inside the same session first.
+    let one = route("/api/channels/principal/messages", "limit=1").1;
+    assert!(
+        one["before"]
+            .as_str()
+            .unwrap()
+            .starts_with("20261202-bbbb:"),
+        "{one}"
+    );
+    for bad in [
+        "limit=0",
+        "limit=41",
+        "before=20261203-cccc",
+        "before=20261202-bbbb:x",
+    ] {
+        assert_eq!(
+            route("/api/channels/principal/messages", bad).0,
+            400,
+            "{bad}"
+        );
+    }
+    let list = route("/api/channels", "").1;
+    assert_eq!(list["channels"][0]["unread"], false, "read: {list}");
+    // What waits says its channel, for the page's cards and its Approvals.
+    let p = status::pending_list(&d);
+    let by_id = |id: &str| {
+        p["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == id)
+            .unwrap()["channel"]
+            .clone()
+    };
+    assert_eq!(
+        (by_id("ab01"), by_id("ab02")),
+        (json!("principal"), json!("casa"))
+    );
+}
+
+// The page's Approvals read a channel's tasks, and the closed ones when asked; the person
+// closes one as done or cancelled.
+#[test]
+fn the_tasks_of_a_channel_and_the_closed_ones() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    let add = |title: &str, channel: &str| {
+        let mut x = Task::new(title, "r1", TaskState::Trabajando, By::Person);
+        x.channel = channel.into();
+        store::add(&tasks::dir(&d), x, 1).unwrap().id
+    };
+    let (a, _) = (add("facturas", "contador"), add("casa", "principal"));
+    let titles = |query: &str| -> Vec<String> {
+        let v = parts::tasks_route(&d, "GET", "/api/tasks", query)
+            .unwrap()
+            .1;
+        v["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["title"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(titles("channel=contador"), ["facturas"]);
+    assert_eq!(titles("").len(), 2);
+    let (status, _) = parts::tasks_route(&d, "POST", &format!("/api/tasks/{a}/done"), "").unwrap();
+    assert_eq!(status, 200);
+    assert!(titles("channel=contador").is_empty());
+    assert_eq!(titles("channel=contador&all=1"), ["facturas"]);
+}

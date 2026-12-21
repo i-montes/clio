@@ -121,6 +121,7 @@ fn start_with(d: &Dirs, ttl: Duration) -> Running {
         model: |_| EmbedModel::none(),
         tailnet: None,
         stop: Arc::default(),
+        turn: |_, _| Ok(()),
     };
     let d = d.clone();
     let done = std::thread::spawn(move || serve(l, d, &opts));

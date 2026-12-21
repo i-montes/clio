@@ -12,6 +12,7 @@
 mod api;
 mod assets;
 mod auth;
+pub(crate) mod chat;
 mod config;
 mod memory;
 mod parts;
@@ -20,6 +21,8 @@ mod tailnet;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_chat;
 #[cfg(test)]
 mod tests_config;
 #[cfg(test)]
@@ -354,6 +357,7 @@ fn service(dirs: &Dirs) -> Res<i32> {
         model: |d| memory_daemon::shared(&d.data, EmbedModel::of_home(&d.home)),
         tailnet: cfg.tailnet.then_some(tailnet::tailscale as tailnet::Run),
         stop,
+        turn: super::away::start_web,
     };
     let why = match serve(listener, dirs.clone(), &opts)? {
         Stop::Signal => return Ok(0),
@@ -397,6 +401,8 @@ pub(crate) struct Opts {
     pub tailnet: Option<tailnet::Run>,
     /// Set by a signal: the server stops at its next turn.
     pub stop: Arc<AtomicBool>,
+    /// Starts a channel's turn apart, for the messages the page left (`chat::tick`).
+    pub turn: chat::Start,
 }
 
 /// Why the server stopped.
@@ -501,7 +507,10 @@ pub(crate) fn serve(listener: TcpListener, dirs: Dirs, opts: &Opts) -> Res<Stop>
     };
     let (mut try_tailnet, mut next_try) = (opts.tailnet, std::time::Instant::now());
     let mut _down = None;
+    let mut kicked = std::collections::HashMap::new();
     loop {
+        // The page's messages: a turn started for a channel where they wait and nothing holds it.
+        chat::tick(&s.dirs, &mut kicked, opts.turn);
         if let Some(run) = try_tailnet
             && std::time::Instant::now() >= next_try
         {
@@ -663,8 +672,11 @@ impl Server {
                     return (Reply::json(status, &v), None);
                 }
                 let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let query = rq.url().split_once('?').map_or("", |(_, q)| q);
+                let query = query.split('#').next().unwrap_or("");
                 match parts::route(&self.parts, &self.dirs, m.as_str(), path, &body)
-                    .or_else(|| parts::tasks_route(&self.dirs, m.as_str(), path))
+                    .or_else(|| parts::tasks_route(&self.dirs, m.as_str(), path, query))
+                    .or_else(|| chat::route(&self.dirs, m.as_str(), path, query, &body))
                 {
                     Some((status, v)) => (Reply::json(status, &v), None),
                     None => (

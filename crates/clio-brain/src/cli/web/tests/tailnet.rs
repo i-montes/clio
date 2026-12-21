@@ -243,6 +243,7 @@ fn start_on(d: &Dirs, tailnet: Option<tailnet::Run>, stop: Arc<AtomicBool>) -> R
         model: |_| EmbedModel::none(),
         tailnet,
         stop,
+        turn: |_, _| Ok(()),
     };
     let d = d.clone();
     let done = std::thread::spawn(move || serve(l, d, &opts));
