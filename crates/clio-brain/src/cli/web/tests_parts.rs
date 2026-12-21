@@ -323,7 +323,25 @@ fn the_board_is_read_and_closed_from_the_page() {
     yours.note = "to Ana".into();
     tasks::add(&root, yours, now).unwrap();
     let p = Page::new(&d);
+    assert_eq!(p.get("/api/tasks")["suggestions"], json!([]));
+    // Clio's suggestions (S-85) come apart from the tasks, cleaned: not tasks.
+    let s = clio_toolhost::suggest::Suggestion {
+        id: 0,
+        title: "back up\u{1b}[2J the photos".into(),
+        why: "they are only here".into(),
+        prompt: "back up the photos".into(),
+        at_ms: 1,
+        run: "r1".into(),
+        hidden_ms: None,
+        started_ms: None,
+    };
+    clio_toolhost::suggest::add(&super::super::suggestions::file(&d), s, 1).unwrap();
     let board = p.get("/api/tasks");
+    assert_eq!(
+        board["suggestions"],
+        json!([{"id": 1, "title": "back up the photos", "why": "they are only here"}]),
+        "{board}"
+    );
     let all = board["tasks"].as_array().unwrap();
     assert_eq!(all.len(), 2, "{board}");
     assert_eq!(all[0]["id"], "t2");

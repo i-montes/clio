@@ -105,7 +105,7 @@ pub struct Entry {
     pub text: String,
 }
 
-/// What a task asks the person, to answer in the chat or on the board (filled from stage 3b).
+/// What a task asks the person, to answer in the chat or on the board (`asks`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ask {
     pub question: String,
@@ -453,6 +453,7 @@ pub fn pending_saved(
         (None, Some(_)) | (Some(_), None) => return,
         (Some(ok), Some(t)) => change(root, t, now_ms, |t| {
             t.pending.retain(|p| p != id);
+            t.ask = asks(&t.pending);
             let said = if ok { "approved" } else { "not done" };
             t.say(now_ms, &format!("{id} {said}"));
             if t.pending.is_empty() && t.state == TaskState::ListoParaTi {
@@ -469,6 +470,7 @@ pub fn pending_saved(
         (None, None) => {
             let wait = |t: &mut Task| {
                 t.pending.push(id.to_owned());
+                t.ask = asks(&t.pending);
                 t.state = TaskState::ListoParaTi;
                 t.say(now_ms, &format!("{id} waits for the person's yes"));
                 Ok(())
@@ -498,6 +500,19 @@ pub fn pending_saved(
     if let Err(e) = r {
         eprintln!("clio-toolhost: the task of {id} was not kept: {e}");
     }
+}
+
+/// What a task asks while items of it wait (plan 2026-12-20, fase 3b): the platform's own words,
+/// never the model's; the item itself is shown whole only where it is answered (S-36).
+fn asks(pending: &[String]) -> Option<Ask> {
+    (!pending.is_empty()).then(|| Ask {
+        question: format!(
+            "{} wait for your yes: approve or reject them in the chat's card or in /pending",
+            pending.join(", ")
+        ),
+        options: vec!["approve".into(), "reject".into()],
+        recommended: String::new(),
+    })
 }
 
 /// One line of a task for the model: id, state, title, and what it waits on.
@@ -987,6 +1002,27 @@ mod tests {
         let (_u, empty) = store();
         wake_settled(&empty, "w1", &WakeState::Fired { at_ms: NOW }, NOW);
         assert!(!empty.exists());
+    }
+
+    // S-89 (plan 2026-12-20, fase 3b): a task that waits for the person says what it asks: the
+    // ids that wait, to approve or reject in the chat's card or in /pending; none left, nothing.
+    #[test]
+    fn a_task_that_waits_says_what_it_asks() {
+        let (_t, root) = store();
+        pending_saved(&root, "aa01", "r1", "exec", None, NOW);
+        pending_saved(&root, "bb02", "r1", "exec", None, NOW + 1);
+        let ask = get(&root, "t1").unwrap().ask.unwrap();
+        assert_eq!(
+            ask.question,
+            "aa01, bb02 wait for your yes: approve or reject them in the chat's card or in /pending"
+        );
+        assert_eq!(ask.options, ["approve", "reject"]);
+        assert_eq!(ask.recommended, "");
+        pending_saved(&root, "aa01", "r1", "exec", Some(true), NOW + 2);
+        let ask = get(&root, "t1").unwrap().ask.unwrap();
+        assert!(ask.question.starts_with("bb02 wait"), "{ask:?}");
+        pending_saved(&root, "bb02", "r1", "exec", Some(false), NOW + 3);
+        assert_eq!(get(&root, "t1").unwrap().ask, None);
     }
 
     // S-89

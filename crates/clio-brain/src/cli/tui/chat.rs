@@ -963,6 +963,7 @@ pub fn key(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
     }
     let before = app.chat.input.clone();
     let cmds = key_composer(app, k);
+    super::approvals::typed(app, before.is_empty());
     super::commands::sync(app, &before);
     if app.chat.input.is_empty() {
         app.chat.suggestion = None;
@@ -1150,6 +1151,10 @@ fn send(app: &mut App) -> Vec<Cmd> {
         return vec![];
     }
     app.chat.set_input(String::new());
+    // A card waits and this is one of its answers: it answers the card, and goes to nobody.
+    if let Some(cmds) = super::approvals::card_reply(app, &text) {
+        return cmds;
+    }
     let started = app.chat.suggestion.take();
     let mut cmds = send_text(app, text);
     // Not ready, the text came back to the composer: nothing went out, the mark stays.
@@ -2052,13 +2057,16 @@ pub fn draw_screen(f: &mut Frame, area: Rect, app: &App) {
     let prompt = Span::styled(format!(" {} ", t.prompt()), t.accent_line());
     let mut lines = Vec::new();
     if c.input.is_empty() {
-        lines.push(Line::from(vec![
-            prompt,
-            Span::styled(
-                crate::cli::words::pick("Escribe un mensaje…", "Type a message…"),
-                t.dim(),
+        // A card waits in the chat: the line says how it is answered.
+        let hint = match &c.approvals.card {
+            Some(card) => crate::tr!(
+                "Escribe un mensaje, o responde la tarjeta: 1-{n}, s o n…",
+                "Type a message, or answer the card: 1-{n}, y or n…",
+                n = card.choices().len()
             ),
-        ]));
+            None => crate::cli::words::pick("Escribe un mensaje…", "Type a message…").into(),
+        };
+        lines.push(Line::from(vec![prompt, Span::styled(hint, t.dim())]));
     } else {
         for (i, (a, b)) in rows.iter().enumerate().skip(top).take(shown) {
             let lead = if i == 0 {
@@ -3324,7 +3332,7 @@ mod tests {
         draw(&a);
         assert_eq!(a.chat.parsed.get(), parsed + 2);
 
-        // The quiet second of a question counts down on its own; once it passed, nothing moves.
+        // A card in the chat shows no countdown: nothing moves.
         a.chat.running = false;
         let (a, _) = update(
             a,
@@ -3333,9 +3341,7 @@ mod tests {
                 vec![("a1".into(), "«delete» rm -r x".into(), None)],
             )),
         );
-        assert!(a.animating());
-        let (a, _) = update(a, Input::Tick(61_000));
-        assert!(!a.animating());
+        assert!(a.chat.approvals.card.is_some() && !a.animating());
     }
 
     // Only the rows in the window are built, and they are exactly the rows of the whole

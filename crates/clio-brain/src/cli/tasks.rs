@@ -64,13 +64,28 @@ pub(crate) fn line(t: &Task) -> String {
     s
 }
 
-/// One line per open task; `all`: the closed ones too, oldest first.
+/// One line per open task; `all`: the closed ones too, oldest first. Then Clio's open suggestions
+/// (S-85), under their own heading: they are not tasks until the person starts one.
 pub fn lines(d: &Dirs, all: bool) -> Vec<String> {
     let shown = if all { tasks::list(&dir(d)) } else { open(d) };
-    if shown.is_empty() {
-        return vec![pick("no hay tareas", "no tasks").into()];
+    let mut out: Vec<String> = if shown.is_empty() {
+        vec![pick("no hay tareas", "no tasks").into()]
+    } else {
+        shown.iter().map(line).collect()
+    };
+    let ideas = super::suggestions::open(d);
+    if !ideas.is_empty() {
+        out.push(String::new());
+        out.push(
+            pick(
+                "Sugerencias de Clio (no son tareas: /start N la empieza)",
+                "Clio's suggestions (not tasks: /start N starts one)",
+            )
+            .into(),
+        );
+        out.extend(ideas.iter().map(super::suggestions::line));
     }
-    shown.iter().map(line).collect()
+    out
 }
 
 /// The person closes task `id`, as done or as cancelled: what to say. Its wake, if it still
@@ -103,6 +118,9 @@ fn show(d: &Dirs, id: &str) -> Res<String> {
     if !t.note.is_empty() {
         out.push(pick("nota:", "note:").into());
         out.push(sanitize::multiline(&t.note));
+    }
+    if let Some(a) = &t.ask {
+        out.push(tr!("pregunta: {}", "asks: {}", sanitize::line(&a.question)));
     }
     for e in &t.log {
         out.push(format!(
@@ -174,6 +192,11 @@ pub(crate) fn json_of(t: &Task) -> serde_json::Value {
         "due_ms": t.due_ms,
         "wake": t.wake,
         "pending": t.pending,
+        "ask": t.ask.as_ref().map(|a| serde_json::json!({
+            "question": sanitize::line(&a.question),
+            "options": a.options.iter().map(|o| sanitize::line(o)).collect::<Vec<_>>(),
+            "recommended": sanitize::line(&a.recommended),
+        })),
         "run": t.run,
         "created_ms": t.created_ms,
         "updated_ms": t.updated_ms,
@@ -231,6 +254,48 @@ mod tests {
         assert!(!l.contains('\u{1b}'), "{l:?}");
         assert!(l.starts_with("t7 · "), "{l}");
         assert!(l.contains("ab12"), "{l}");
+    }
+
+    /// A suggestion of Clio's (S-85), as `suggest_add` leaves it.
+    fn idea(d: &Dirs, title: &str) {
+        let s = clio_toolhost::suggest::Suggestion {
+            id: 0,
+            title: title.into(),
+            why: "it\u{1b}[2J saves time".into(),
+            prompt: format!("do {title}"),
+            at_ms: 1,
+            run: "r1".into(),
+            hidden_ms: None,
+            started_ms: None,
+        };
+        clio_toolhost::suggest::add(&super::super::suggestions::file(d), s, 1).unwrap();
+    }
+
+    // S-85 S-89 (plan 2026-12-20, fase 3b): the board lists Clio's suggestions after the tasks,
+    // under a heading that says they are not tasks, cleaned; none, no heading. A task that waits
+    // for the person shows what it asks.
+    #[test]
+    fn the_board_shows_suggestions_apart_and_what_a_task_asks() {
+        let (_t, d) = dirs();
+        assert_eq!(lines(&d, false).len(), 1, "no tasks, no heading");
+        idea(&d, "back up the photos");
+        let l = lines(&d, false);
+        assert_eq!(l[0], pick("no hay tareas", "no tasks"));
+        assert!(l[2].contains("not tasks: /start N"), "{l:?}");
+        assert!(l[3].starts_with("1 · back up the photos — it"), "{l:?}");
+        assert!(!l[3].contains('\u{1b}'), "{l:?}");
+        assert_eq!(open(&d).len(), 0, "a suggestion is no task");
+        tasks::pending_saved(&dir(&d), "ab12", "r1", "exec", None, 1);
+        let s = show(&d, "t1").unwrap();
+        assert!(
+            s.contains("asks: ab12 wait for your yes: approve or reject them"),
+            "{s}"
+        );
+        let j = json_of(&tasks::get(&dir(&d), "t1").unwrap());
+        assert_eq!(
+            j["ask"]["options"],
+            serde_json::json!(["approve", "reject"])
+        );
     }
 
     // S-89: closing a task cancels its wake that still waits, and a closed one is not closed again.

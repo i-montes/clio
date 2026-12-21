@@ -1507,10 +1507,21 @@ fn short_id_never_panics_on_a_non_ascii_name() {
     assert_eq!(short_id("20261031-181646-5a67"), "1031-1816-5a67");
 }
 
-// Host mode: at the end of a turn, what the session set aside is ONE question for all of it, its
-// items whole in the chat; `s` (or `y`, or Enter on the marked yes) approves all of it, `n` or Esc
-// rejects all of it. The question opens while the person may be typing: it hears no key until a
-// second passed without one.
+/// `text` typed from `t0` (a key every 50 ms), then Enter: a message, or a card's answer.
+pub(super) fn sent_at(t0: u64, text: &str) -> Vec<Input> {
+    let mut v = typed_at(t0, text);
+    v.extend([
+        Input::Tick(t0 + 50 * text.chars().count() as u64),
+        key(KeyCode::Enter),
+    ]);
+    v
+}
+
+// Host mode (plan 2026-12-20, fase 3b): at the end of a turn, what the session set aside is ONE
+// card in the chat for all of it, its items whole, its answers under them; no box takes the
+// composer's place. A message that is exactly `s` (or `y`, or `1`) approves all of it, `n` rejects
+// all of it; anything else is a message. The card comes while the person may be typing: an answer
+// begun before it had been on screen a quiet second answers nothing.
 #[test]
 fn what_a_turn_set_aside_is_asked_once_and_only_after_the_quiet_second() {
     let asks = || {
@@ -1524,21 +1535,23 @@ fn what_a_turn_set_aside_is_asked_once_and_only_after_the_quiet_second() {
     };
     let (a, cmds) = feed(host_chat(), vec![asks()]);
     assert!(cmds.is_empty());
-    let c = a.confirm.as_ref().unwrap();
+    assert!(a.confirm.is_none() && a.asks.is_empty(), "no box");
+    let c = a.chat.approvals.card.as_ref().unwrap();
     assert_eq!((c.action, c.id.as_str()), (Action::Approve, "a1"));
     assert_eq!(c.more, ["b2"]);
     let screen = screen_text(&a, 90, 30);
     assert!(
         screen.contains("Clio set aside 2 items.")
-            && screen.contains("1  Yes to all")
-            && screen.contains("Esc no")
+            && screen.contains("1 Approve: Yes to all")
+            && screen.contains("2 Yes, and for 4 h")
+            && screen.contains("3 Reject: No to all")
             && screen.contains("rm -r datos")
             && screen.contains("git push"),
         "{screen}"
     );
-    // Its own title, and the class on a line of its own above the command.
+    // No box: neither its title nor its keys.
     assert!(
-        screen.contains("Approval") && !screen.contains("Confirm"),
+        !screen.contains("Approval") && !screen.contains("Esc no"),
         "{screen}"
     );
     let class = screen.lines().find(|l| l.contains("«delete»")).unwrap();
@@ -1546,28 +1559,23 @@ fn what_a_turn_set_aside_is_asked_once_and_only_after_the_quiet_second() {
         class.contains("1 of 2 · a1") && !class.contains("rm -r"),
         "{screen}"
     );
-    // Typing on: nothing is answered.
-    let mut typing = Vec::new();
-    for (i, k) in [
-        ch('h'),
-        key(KeyCode::Enter),
-        ch('s'),
-        ch('o'),
-        key(KeyCode::Enter),
-        ch('s'),
-        ch('s'),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        typing.extend([Input::Tick(100 * (i as u64 + 1)), k]);
-    }
-    let (a, cmds) = feed(a, typing);
+    // Typing on: a message goes to Clio; an answer begun within the quiet second answers nothing
+    // and goes nowhere.
+    let (a, cmds) = feed(a, sent_at(100, "hola"));
+    assert!(
+        matches!(&cmds[..], [Cmd::ChatSend { text }] if text == "hola"),
+        "{cmds:?}"
+    );
+    let (a, cmds) = feed(a, sent_at(400, "s"));
     assert!(cmds.is_empty(), "{cmds:?}");
-    assert_eq!(a.confirm.as_ref().unwrap().id, "a1");
-    assert!(!a.confirm.as_ref().unwrap().ready);
-    screen_text(&a, 90, 30);
-    let (a, cmds) = feed(a, vec![Input::Tick(2_000), ch('s')]);
+    assert!(
+        a.flash
+            .as_deref()
+            .unwrap()
+            .contains("type your answer again")
+    );
+    assert!(a.chat.input.is_empty() && a.chat.approvals.card.is_some());
+    let (a, cmds) = feed(a, sent_at(2_000, "s"));
     assert_eq!(
         cmds,
         vec![Cmd::ChatAnswers {
@@ -1576,7 +1584,7 @@ fn what_a_turn_set_aside_is_asked_once_and_only_after_the_quiet_second() {
             window: false,
         }]
     );
-    assert!(a.confirm.is_none());
+    assert!(a.chat.approvals.card.is_none() && a.confirm.is_none());
     assert_eq!(a.answering, 2);
     let (a, _) = feed(
         a,
@@ -1591,7 +1599,10 @@ fn what_a_turn_set_aside_is_asked_once_and_only_after_the_quiet_second() {
     ));
     assert_eq!(a.answering, 1);
     let (a, _) = feed(host_chat(), vec![asks()]);
+    // Esc is no answer: the card stays.
     let (a, cmds) = feed(a, vec![Input::Tick(4_000), key(KeyCode::Esc)]);
+    assert!(cmds.is_empty() && a.chat.approvals.card.is_some());
+    let (a, cmds) = feed(a, sent_at(4_100, "n"));
     assert_eq!(
         cmds,
         vec![Cmd::ChatAnswers {
@@ -1600,7 +1611,7 @@ fn what_a_turn_set_aside_is_asked_once_and_only_after_the_quiet_second() {
             window: false,
         }]
     );
-    assert!(a.confirm.is_none());
+    assert!(a.chat.approvals.card.is_none());
 }
 
 /// The Pi screen in host mode with a session open (`sid`) and two more listed.
@@ -1646,69 +1657,43 @@ fn the_tail_of_what_was_typed_never_answers_a_set_aside_question() {
         "sid".into(),
         vec![("a1".into(), "«delete» rm -r x".into(), None)],
     )));
-    inputs.extend(typed_at(2_000, "sos"));
-    inputs.extend([Input::Tick(2_150), key(KeyCode::Enter)]);
+    inputs.extend(sent_at(2_000, "sos"));
     let (a, cmds) = feed(host_chat(), inputs);
-    assert!(cmds.is_empty(), "{cmds:?}");
-    assert_eq!(a.chat.input, "muéstrame los permi");
-    let c = a.confirm.as_ref().unwrap();
-    assert!(c.id == "a1" && !c.ready);
-    assert!(screen_text(&a, 100, 30).contains("wait a second"));
-    let mut help = host_chat();
-    help.open_help();
-    assert!(screen_text(&help, 140, 60).contains("a second without typing"));
-    // `n` and Esc too: no answer while the keys still come, then `n` rejects.
-    let (a, cmds) = feed(a, vec![Input::Tick(2_900), ch('n')]);
-    assert!(cmds.is_empty() && a.confirm.is_some(), "{cmds:?}");
-    let (a, _) = feed(a, vec![Input::Tick(3_899)]);
-    assert!(screen_text(&a, 100, 30).contains("wait a second"));
-    let (a, _) = feed(a, vec![Input::Tick(3_900)]);
-    assert!(!screen_text(&a, 100, 30).contains("wait a second"));
-    // After the quiet second ↓ marks the window's option, and a key right after counts: no
-    // second wait.
-    let (a, cmds) = feed(a, vec![key(KeyCode::Down)]);
+    // The tail goes with the message it ends: nothing of it answers the card.
     assert!(
-        cmds.is_empty() && a.confirm.as_ref().is_some_and(|c| c.ready && c.sel == 1),
+        matches!(&cmds[..], [Cmd::ChatSend { text }] if text == "muéstrame los permisos"),
         "{cmds:?}"
     );
-    let marked = screen_text(&a, 100, 30);
-    assert!(!marked.contains("wait a second"), "{marked}");
-    // Any other key lets go of it, and the quiet second starts again: an Enter or an `s` right
-    // after decides nothing.
-    let (a, cmds) = feed(
+    let c = a.chat.approvals.card.as_ref().unwrap();
+    assert!(c.id == "a1" && !c.ready);
+    // An answer typed into the composer before it emptied, or pasted, answers nothing either.
+    let (a, _) = feed(a, typed_at(2_900, "x"));
+    let (a, _) = feed(
         a,
         vec![
-            Input::Tick(4_000),
-            ch('x'),
-            Input::Tick(4_100),
-            key(KeyCode::Enter),
-            Input::Tick(4_200),
-            ch('s'),
-            Input::Tick(4_300),
+            Input::Tick(3_000),
+            key(KeyCode::Backspace),
+            Input::Paste("n".into()),
+            Input::Tick(3_100),
             key(KeyCode::Enter),
         ],
     );
-    assert!(
-        cmds.is_empty() && !a.confirm.as_ref().unwrap().ready,
-        "{cmds:?}"
-    );
-    let (_, cmds) = feed(
-        a,
-        vec![Input::Tick(5_300), key(KeyCode::Up), key(KeyCode::Enter)],
-    );
+    assert!(a.chat.approvals.card.is_some() && a.answering == 0);
+    // Typed after the quiet second into an empty composer: `n` rejects.
+    let (_, cmds) = feed(a, sent_at(3_200, "n"));
     assert_eq!(
         cmds,
         vec![Cmd::ChatAnswer {
             id: "a1".into(),
-            yes: true,
+            yes: false,
             window: false,
         }]
     );
 }
 
 // Review: the quiet second counted only from the last key, so a question that opened during a
-// pause took `s⏎` typed as a chat message before the person ever saw it. It also waits a second
-// from when it came on screen; a queued one, from when it is shown, not when it was queued.
+// pause took `s⏎` typed as a chat message before the person ever saw it. The card waits a second
+// from when it came on screen.
 #[test]
 fn a_question_that_opens_in_a_pause_waits_its_own_quiet_second() {
     let ask = |id: &str| {
@@ -1717,57 +1702,19 @@ fn a_question_that_opens_in_a_pause_waits_its_own_quiet_second() {
             vec![(id.into(), "«delete» rm -r x".into(), None)],
         ))
     };
-    let mut inputs = typed_at(1_000, "x");
-    inputs.extend([Input::Tick(3_500), ask("a1")]);
-    inputs.extend([
-        Input::Tick(3_501),
-        ch('s'),
-        Input::Tick(3_502),
-        key(KeyCode::Enter),
-    ]);
-    let (a, cmds) = feed(host_chat(), inputs);
+    let (a, _) = feed(host_chat(), typed_at(1_000, "x"));
+    let (a, _) = feed(
+        a,
+        vec![key(KeyCode::Backspace), Input::Tick(3_500), ask("a1")],
+    );
+    let (a, cmds) = feed(a, sent_at(3_501, "s"));
     assert!(cmds.is_empty(), "{cmds:?}");
-    assert!(!a.confirm.as_ref().unwrap().ready);
-    assert!(screen_text(&a, 100, 30).contains("wait a second"));
-    let (_, cmds) = feed(a, vec![Input::Tick(4_502), key(KeyCode::Enter)]);
+    assert_eq!(a.chat.approvals.card.as_ref().unwrap().shown_ms, 3_500);
+    let (_, cmds) = feed(a, sent_at(4_502, "s"));
     assert_eq!(
         cmds,
         vec![Cmd::ChatAnswer {
             id: "a1".into(),
-            yes: true,
-            window: false,
-        }]
-    );
-
-    // Queued behind another dialog at 1 000, shown at 5 000 when that one closes.
-    let mut a = host_chat();
-    a.screen = Screen::Sessions;
-    a.sessions.sel = 2;
-    let (a, _) = feed(
-        a,
-        vec![
-            Input::Tick(1_000),
-            ch('x'),
-            Input::Bg(Bg::SessionPlan(Ok((
-                "/s/2_otra.jsonl".into(),
-                "otra".into(),
-                "the conversation only".into(),
-            )))),
-            ask("b2"),
-            Input::Tick(5_000),
-            ch('n'),
-        ],
-    );
-    let c = a.confirm.as_ref().unwrap();
-    assert_eq!((c.id.as_str(), c.shown_ms), ("b2", 5_000));
-    let (a, cmds) = feed(a, vec![Input::Tick(5_600), ch('s')]);
-    assert!(cmds.is_empty() && !a.confirm.as_ref().unwrap().ready);
-    screen_text(&a, 100, 30);
-    let (_, cmds) = feed(a, vec![Input::Tick(6_700), key(KeyCode::Enter)]);
-    assert_eq!(
-        cmds,
-        vec![Cmd::ChatAnswer {
-            id: "b2".into(),
             yes: true,
             window: false,
         }]
@@ -1801,7 +1748,7 @@ fn a_delete_never_comes_over_a_set_aside_question_nor_while_the_chat_is_busy() {
         let (a, _) = feed(a, vec![plan()]);
         assert!(a.confirm.is_none(), "{busy}");
     }
-    // A plan that comes late never replaces the question on screen.
+    // A plan never replaces the card: it is its own box, and the card stays in the chat.
     let mut a = host_chat();
     a.screen = Screen::Sessions;
     let (a, _) = feed(
@@ -1812,13 +1759,13 @@ fn a_delete_never_comes_over_a_set_aside_question_nor_while_the_chat_is_busy() {
         ))],
     );
     let (a, _) = feed(a, vec![plan()]);
-    assert_eq!(a.confirm.as_ref().unwrap().action, Action::Approve);
-    assert!(a.flash.is_some());
-    let (_, cmds) = feed(a, vec![ch('s'), Input::Tick(5_000), ch('y')]);
+    assert_eq!(a.confirm.as_ref().unwrap().action, Action::DeleteSession);
+    let (a, cmds) = feed(a, vec![ch('n')]);
     assert!(
         !cmds.iter().any(|c| matches!(c, Cmd::DeleteSession { .. })),
         "{cmds:?}"
     );
+    assert!(a.confirm.is_none() && a.chat.approvals.card.is_some());
 }
 
 // Review of the sessions bar: a set-aside question that came while another dialog was open waited
@@ -1843,11 +1790,11 @@ fn a_question_queued_behind_another_dialog_shows_when_it_closes() {
             )),
         ],
     );
+    // The card is in the chat at once, behind the dialog: it waits for nothing.
     assert_eq!(a.confirm.as_ref().unwrap().action, Action::DeleteSession);
+    assert_eq!(a.chat.approvals.card.as_ref().unwrap().id, "a1");
     let (a, cmds) = feed(a, vec![Input::Tick(5_000), ch('n')]);
-    assert!(cmds.is_empty());
-    let c = a.confirm.as_ref().unwrap();
-    assert_eq!((c.action, c.id.as_str()), (Action::Approve, "a1"));
+    assert!(cmds.is_empty() && a.confirm.is_none());
     // A question stamped with another session is not answered here.
     let mut a = host_chat();
     let mut c = super::app::Confirm::new(Action::Approve, "b2".into(), 0, "«send» x".into());
@@ -1988,27 +1935,20 @@ fn the_sessions_drawer_is_redrawn_while_it_is_open() {
 // within the quiet second, a yes with no window after it.
 #[test]
 fn y_and_the_old_s_both_say_yes_after_the_quiet_second() {
-    for yes in ['y', 's'] {
-        let mut inputs = typed_at(1_000, "x");
-        inputs.extend([
+    for yes in ["y", "s", "S", "1"] {
+        let mut inputs = vec![
             Input::Tick(3_500),
             Input::Bg(Bg::ChatAsks(
                 "sid".into(),
                 vec![("a1".into(), "«delete» rm -r x".into(), None)],
             )),
-            Input::Tick(3_501),
-            ch(yes),
-            Input::Tick(3_502),
-            key(KeyCode::Enter),
-        ]);
+        ];
+        inputs.extend(sent_at(3_501, yes));
         let (a, cmds) = feed(host_chat(), inputs);
-        assert!(
-            cmds.is_empty() && !a.confirm.as_ref().unwrap().ready,
-            "{yes}"
-        );
+        assert!(cmds.is_empty() && a.chat.approvals.card.is_some(), "{yes}");
         let screen = screen_text(&a, 100, 30);
-        assert!(screen.contains("1  Yes, run it"), "{screen}");
-        let (_, cmds) = feed(a, vec![Input::Tick(4_502), ch(yes)]);
+        assert!(screen.contains("1 Approve: Yes, run it"), "{screen}");
+        let (_, cmds) = feed(a, sent_at(4_502, yes));
         assert_eq!(
             cmds,
             vec![Cmd::ChatAnswer {

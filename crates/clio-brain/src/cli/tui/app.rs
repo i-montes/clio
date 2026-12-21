@@ -1127,7 +1127,6 @@ pub fn update(mut app: App, input: Input) -> (App, Vec<Cmd>) {
         cmds.extend(super::onward::deliver(&mut app));
         cmds.extend(super::onward::wake(&mut app));
         cmds.extend(super::onward::news(&mut app));
-        super::approvals::release_box(&mut app);
         cmds.extend(super::approvals::check(&mut app));
         // The first day's box is on screen: only now is the offer made (S-72).
         if app.offer_queued
@@ -2086,11 +2085,17 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             vec![]
         }
         Bg::BypassKeeps(_, keeps) => {
-            // What is in a box already was listed with it.
+            // What is in a box or the card already was listed with it.
+            let carded = |id: &str| {
+                let c = app.chat.approvals.card.as_ref();
+                c.is_some_and(|c| c.id == id || c.more.iter().any(|m| m == id))
+            };
             let new: Vec<_> = keeps
                 .iter()
                 .filter(|(id, _)| {
-                    !app.asking(id) && !app.chat.approvals.kept.iter().any(|(k, _)| k == id)
+                    !app.asking(id)
+                        && !carded(id)
+                        && !app.chat.approvals.kept.iter().any(|(k, _)| k == id)
                 })
                 .cloned()
                 .collect();
@@ -2560,7 +2565,6 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                 Ok(s) => super::onward::arm(app, s),
                 Err(_) => {
                     app.chat.onward.armed = None;
-                    app.chat.onward.live = false;
                 }
             }
             app.chat.aborting = false;

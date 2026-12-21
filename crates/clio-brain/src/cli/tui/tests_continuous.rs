@@ -1714,9 +1714,9 @@ fn a_steer_that_did_not_go_out_is_given_back() {
     assert_eq!(a.flash.as_deref(), Some("gone"));
 }
 
-// S-72 (plan 2026-12-20, fase 2): under bypass the check at the end of a turn opens no box for
-// what waits: it sends one note with each item and why it is the person's; bypass off, it leaves
-// the asking to `offer` as before.
+// S-72 (plan 2026-12-20, fases 2 y 3b): under bypass the check at the end of a turn sends one
+// note only for the secrets that wait (each asks in its own input, from `/pending`); the rest is
+// the chat's card (`offer`). Bypass off, it leaves all of it to `offer`.
 #[test]
 fn under_bypass_the_check_sends_a_note_and_no_box() {
     let t = tempfile::tempdir().unwrap();
@@ -1735,12 +1735,19 @@ fn under_bypass_the_check_sends_a_note_and_no_box() {
     assert!(rx.try_recv().is_err(), "bypass off: nothing sent");
     pending::bypass_on(&d, &Marks::default()).unwrap();
     assert!(super::note_under_bypass(&d, "s", &waiting, false, &tx));
+    assert!(rx.try_recv().is_err(), "a skill is the card's: no note");
+    let mut k = p.clone();
+    k.id = "k1".into();
+    k.class = clio_toolhost::ask::Class::Secret;
+    k.args = json!({"name": "T", "destination": "http_fetch:x.org", "why": "w"});
+    let waiting = vec![p, k];
+    assert!(super::note_under_bypass(&d, "s", &waiting, false, &tx));
     let Ok(Input::Bg(Bg::BypassNote(s, rows))) = rx.try_recv() else {
         panic!("no note")
     };
     assert_eq!(s, "s");
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].0, p.id);
+    assert_eq!(rows[0].0, "k1");
     assert!(!rows[0].2.is_empty(), "{rows:?}");
     assert!(rx.try_recv().is_err(), "one message, no box");
 }

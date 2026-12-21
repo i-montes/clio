@@ -1797,7 +1797,7 @@ fn clio_run_in_host_mode_ends_saying_what_it_set_aside() {
     assert!(out.contains("clio approve <id>"), "{out}");
 }
 
-// Host mode in the chat: a write set aside, the question Clio opens once the chat is idle, approved;
+// Host mode in the chat: a write set aside, the card Clio writes once the chat is idle, approved;
 // the approval starts one turn whose request carries Clio's request and what came of it, wrapped
 // as data, and no words of the person. S-87: that turn marks the conversation as one that read
 // outside text, so a later block change in it waits and the first day approves nothing more there.
@@ -1844,8 +1844,8 @@ fn an_approval_in_the_chat_starts_a_turn_that_carries_what_came_of_it() {
     w.assert_key_nowhere();
 }
 
-// The same approval with Spanish saved at install: what it asks in the chat, the question under
-// it, its keys and the note of the turn it starts are in Spanish, and none of their English
+// The same approval with Spanish saved at install: what it asks in the chat, the card's answers,
+// the composer's hint and the note of the turn it starts are in Spanish, and none of their English
 // words is left on screen.
 #[test]
 fn an_approval_box_speaks_the_language_saved_at_install() {
@@ -1867,7 +1867,7 @@ fn an_approval_box_speaks_the_language_saved_at_install() {
         "approve",
         json!({"ask": "vacía el respaldo", "answer": "te espera", "after": "el respaldo quedó vacío",
             "words": {"new": "sesión nueva", "welcome": "¿En qué te ayudo?", "idle": "Enter enviar",
-                "busy": ["trabajando", "arrancando"], "box": "arriba en el chat", "waiting": "espera tu aprobación",
+                "busy": ["trabajando", "arrancando"], "box": "responde la tarjeta", "waiting": "espera tu aprobación",
                 "approvals_turn": "turno que empezaron las aprobaciones"}}),
         &[("CLIO_JAIL", "off")],
         &decoy(),
@@ -1878,13 +1878,13 @@ fn an_approval_box_speaks_the_language_saved_at_install() {
     );
     let shown = v["box_text"].as_str().unwrap();
     for es in [
-        "Aprobación",
+        "1 Aprobar: Sí, córrelo",
         "Clio apartó",
         "esto aprueba",
         "contexto",
         "1 espera tu aprobación",
-        "Esc no",
-        "No, recházalo",
+        "2 Rechazar: No, recházalo",
+        "responde la tarjeta: 1-2, s o n",
     ] {
         assert!(shown.contains(es), "{es}: {shown}");
     }

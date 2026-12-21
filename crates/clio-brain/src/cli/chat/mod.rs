@@ -35,6 +35,9 @@ pub enum Why {
     /// The turn was cut (the machine restarted) and is taken up again: only a driver with nobody
     /// at the chat arms it (`away`).
     Resume,
+    /// The person's message started work that takes time and no task holds it: once, to put it
+    /// on their board (`onward::arm`, the chat only).
+    TaskMissing,
 }
 
 /// Which agent runs under the interface.

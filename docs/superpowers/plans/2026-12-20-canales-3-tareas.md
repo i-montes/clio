@@ -146,3 +146,115 @@ cierra).
    agrega.
 5. **Bypass:** lo que no puede hacer solo queda en la tarea como `listo_para_ti`, con las
    decisiones que tomó anotadas.
+
+---
+
+## 3b — Plan exacto (añadido el 2026-12-20, antes de escribir código)
+
+**Rama:** `feat/tareas-3b`, desde `origin/main` (con 3a, PR #269, y bypass, PR #268). Un PR.
+Otros agentes cambian a la vez `tui/app.rs`, `tui/mod.rs`, `chat/local.rs` y `chat/mod.rs`
+(renovar la sesión) y `memory_link.rs`, `memory_port.rs`, `main.rs` (canal en la memoria): en los
+cuatro primeros, cambios de pocas líneas; los otros tres no se tocan.
+
+### 1. La regla en `clio-host@32`
+
+- `prompts/system/clio-host@32.md` = `@31` con `version: 32` y una sección nueva **Tasks** antes de
+  **Wakes**: lo que la persona pide y toma tiempo, o a lo que hay que volver (un recordatorio, un
+  seguimiento, un trabajo que sigue después de este turno, algo que espera a otra persona), es una
+  tarea: `task_add` al empezar, `task_update` mientras avanza; hecha, queda `resuelta` (la cierra
+  la persona). Una respuesta rápida no es una tarea. Los pasos de un trabajo van en `todo_write`
+  (la tarea es el trabajo; la lista, sus pasos). Clio ya hace sola la tarea de un despertar y la
+  de lo apartado: se mira `task_list` y se actualiza esa. Bajo bypass, cada decisión que toma sola
+  va anotada en la tarea. Un recordatorio sin hora: Clio escoge una sensata y la dice en una línea.
+  Al dispararse un despertar, revisa otra vez la fuente original (el correo, la página, el
+  archivo) antes de actuar.
+- `pi/session.rs`: `HOST_PROMPT_NAME`/`HOST_PROMPT` a `@32`; la prueba de `@31` lee el archivo
+  (como pasó con `@30`) y una prueba nueva `the_host_prompt_32_makes_long_work_a_task`: `@32` sin
+  la sección (`replacen` exacto) y con `version: 31` es `@31`. `tests/words.rs` lee `@32`.
+  `scripts/check-prompts.py --update` añade `@32` a `prompts/MANIFEST.json`.
+
+### 2. La red del final del turno: `Why::TaskMissing`
+
+- `chat/mod.rs`: variante `Why::TaskMissing` (una línea y su doc).
+- `pi/preprompt.rs`: `TASK_MISSING_ASK`, palabras fijas que no citan nada del turno (S-55): si lo
+  que la persona pidió toma tiempo o hay que volver a ello y ninguna tarea lo tiene, regístralo con
+  `task_add` (o actualiza la que ya lo tiene, `task_list`); si fue una respuesta rápida, nada; no
+  empieces nada nuevo y di como mucho una línea. Prueba `the_task_missing_request_is_fixed`.
+- `chat/local.rs` (dos líneas): `onward_fits(TaskMissing, kept)` = `kept.is_none()`, y el turno lleva
+  `TASK_MISSING_ASK`.
+- `tui/onward.rs`:
+  - `Onward.person`: el turno que se asienta empezó con un mensaje de la persona (`Onward::after`
+    lo pone; `arm` lo consume, así que vale una sola vez por mensaje).
+  - **Heurística** (`untracked`): el turno no tocó ninguna herramienta de tareas (`task_*`) ni
+    `wake_set` (que ya hace o enlaza su tarea), y además usó `todo_write` (un trabajo de 3 pasos o
+    más), `subagent`, `job_output`/`job_stop` (un comando en segundo plano), o hizo
+    `TASK_CALLS = 8` llamadas o más. Lo apartado ya hace su tarea (3a), así que no cuenta.
+  - `arm`: con `person`, en modo host (`app.host`: solo ahí hay tareas), sin stop, sin abortar, sin
+    errores, sin pregunta en el último texto y sin tope del chat, y con `untracked`, arma
+    `TaskMissing` (antes que `Checklist`: la lista abierta se retoma en el turno siguiente). Nunca
+    en `next` (el que usa `away`): los turnos sin nadie no la tienen.
+  - Notas: `note_task` («Clio anota en el tablero lo que quedó pendiente») y su `stopped_text`.
+- **Pruebas** (`onward.rs`): un turno de la persona con `todo_write` y sin tareas arma
+  `TaskMissing` una vez y el siguiente ya no; con `task_add` o `wake_set`, nada; con 8 llamadas sí,
+  con 7 no; un turno de despertar o de Clio, nada; fuera de modo host, nada; un stop de la persona,
+  una pregunta o un tope, nada. Mutación: quitar el consumo de `person` hace que se repita.
+
+### 3. La tarjeta en el chat
+
+- **Lo que cambia:** un `Confirm` de `Action::Approve` ya no va a `app.confirm` (la caja donde
+  estaba el compositor) sino a `Approvals.card` (`tui/approvals.rs`). Lo que pide se escribe entero
+  en el chat como hasta hoy (`to_chat`, S-36) y debajo, en el mismo `Item::Detail`, las opciones
+  numeradas (`1 Aprobar · …`, `2 Sí, y durante 4 h …` donde se abre ventana, `3 Rechazar`) y cómo se
+  responde. No tapa nada: el compositor sigue escribiendo y la tarjeta no cuenta en `chat_waits`.
+- **Cómo se responde** (`chat.rs::send`, `approvals::card_reply`): un mensaje que es exactamente el
+  número de una opción, `s`/`y` (sí) o `n` (no) responde la tarjeta en vez de salir al modelo
+  (`Cmd::ChatAnswer`/`ChatAnswers`, el mismo camino de siempre).
+- **El segundo de calma se mantiene** (`approvals::typed`, desde `chat::key`): la respuesta cuenta
+  solo si empezó a escribirse en el compositor vacío cuando la tarjeta ya llevaba `QUIET_MS` en
+  pantalla. Si no, no responde ni sale: se borra y se avisa «escríbela otra vez». Un pegado nunca
+  responde.
+- **Una sola tarjeta** con todo lo que espera (como la caja): cada revisión manda todo lo que espera
+  de la conversación (`offer`); si el conjunto cambió, la tarjeta se vuelve a escribir entera; si es
+  el mismo, nada. Si una revisión no encuentra nada esperando (se respondió en `/pending`, en
+  `clio approve` o en la página), la tarjeta se quita con una nota. Con tarjeta, la revisión se
+  repite cada 30 s (`CARD_RECHECK_MS`) en vez de cada 10 min.
+- **Bajo bypass** (`tui/mod.rs`, pocas líneas): `note_under_bypass` deja en la nota solo los
+  secretos (que siguen yendo a su propia caja de secreto fuera de bypass, y a `/pending` bajo
+  bypass); lo demás va a `offer` y sale como tarjeta, cada ítem con «bypass te lo deja a ti: …».
+  Como la tarjeta no detiene a Clio, `holds_box`/`held`/`release_box` sobran y se quitan.
+- `/pending` (`commands.rs`): elegir un ítem lo muestra como tarjeta.
+- Lo que no cambia: las preguntas de Clio (`ask_person`), los secretos, la confirmación de un
+  servidor MCP y la caja de `/bypass on` siguen siendo cajas con su segundo de calma.
+- **Pruebas** (`approvals.rs`, y se reescriben las que esperaban la caja): la tarjeta sale en el chat
+  con todo el ítem y sus opciones, sin caja y con el compositor libre; `s` tras el segundo aprueba,
+  `n` rechaza, `2` abre ventana solo donde se ofrece; una respuesta empezada antes del segundo no
+  responde ni sale; un texto que no es respuesta («sí, pero…») sale al modelo; un pegado no
+  responde; bajo bypass, tarjeta y no caja, y el secreto sigue en la nota; lo respondido en otro
+  sitio quita la tarjeta; el mismo conjunto no la repite.
+
+### 4. `ask` de la tarea
+
+`tasks::pending_saved`: mientras la tarea tiene ítems esperando, `ask = {question: "<ids> wait for your
+yes: approve or reject them in the chat's card or in /pending", options: [approve, reject],
+recommended: ""}` (palabras fijas de la plataforma, en inglés como la historia, sin nada del ítem:
+el ítem entero solo se ve donde se aprueba, S-36); sin ítems, `ask = None`. `clio tasks show` y
+`/api/tasks` lo muestran. No hay recomendación de Clio para lo apartado: el ítem no la trae y
+escribirla sería texto del modelo junto a lo que se aprueba. Prueba en `tasks.rs` y en
+`toolhost/tests/host.rs`.
+
+### 5. Las sugerencias en la lista
+
+`cli/tasks.rs`: `lines` y `/tasks` añaden, después de las tareas, «Sugerencias (no son tareas: /start
+N la empieza)» con `N · título — por qué`; `/api/tasks` añade `suggestions: [{id, title, why}]`
+(limpios). Una sugerencia se vuelve tarea solo si la persona la empieza (`/start N` y la envía): es
+su mensaje, y la regla de `@32` (y la red) la registran. Pruebas en `cli/tasks.rs` y
+`web/tests_parts.rs`.
+
+### 6. Documentación
+
+`docs/usage.md` (tarjeta, regla, red, sugerencias en la lista), `docs/security.md` (S-36, S-55,
+S-72, S-89) y `docs/threat-model.md`.
+
+### Fuera de este PR
+
+La web (fase 6). El inicio de sesión de un MCP bajo bypass (pregunta abierta para Iván).
