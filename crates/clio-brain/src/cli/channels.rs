@@ -5,11 +5,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use clio_brain::pi::launch::valid_id;
 use clio_brain::pi::sessions::{list_sessions, read_history};
 use clio_toolhost::channels::{self, Channel, MAIN};
 
 use super::Res;
-use super::chat::local::{channel_head, previous_of};
+use super::chat::local::channel_head;
 use super::home::Dirs;
 use super::tui::sanitize;
 use super::words::pick;
@@ -87,27 +88,51 @@ pub fn intro(d: &Dirs, key: &str) -> Option<(String, Vec<String>)> {
     Some((channel_ask(&c.name, !notes.is_empty()), lines))
 }
 
-/// The Pi files of channel `key`'s sessions, newest first (its chain, through `meta.previous`).
-fn files_of(d: &Dirs, key: &str) -> Vec<String> {
-    let mut out: Vec<String> = channel_head(d, key).map(|(_, f)| f).into_iter().collect();
-    while let Some(p) = out.last().and_then(|f| previous_of(d, f)) {
-        if out.contains(&p) {
-            break;
+/// Channel `key`'s sessions as (run, Pi file), newest first, `max` at most: its chain, from its
+/// current session through each run's `meta.previous` (Pi's folder listed once).
+fn chain_of(d: &Dirs, key: &str, max: usize) -> Vec<(String, String)> {
+    let listed = list_sessions(&super::pi::paths(d).sessions_dir()).sessions;
+    let run_of = |f: &str| {
+        listed
+            .iter()
+            .find(|s| s.path.display().to_string() == f)
+            .map(|s| s.id.clone())
+    };
+    let mut out: Vec<(String, String)> = channel_head(d, key).into_iter().collect();
+    while out.len() < max {
+        let Some((run, _)) = out.last() else { break };
+        let previous = valid_id(run)
+            .then(|| {
+                super::runs::read_json::<super::runs::Meta>(&d.runs.join(run).join("meta.json"))
+            })
+            .and_then(Result::ok)
+            .and_then(|m| m.previous)
+            .and_then(|p| Some((run_of(&p)?, p)))
+            .filter(|p| !out.contains(p));
+        match previous {
+            Some(p) => out.push(p),
+            None => break,
         }
-        out.push(p);
     }
     out
 }
 
 /// Channel `key`'s sessions as (run, Pi file), newest first: what the page reads its history from.
 pub(crate) fn chain(d: &Dirs, key: &str) -> Vec<(String, String)> {
-    let listed = list_sessions(&super::pi::paths(d).sessions_dir()).sessions;
-    files_of(d, key)
-        .into_iter()
-        .filter_map(|f| {
-            let s = listed.iter().find(|s| s.path.display().to_string() == f)?;
-            Some((s.id.clone(), f))
-        })
+    chain_of(d, key, usize::MAX)
+}
+
+/// How many sessions of a channel's chain, newest first, its age never clears (`runs::clean_old`):
+/// one per renewal, at half the context window, so years of daily use. Older ones age as any run.
+pub(crate) const CHAIN_KEPT: usize = 500;
+
+/// The runs no age clears: the chain of every channel there is, archived ones too (a deleted
+/// channel's sessions went to the trash with it), `CHAIN_KEPT` of each at most.
+pub(crate) fn kept_runs(d: &Dirs) -> std::collections::HashSet<String> {
+    all(d)
+        .iter()
+        .flat_map(|c| chain_of(d, &c.key, CHAIN_KEPT))
+        .map(|(run, _)| run)
         .collect()
 }
 
@@ -132,7 +157,7 @@ pub fn delete(d: &Dirs, name: &str) -> Res<String> {
     let sessions = super::pi::paths(d).sessions_dir();
     let listed = list_sessions(&sessions).sessions;
     let mut moved = 0;
-    for f in files_of(d, &c.key) {
+    for (_, f) in chain(d, &c.key) {
         if let Some(s) = listed.iter().find(|s| s.path.display().to_string() == f) {
             super::sessions::delete(&super::sessions::plan(d, &sessions, s)?)?;
             moved += 1;
@@ -355,5 +380,88 @@ mod tests {
             channels::get(&dir(&d), "viajes").unwrap().purpose,
             "a Japón"
         );
+    }
+
+    // A channel is one conversation: no age clears the runs of its chain (its current session and
+    // those it goes on from), an archived channel's either; a loose session's, a deleted
+    // channel's and a round's age as before (2026-12-22: principal's November sessions lost their
+    // runs, and with them the conversation). The kept chain is capped from its oldest end.
+    #[test]
+    fn a_channels_chain_outlives_age_and_the_rest_does_not() {
+        let t = tempfile::tempdir().unwrap();
+        let d = dirs_in(t.path());
+        let sessions = super::super::pi::paths(&d).sessions_dir();
+        std::fs::create_dir_all(&sessions).unwrap();
+        let at = |s: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s);
+        let run = |id: &str, channel: Option<&str>, previous: Option<&str>, what: &str| {
+            let dir = d.runs.join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut meta = serde_json::json!({"id": id, "workspace": d.home, "instruction": what,
+                "created_ms": 0, "host": true});
+            if let Some(c) = channel {
+                meta["channel"] = c.into();
+            }
+            if let Some(p) = previous {
+                meta["previous"] = p.into();
+            }
+            std::fs::write(dir.join("meta.json"), meta.to_string()).unwrap();
+            dir
+        };
+        let session = |id: &str, channel: Option<&str>, previous: Option<&str>, secs: u64| {
+            let dir = run(id, channel, previous, "Pi session");
+            let file = sessions.join(format!("{id}.jsonl"));
+            let head = serde_json::json!({"type": "session", "version": 3, "id": id,
+                "timestamp": "2026-11-18T22:41:54.808Z", "cwd": d.home});
+            let msg = serde_json::json!({"type": "message", "id": "m1", "parentId": null,
+                "timestamp": "2026-11-18T22:41:55.000Z",
+                "message": {"role": "user", "content": [{"type": "text", "text": "hola"}],
+                    "timestamp": 1}});
+            std::fs::write(&file, format!("{head}\n{msg}\n")).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(at(secs))
+                .unwrap();
+            (dir, file.display().to_string())
+        };
+        let (a, fa) = session("20261118-000001-aaaa", None, None, 1_000);
+        let (b, fb) = session("20261118-000002-bbbb", None, Some(&fa), 2_000);
+        let (c, fc) = session("20261118-000003-cccc", None, Some(&fb), 3_000);
+        let (loose, _) = session("20261118-000000-1111", None, None, 500);
+        channels::create(&dir(&d), "casa", "la casa", "", 1).unwrap();
+        channels::archive(&dir(&d), "casa", true).unwrap();
+        let (archived, _) = session("20261118-000004-eeee", Some("casa"), None, 4_000);
+        let (deleted, _) = session("20261118-000005-ffff", Some("viejo"), None, 5_000);
+        let round = run("20261118-000006-9999", None, None, "Clio's round");
+        let runs = |v: &[(String, String)]| v.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            runs(&chain(&d, MAIN)),
+            [
+                "20261118-000003-cccc",
+                "20261118-000002-bbbb",
+                "20261118-000001-aaaa"
+            ]
+        );
+        let capped = chain_of(&d, MAIN, 2);
+        assert_eq!(
+            (&capped[0].1, &capped[1].1),
+            (&fc, &fb),
+            "from the oldest end"
+        );
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(15 * 86_400);
+        for r in [&a, &b, &c, &loose, &archived, &deleted, &round] {
+            std::fs::File::open(r.join("meta.json"))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        assert!(super::super::runs::clean_old(&d, super::super::now_ms()).is_empty());
+        for kept in [&a, &b, &c, &archived] {
+            assert!(kept.exists(), "{} was removed", kept.display());
+        }
+        for gone in [&loose, &deleted, &round] {
+            assert!(!gone.exists(), "{} was kept", gone.display());
+        }
     }
 }
