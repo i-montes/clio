@@ -241,6 +241,9 @@ impl Web {
         std::fs::write(&cfg_path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
         let sys = tmp.path().join("sys");
         std::fs::create_dir_all(&sys).unwrap();
+        if tailscale.is_some() {
+            fake_proc(&sys);
+        }
         let manager = sys.join(if cfg!(target_os = "macos") {
             "launchctl"
         } else {
@@ -735,7 +738,8 @@ fn the_page_installs_and_its_service_worker_never_keeps_the_api() {
 }
 
 /// A stand-in `tailscale`: Tailscale running as `box.tail0.ts.net`, port 8443 free until served
-/// (what it serves is kept in `serving`); every call is written to `calls` beside it.
+/// (what it serves is kept in `serving`); every call is written to `calls` beside it. As the real
+/// one (1.104) on Linux, it serves a Unix socket for root alone.
 const FAKE_TAILSCALE: &str = r#"#!/bin/sh
 D="$(dirname "$0")"
 echo "$*" >> "$D/calls"
@@ -745,16 +749,71 @@ case "$*" in
   "serve --bg --https=8443 "*)
     # The last argument, the target (not `${*##* }`: bash, macOS's sh, strips each argument).
     for a in "$@"; do target="$a"; done
+    case "$target" in unix:*)
+      if [ "$(uname)" = Linux ] && [ "$(id -u)" != 0 ]; then
+        echo "sending serve config: 401 Unauthorized: must be root, or be an operator and able to run 'sudo tailscale' to serve a path or Unix socket" >&2
+        exit 1
+      fi ;;
+    esac
     printf '{"TCP":{"8443":{"HTTPS":true}},"Web":{"box.tail0.ts.net:8443":{"Handlers":{"/":{"Proxy":"%s"}}}}}' "$target" > "$D/serving" ;;
   "serve --https=8443 off") rm -f "$D/serving" ;;
 esac
 "#;
 
+/// `tailscaled`'s uid in the tests' `/proc` (`<sys>/proc`, read by a debug build only).
+const TAILSCALED_UID: u32 = 4_000_000_001;
+
+/// The tests' `/proc` with `tailscaled` running as `TAILSCALED_UID`.
+fn fake_proc(sys: &Path) {
+    let p = sys.join("proc/1253");
+    std::fs::create_dir_all(&p).unwrap();
+    std::fs::create_dir_all(sys.join("proc/net")).unwrap();
+    std::fs::write(p.join("comm"), "tailscaled\n").unwrap();
+    let u = TAILSCALED_UID;
+    std::fs::write(
+        p.join("status"),
+        format!("Name:\ttailscaled\nUid:\t{u}\t{u}\t{u}\t{u}\n"),
+    )
+    .unwrap();
+}
+
+/// `call` to the page's fallback port (its port + 1) as `tailscale serve` sends it, on a
+/// connection that the tests' `/proc/net/tcp` says `uid` opened (none: not there at all).
+fn call_fallback(
+    w: &Web,
+    uid: Option<u32>,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Got {
+    let s = TcpStream::connect(("127.0.0.1", w.port + 1)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    let hex = |a: std::net::SocketAddr| match a.ip() {
+        std::net::IpAddr::V4(ip) => {
+            format!("{:08X}:{:04X}", u32::from_ne_bytes(ip.octets()), a.port())
+        }
+        std::net::IpAddr::V6(_) => unreachable!("127.0.0.1"),
+    };
+    let row = uid.map_or_else(String::new, |u| {
+        format!(
+            "   0: {} {} 01 00000000:00000000 00:00000000 00000000 {u:>5}        0 1 1 0 20 4 30 10 -1\n",
+            hex(s.local_addr().unwrap()),
+            hex(s.peer_addr().unwrap())
+        )
+    });
+    let head = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+    std::fs::write(w.sys.join("proc/net/tcp"), format!("{head}{row}")).unwrap();
+    exchange(s, "box.tail0.ts.net:8443", method, path, headers, body)
+}
+
 // S-88: with Tailscale running, the page's service serves it on the tailnet too (8443 alone,
-// never Funnel, to its own socket), `clio web` prints that address with no code, and the
-// machine's owner comes in there with no code; an 8443 that an older `clio` pointed at the page's
-// port is moved to the socket; and however the service ends (from the page, a signal), it takes
-// 8443 off the tailnet. The doctor says where it runs and how one comes in, with no code.
+// never Funnel): to its own socket, or, when Tailscale serves a socket for root alone (Linux, as
+// here), to its fallback port, where only `tailscaled`'s connections take its word. `clio web`
+// prints that address with no code, and the machine's owner comes in there with no code; an 8443
+// that an older `clio` pointed at the page's port is moved; and however the service ends (from
+// the page, a signal), it takes 8443 off the tailnet. The doctor says where it runs and how one
+// comes in, with no code, or why Tailscale did not take it.
 #[test]
 fn on_the_tailnet_the_page_is_taken_off_however_it_ends() {
     use std::os::unix::fs::PermissionsExt;
@@ -772,8 +831,21 @@ fn on_the_tailnet_the_page_is_taken_off_however_it_ends() {
 
     let (mut w, _) = Web::start_on(Some(fake.path()));
     let sock = w.data().join("web/tailnet.sock");
-    let serve = format!("serve --bg --https=8443 unix:{}", sock.display());
-    assert!(calls().lines().any(|l| l == serve), "{}", calls());
+    let to_sock = format!("serve --bg --https=8443 unix:{}", sock.display());
+    let to_tcp = format!("serve --bg --https=8443 http://127.0.0.1:{}", w.port + 1);
+    // The socket first; the fallback when Tailscale refuses it.
+    assert!(calls().lines().any(|l| l == to_sock), "{}", calls());
+    let fallback = calls().lines().any(|l| l == to_tcp);
+    assert_eq!(fallback, cfg!(target_os = "linux"), "{}", calls());
+    let serve = if fallback { &to_tcp } else { &to_sock };
+    // In through the way the tailnet comes, from `tailscaled`.
+    let enter = |method: &str, path: &str, h: &[(&str, &str)], body: &str| {
+        if fallback {
+            call_fallback(&w, Some(TAILSCALED_UID), method, path, h, body)
+        } else {
+            call_sock(&sock, method, path, h, body)
+        }
+    };
     let o = w.command(CLIO).arg("doctor").output().unwrap();
     let doctor = String::from_utf8_lossy(&o.stdout);
     assert!(
@@ -791,7 +863,15 @@ fn on_the_tailnet_the_page_is_taken_off_however_it_ends() {
         ("Origin", tailnet),
         ("Content-Type", "application/json"),
     ];
-    let ok = call_sock(&sock, "POST", "/api/login", &h, "{}");
+    if fallback {
+        // A connection of this user's (the page's), or one `/proc` does not know: the header
+        // is anyone's there.
+        for uid in [Some(rustix::process::getuid().as_raw()), None] {
+            let no = call_fallback(&w, uid, "POST", "/api/login", &h, "{}");
+            assert_eq!(no.status, 403, "{uid:?}");
+        }
+    }
+    let ok = enter("POST", "/api/login", &h, "{}");
     assert_eq!(ok.status, 200, "{}", ok.text());
     let cookie = ok
         .header("Set-Cookie")
@@ -802,16 +882,13 @@ fn on_the_tailnet_the_page_is_taken_off_however_it_ends() {
         .to_owned();
     let csrf = ok.json()["csrf"].as_str().unwrap().to_owned();
     h.extend([("Cookie", cookie.as_str()), ("X-Clio-Web", csrf.as_str())]);
-    assert_eq!(
-        call_sock(&sock, "POST", "/api/shutdown", &h, "{}").status,
-        200
-    );
+    assert_eq!(enter("POST", "/api/shutdown", &h, "{}").status, 200);
     assert!(w.ended(), "{}", w.out());
     assert!(off(1), "{}", calls());
     assert!(!sock.exists(), "the socket goes with the page");
     assert!(!w.out().contains("owner@example.com"), "{}", w.out());
 
-    // An older `clio` left 8443 pointed at the page's port: moved to the socket.
+    // An older `clio` left 8443 pointed at the page's port: moved to the page's way in.
     std::fs::write(
         fake.path().join("serving"),
         format!(
@@ -837,4 +914,40 @@ fn on_the_tailnet_the_page_is_taken_off_however_it_ends() {
         "no other port: {}",
         calls()
     );
+    if !fallback {
+        return;
+    }
+
+    // No `tailscaled` to tell apart: Tailscale's refusal and why there is no fallback, once in
+    // the log and in the doctor; the page is on 127.0.0.1 alone, with the code.
+    std::fs::remove_dir_all(w.sys.join("proc/1253")).unwrap();
+    let o = w
+        .command("python3")
+        .args(["-I", "-c", PTY, CLIO, "web", "--no-browser"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&o.stdout);
+    assert!(said.contains("/login#"), "{said}");
+    let refused = "must be root";
+    let once = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        w.out().contains("no tailscaled process found")
+    });
+    assert!(once, "{}", w.out());
+    let o = w.command(CLIO).arg("doctor").output().unwrap();
+    let doctor = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        doctor.contains("but not on your tailnet")
+            && doctor.contains(refused)
+            && doctor.contains("no tailscaled process found"),
+        "{doctor}"
+    );
+    assert_eq!(
+        w.out().matches("no tailscaled process found").count(),
+        1,
+        "{}",
+        w.out()
+    );
+    assert_eq!(calls().matches(&to_tcp).count(), 2, "{}", calls());
 }
