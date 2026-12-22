@@ -339,7 +339,9 @@ fn a_turn_waits_for_the_terminal_and_a_failed_start_says_why() {
     // A start that fails: an error event with the messages it carried, and nothing waits.
     person_channels::act(&d, &["new", "casa"]).unwrap();
     chat::queue(&d, "casa", "hola", "k1").unwrap();
-    chat::tick(&d, &mut HashMap::new(), refuse);
+    // The same `kicked`: `principal` (still waiting, just started) is skipped, whatever order
+    // the folder lists the channels in (APFS and ext4 differ).
+    chat::tick(&d, &mut kicked, refuse);
     let ev = chat::route(
         &d,
         "GET",
