@@ -9,6 +9,10 @@ export const ChannelSchema = z.object({
   name: z.string(),
   /** Empty for the main chat: the page says «Tu chat principal». */
   purpose: z.string(),
+  /** One of the server's icons (`chat` for the main chat); none: `#`. */
+  icon: z.string().nullish(),
+  /** One of the server's colours; none: the ink. */
+  color: z.string().nullish(),
   main: z.boolean(),
   archived: z.boolean(),
   /** Something new since the page last read its newest messages. */

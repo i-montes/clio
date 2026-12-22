@@ -1363,7 +1363,13 @@ fn slash_canal_lists_and_goes_to_a_channel() {
         "{cmds:?}"
     );
     assert_eq!(a.chat.title, "#contador");
-    let (a, cmds) = run(open(), "/canal ../x");
+    // Its name too, as written or in quotes; `key_of` finds it when it opens (never a path).
+    let (_, cmds) = run(open(), "/canal \"Planificación del cuarto\"");
+    assert!(
+        matches!(&cmds[..], [Cmd::ChatOpen { target: OpenTarget::Channel { key }, .. }] if key == "Planificación del cuarto"),
+        "{cmds:?}"
+    );
+    let (a, cmds) = run(open(), &format!("/canal {}", "x".repeat(61)));
     assert!(cmds.is_empty() && a.flash.is_some(), "{cmds:?}");
     let t = tempfile::tempdir().unwrap();
     let d = crate::cli::services::tests::dirs_in(t.path());
@@ -1394,6 +1400,7 @@ fn slash_canal_lists_and_goes_to_a_channel() {
         last_ms: None,
         reference: "canal:contador".into(),
         unavailable: None,
+        color: None,
     }]);
     a.sessions.sel = 0;
     a.screen = super::app::Screen::Sessions;
@@ -1513,8 +1520,12 @@ fn slash_canal_nuevo_makes_a_channel_and_goes_to_it() {
     );
     let (_, cmds) = run(open(), "/canal renombrar contador cuentas");
     assert_eq!(cmds, [Cmd::ChannelAct("renombrar contador cuentas".into())]);
-    let (a, cmds) = run(open(), "/canal contador otra");
-    assert!(cmds.is_empty() && a.flash.is_some(), "{cmds:?}");
+    // A name with spaces is a name: found (or not) when it opens.
+    let (_, cmds) = run(open(), "/canal contador otra");
+    assert!(
+        matches!(&cmds[..], [Cmd::ChatOpen { target: OpenTarget::Channel { key }, .. }] if key == "contador otra"),
+        "{cmds:?}"
+    );
     let (a, cmds) = feed(
         open(),
         vec![Input::Bg(Bg::ChannelActed(Ok((

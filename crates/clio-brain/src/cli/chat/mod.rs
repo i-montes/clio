@@ -100,6 +100,8 @@ pub struct Row {
     pub reference: String,
     /// Why this row cannot be opened (shown, not hidden).
     pub unavailable: Option<String>,
+    /// A channel's colour (one of `channels::COLORS`), for its mark in the drawer.
+    pub color: Option<String>,
 }
 
 pub enum Target {

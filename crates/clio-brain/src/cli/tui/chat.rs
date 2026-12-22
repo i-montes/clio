@@ -3071,6 +3071,7 @@ mod tests {
             last_ms: None,
             reference: "/s/a.jsonl".into(),
             unavailable: None,
+            color: None,
         }]);
         let none = KeyModifiers::NONE;
         // On "new session" there is nothing to delete.
@@ -3197,6 +3198,7 @@ mod tests {
             last_ms: None,
             reference: "/s/a.jsonl".into(),
             unavailable: u.map(str::to_owned),
+            color: None,
         };
         let mut app = App::new(
             "/p/proj",
@@ -3268,6 +3270,7 @@ mod tests {
             last_ms: None,
             reference: reference.into(),
             unavailable: None,
+            color: None,
         };
         app.sessions.set(vec![
             row("session one", "/s/1_aaa.jsonl"),

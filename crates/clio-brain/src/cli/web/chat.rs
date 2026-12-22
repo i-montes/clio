@@ -395,7 +395,9 @@ pub(crate) fn route(d: &Dirs, method: &str, path: &str, query: &str, body: &Valu
     Some(match (method, w.as_slice()) {
         ("GET", []) => (200, list(d)),
         ("POST", []) => create(d, body),
-        ("POST", [key, verb @ ("rename" | "archive" | "unarchive")]) => act(d, key, verb, body),
+        ("POST", [key, verb @ ("rename" | "style" | "archive" | "unarchive")]) => {
+            act(d, key, verb, body)
+        }
         ("GET", [key, "messages"]) => messages(d, key, query),
         ("POST", [key, "send"]) => send(d, key, body),
         ("GET", [key, "events"]) => match param(query, "after").map(str::parse::<u64>) {
@@ -432,11 +434,15 @@ fn list(d: &Dirs) -> Value {
             });
             let (read_ms, queued) =
                 with_state(d, &c.key, |s| (s.read_ms, s.queue.len())).unwrap_or((0, 0));
+            // Principal's icon and colour are fixed (its icon, the ink).
+            let main = c.key == MAIN;
             json!({
                 "key": c.key,
                 "name": sanitize::line(&c.name),
                 "purpose": sanitize::line(&c.purpose),
-                "main": c.key == MAIN,
+                "icon": if main { Some(channels::MAIN_ICON) } else { c.icon.as_deref() },
+                "color": if main { None } else { c.color.as_deref() },
+                "main": main,
                 "archived": c.archived,
                 "unread": last_ms.is_some_and(|l| l > read_ms),
                 "last_ms": last_ms,
@@ -453,7 +459,19 @@ fn str_field<'a>(body: &'a Value, k: &str) -> Option<&'a str> {
     body.get(k)?.as_str()
 }
 
-/// `POST /api/channels {name, purpose?}`: the person makes a channel (`channels::act`).
+/// Field `k` of a style: absent leaves it (`None`), `null` takes it off, text is checked by
+/// `channels::restyle` against its set.
+fn style_field<'a>(body: &'a Value, k: &str) -> Result<Option<Option<&'a str>>, Out> {
+    match body.get(k) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(s)) => Ok(Some(Some(s.as_str()))),
+        Some(_) => Err(err(400, &format!("{k}: text or null"))),
+    }
+}
+
+/// `POST /api/channels {name, purpose?, icon?, color?}`: the person makes a channel
+/// (`channels::act`), with its icon and colour from their sets (checked before it is made).
 fn create(d: &Dirs, body: &Value) -> Out {
     let (Some(name), purpose) = (str_field(body, "name"), body.get("purpose")) else {
         return err(400, "name: the channel's name");
@@ -463,23 +481,46 @@ fn create(d: &Dirs, body: &Value) -> Out {
         Some(Value::String(p)) => p.as_str(),
         Some(_) => return err(400, "purpose: text"),
     };
-    match person_channels::act(d, &["new", name, purpose]) {
-        Ok((said, key)) => (200, json!({ "said": said, "key": key })),
-        Err(e) => err(422, &e),
+    let (icon, color) = match (style_field(body, "icon"), style_field(body, "color")) {
+        (Ok(i), Ok(c)) => (i.flatten(), c.flatten()),
+        (Err(e), _) | (_, Err(e)) => return e,
+    };
+    if icon.is_some_and(|i| !channels::ICONS.contains(&i))
+        || color.is_some_and(|c| !channels::COLORS.contains(&c))
+    {
+        return err(422, "icon or color: not one of the set");
     }
+    let (said, key) = match person_channels::act(d, &["new", name, purpose]) {
+        Ok((said, Some(key))) => (said, key),
+        Ok((_, None)) => return err(500, "no channel was made"),
+        Err(e) => return err(422, &e),
+    };
+    if (icon.is_some() || color.is_some())
+        && let Err(e) = channels::restyle(&person_channels::dir(d), &key, Some(icon), Some(color))
+    {
+        return err(500, &e);
+    }
+    (200, json!({ "said": said, "key": key }))
 }
 
-/// `POST /api/channels/<key>/rename {to}`, `archive`, `unarchive`.
+/// `POST /api/channels/<key>/rename {to}`, `style {icon?, color?}`, `archive`, `unarchive`: the
+/// channel by its key, which always finds it first.
 fn act(d: &Dirs, key: &str, verb: &str, body: &Value) -> Out {
-    let Some(c) = channels::get(&person_channels::dir(d), key) else {
-        return not_found();
-    };
     match verb {
         "rename" => match str_field(body, "to") {
-            Some(to) => said(person_channels::act(d, &["rename", &c.name, to]).map(|r| r.0)),
+            Some(to) => said(person_channels::act(d, &["rename", key, to]).map(|r| r.0)),
             None => err(400, "to: the new name"),
         },
-        _ => said(person_channels::act(d, &[verb, &c.name]).map(|r| r.0)),
+        "style" => match (style_field(body, "icon"), style_field(body, "color")) {
+            (Ok(icon), Ok(color)) => {
+                match channels::restyle(&person_channels::dir(d), key, icon, color) {
+                    Ok(_) => (200, json!({ "said": "ok" })),
+                    Err(e) => err(422, &e),
+                }
+            }
+            (Err(e), _) | (_, Err(e)) => e,
+        },
+        _ => said(person_channels::act(d, &[verb, key]).map(|r| r.0)),
     }
 }
 

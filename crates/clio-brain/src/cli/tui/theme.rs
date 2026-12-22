@@ -152,6 +152,25 @@ impl Theme {
         }
     }
 
+    /// A channel's colour (`channels::COLORS`, the page's shades), for its mark in the drawer;
+    /// any other: none.
+    pub fn channel(self, color: &str) -> Style {
+        let (ansi, r, g, b) = match color {
+            "pink" => (Color::Magenta, 0xE0, 0x60, 0x7E),
+            "rose" => (Color::Magenta, 0xEE, 0x9B, 0xB0),
+            "peach" => (Color::Yellow, 0xF2, 0xA6, 0x8A),
+            "orange" => (Color::Yellow, 0xE8, 0x82, 0x3A),
+            "mustard" => (Color::Yellow, 0xD4, 0xA6, 0x2A),
+            "green" => (Color::Green, 0x5E, 0x9C, 0x6A),
+            "teal" => (Color::Cyan, 0x3E, 0x9E, 0x97),
+            "slate" => (Color::Gray, 0x7C, 0x8B, 0x9A),
+            "blue" => (Color::Blue, 0x4F, 0x86, 0xC6),
+            "lilac" => (Color::Magenta, 0x9A, 0x7F, 0xD1),
+            _ => return Style::new(),
+        };
+        self.fg2(ansi, Color::Rgb(r, g, b))
+    }
+
     // ---- symbols
     pub fn dot(self) -> &'static str {
         self.pick("·", "-")

@@ -183,12 +183,50 @@ fn the_person_makes_renames_and_archives_channels_from_the_page() {
     assert_eq!(made.status, 200, "{}", made.body);
     assert_eq!(json_of(&made)["key"], "contador");
     for bad in [
-        json!({"name": "Mal"}),
+        json!({"name": "Mal\nnombre"}),
+        json!({"name": "Contador"}),
         json!({"name": "casa", "purpose": 5}),
+        json!({"name": "casa", "icon": "bomb"}),
+        json!({"name": "casa", "color": "red"}),
+        json!({"name": "casa", "color": 3}),
     ] {
         let got = post(&r, "/api/channels", s, &bad);
         assert!(matches!(got.status, 400 | 422), "{bad}: {}", got.body);
     }
+    assert!(person_channels::key_of(&d, "casa").is_err(), "nothing made");
+    // A free name, its icon and colour: the key comes from the name.
+    let made = post(
+        &r,
+        "/api/channels",
+        s,
+        &json!({"name": "Planificación del cuarto trimestre", "icon": "calendar", "color": "teal"}),
+    );
+    assert_eq!(made.status, 200, "{}", made.body);
+    let key = "planificacion-del-cuarto-trimestre";
+    assert_eq!(json_of(&made)["key"], key);
+    let all = json_of(&get(&r, "/api/channels", &cookie, &csrf));
+    let c = &all["channels"][2];
+    assert_eq!(
+        (&c["name"], &c["icon"], &c["color"]),
+        (
+            &json!("Planificación del cuarto trimestre"),
+            &json!("calendar"),
+            &json!("teal")
+        ),
+        "{all}"
+    );
+    assert_eq!(
+        (&all["channels"][0]["icon"], &all["channels"][0]["color"]),
+        (&json!("chat"), &Value::Null)
+    );
+    let style = |k: &str, b: Value| post(&r, &format!("/api/channels/{k}/style"), s, &b).status;
+    assert_eq!(style(key, json!({"color": "lilac"})), 200);
+    assert_eq!(style(key, json!({"icon": null})), 200);
+    assert_eq!(style(key, json!({"icon": "../x"})), 422);
+    assert_eq!(style(key, json!({"color": 1})), 400);
+    assert_eq!(style("principal", json!({"color": "blue"})), 422);
+    let c = clio_toolhost::channels::get(&person_channels::dir(&d), key).unwrap();
+    assert_eq!((c.icon, c.color.as_deref()), (None, Some("lilac")));
     assert_eq!(post(&r, "/api/channels", s, &json!({"x": 1})).status, 400);
     let got = post(
         &r,

@@ -38,6 +38,6 @@ export const events = (key: string, after: number) => api(`${at(key, "events")}?
 /** Drops what waits and cuts the turn working in the channel. */
 export const stop = (key: string) => api(at(key, "stop"), StoppedSchema, { method: "POST" });
 
-/** A new channel, by the person's own path; 422 says why the name does not do. */
-export const createChannel = (name: string, purpose: string) =>
-  api(CHANNELS, z.object({ said: z.string(), key: z.string() }), { method: "POST", body: { name, purpose } });
+/** A new channel, by the person's own path, with its icon and colour; 422 says why it does not do. */
+export const createChannel = (c: { name: string; purpose: string; icon: string; color: string }) =>
+  api(CHANNELS, z.object({ said: z.string(), key: z.string() }), { method: "POST", body: c });

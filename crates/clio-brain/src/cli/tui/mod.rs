@@ -2357,7 +2357,10 @@ impl Ctx {
                 |r| Bg::Modal(r.and_then(|x| x)),
             ),
             Cmd::ChannelAct(args) => self.spawn(
-                move |d, _| super::channels::act(d, &args.split_whitespace().collect::<Vec<_>>()),
+                move |d, _| {
+                    let w = super::channels::words(&args);
+                    super::channels::act(d, &w.iter().map(String::as_str).collect::<Vec<_>>())
+                },
                 |r| Bg::ChannelActed(r.and_then(|x| x)),
             ),
             Cmd::Tasks(args) => self.spawn(
