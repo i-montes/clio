@@ -23,6 +23,7 @@
   --success: #4f7d5b;
   --brand: oklch(0.769 0.188 70);
   --border: #e9ecec;
+  --control: #e9ecec;
   --ring: #8a9094;
   --sidebar: #f6f7f7;
   --ink2: #4a4f53;
@@ -32,29 +33,33 @@
   --shade: #0000000f;
 }
 
+/* Dark is a set of greys, not black, each layer told from the one under it, and small text keeps
+   6:1 or more even on the soft grey (AA asks 4.5:1). `--control`, the edge of what is typed in or
+   pressed, keeps 3:1 on all of them (WCAG 1.4.11). */
 .dark {
-  --background: #121415;
-  --foreground: #f2f3f3;
-  --card: #171a1c;
-  --card-foreground: #f2f3f3;
-  --primary: #f2f3f3;
-  --primary-foreground: #121415;
-  --secondary: #212528;
-  --secondary-foreground: #c3c8cb;
-  --muted: #212528;
-  --muted-foreground: #8f969b;
-  --accent: #212528;
-  --accent-foreground: #f2f3f3;
-  --destructive: #ef6a50;
-  --warning: oklch(0.769 0.188 70);
-  --success: #7fb58d;
-  --border: #272b2e;
-  --ring: #7f868b;
-  --sidebar: #171a1c;
-  --ink2: #c3c8cb;
-  --seal: #ef6a50;
-  --blue: #7fa6cc;
-  --glass: #121415b3;
+  --background: #212529;
+  --foreground: #f9fafa;
+  --card: #2d3237;
+  --card-foreground: #f9fafa;
+  --primary: #f9fafa;
+  --primary-foreground: #212529;
+  --secondary: #3c4248;
+  --secondary-foreground: #e2e5e7;
+  --muted: #3c4248;
+  --muted-foreground: #c4cacf;
+  --accent: #3c4248;
+  --accent-foreground: #f9fafa;
+  --destructive: #ff9d88;
+  --warning: oklch(0.82 0.16 75);
+  --success: #9dd6ac;
+  --border: #59616a;
+  --control: #939ca4;
+  --ring: #c4cacf;
+  --sidebar: #2d3237;
+  --ink2: #e2e5e7;
+  --seal: #ff9d88;
+  --blue: #a8cbee;
+  --glass: #2d3237e6;
   --shade: #00000066;
 }
 
@@ -80,6 +85,7 @@
   --color-success: var(--success);
   --color-brand: var(--brand);
   --color-border: var(--border);
+  --color-control: var(--control);
   --color-ring: var(--ring);
   --color-sidebar: var(--sidebar);
   --color-soft: var(--muted);
@@ -147,6 +153,9 @@
   .ch-dot {
     background: var(--ch);
   }
+  .dark .ch-tile {
+    color: color-mix(in srgb, var(--ch) 70%, white);
+  }
 }
 
 /* The memory's map. Colours live here, never in style attributes: the CSP takes no inline
@@ -158,7 +167,7 @@
   background: radial-gradient(circle at 50% 40%, #ffffff 0%, var(--background) 70%);
 }
 .map-dark {
-  background: radial-gradient(circle at 50% 40%, #1d1a18 0%, var(--background) 70%);
+  background: radial-gradient(circle at 50% 40%, #2b3035 0%, var(--background) 70%);
 }
 .memory-loading {
   background-image: radial-gradient(var(--border) 1.5px, transparent 1.5px);
@@ -217,4 +226,7 @@
 .relation-chip {
   color: var(--rel, var(--muted-foreground));
   background: color-mix(in oklab, var(--rel, var(--muted-foreground)) 14%, transparent);
+}
+.dark .relation-chip {
+  color: color-mix(in oklab, var(--rel, var(--muted-foreground)) 55%, white);
 }

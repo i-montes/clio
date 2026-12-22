@@ -31,7 +31,7 @@ function Card({ id }: { id: string }) {
       </div>
     );
   return (
-    <div className="my-1 rounded-[18px] border bg-background p-4 shadow-[0_6px_24px_var(--shade)]">
+    <div className="my-1 rounded-[18px] border bg-card p-4 shadow-[0_6px_24px_var(--shade)]">
       <p className="mb-2.5 flex items-center gap-2 text-[13px] font-semibold text-seal">
         <span className="size-2 rounded-full bg-seal" aria-hidden="true" />
         {t.waits}
@@ -251,7 +251,7 @@ function Conversation({ channel }: { channel: string }) {
           aria-label={t.jump}
           onClick={() => box.current?.scrollTo({ top: box.current.scrollHeight, behavior: "smooth" })}
           className={cn(
-            "absolute right-4 bottom-[150px] z-10 grid size-[38px] place-items-center rounded-full border bg-background shadow-[0_4px_14px_var(--shade)]",
+            "absolute right-4 bottom-[150px] z-10 grid size-[38px] place-items-center rounded-full border bg-card shadow-[0_4px_14px_var(--shade)]",
             focus,
           )}
         >
@@ -259,7 +259,7 @@ function Conversation({ channel }: { channel: string }) {
         </button>
       )}
       <form onSubmit={(e) => void submit(e)} className="absolute inset-x-2.5 bottom-[82px] z-10 mx-auto max-w-2xl">
-        <div className="rounded-[22px] border bg-background px-3.5 pt-3 pb-2.5 shadow-[0_8px_28px_var(--shade)]">
+        <div className="rounded-[22px] border border-control bg-card px-3.5 pt-3 pb-2.5 shadow-[0_8px_28px_var(--shade)]">
           <textarea
             aria-label={t.write}
             placeholder={t.write}
