@@ -1641,6 +1641,14 @@ fn host_chat() -> App {
     a
 }
 
+/// `cmds` without the chat's look for what the page left (`onward::check_web`), which a tick of
+/// an idle host-mode chat makes.
+fn no_web(cmds: Vec<Cmd>) -> Vec<Cmd> {
+    cmds.into_iter()
+        .filter(|c| !matches!(c, Cmd::WebTake { .. }))
+        .collect()
+}
+
 fn typed_at(t0: u64, text: &str) -> Vec<Input> {
     text.chars()
         .enumerate()
@@ -1660,6 +1668,7 @@ fn the_tail_of_what_was_typed_never_answers_a_set_aside_question() {
     )));
     inputs.extend(sent_at(2_000, "sos"));
     let (a, cmds) = feed(host_chat(), inputs);
+    let cmds = no_web(cmds);
     // The tail goes with the message it ends: nothing of it answers the card.
     assert!(
         matches!(&cmds[..], [Cmd::ChatSend { text }] if text == "muéstrame los permisos"),
@@ -1946,6 +1955,7 @@ fn y_and_the_old_s_both_say_yes_after_the_quiet_second() {
         ];
         inputs.extend(sent_at(3_501, yes));
         let (a, cmds) = feed(host_chat(), inputs);
+        let cmds = no_web(cmds);
         assert!(cmds.is_empty() && a.chat.approvals.card.is_some(), "{yes}");
         let screen = screen_text(&a, 100, 30);
         assert!(screen.contains("1 Approve: Yes, run it"), "{screen}");

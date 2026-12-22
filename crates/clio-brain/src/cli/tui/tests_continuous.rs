@@ -904,6 +904,150 @@ fn the_open_chat_fires_its_due_wake_when_idle() {
     assert!(fired(&cmds).is_empty());
 }
 
+fn web_taken(ids: &[&str], text: &str) -> crate::cli::web::chat::Taken {
+    crate::cli::web::chat::Taken {
+        turn: 4,
+        queued: ids
+            .iter()
+            .map(|id| crate::cli::web::chat::Queued {
+                client_id: (*id).into(),
+                text: text.into(),
+                at_ms: 0,
+            })
+            .collect(),
+    }
+}
+
+// One runner per channel: the terminal's host-mode chat, idle, looks every second for what the
+// page left for its channel and runs it as the person's message, shown as typed; a turn that
+// started meanwhile gives it back to wait, first. Not while a turn runs, nor in copy mode.
+#[test]
+fn the_terminal_takes_the_pages_messages_as_its_next_turn() {
+    let takes = |cmds: &[Cmd]| {
+        cmds.iter()
+            .filter(|c| matches!(c, Cmd::WebTake { run } if run == "sid"))
+            .count()
+    };
+    let a = idle_chat();
+    let t = a.now_ms + 1;
+    let (a, cmds) = feed(a, vec![Input::Tick(t)]);
+    assert_eq!(takes(&cmds), 1, "{cmds:?}");
+    let (a, cmds) = feed(a, vec![Input::Tick(t + 500)]);
+    assert_eq!(takes(&cmds), 0, "once a second");
+    let (_, cmds) = feed(turn_running(), vec![Input::Tick(1)]);
+    assert_eq!(takes(&cmds), 0, "not while a turn runs");
+    let mut copy = turn_running_in(false);
+    copy.chat.running = false;
+    let (_, cmds) = feed(copy, vec![Input::Tick(1)]);
+    assert_eq!(takes(&cmds), 0, "copy mode has no channels");
+    let taken = web_taken(&["c1"], "hola desde la web");
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::WebTaken(Some((
+            "principal".into(),
+            taken.clone(),
+        ))))],
+    );
+    assert_eq!(
+        cmds,
+        [Cmd::ChatSendWeb {
+            key: "principal".into(),
+            taken: taken.clone()
+        }]
+    );
+    assert!(a.chat.running);
+    assert_eq!(
+        a.chat.items.last(),
+        Some(&Item::User("hola desde la web".into()))
+    );
+    // A turn runs now: what comes next from the page waits again.
+    let (_, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::WebTaken(Some((
+            "principal".into(),
+            taken.clone(),
+        ))))],
+    );
+    assert_eq!(
+        cmds,
+        [Cmd::WebPutBack {
+            key: "principal".into(),
+            taken
+        }]
+    );
+}
+
+// A message the terminal took from the page whose turn the Claude bridge refused (`local::stuck`)
+// goes again, once, in the renewed session, as a typed one does (#293).
+#[test]
+fn a_message_from_the_page_goes_again_in_the_renewed_session() {
+    use crate::cli::chat::carry::Why;
+    let taken = web_taken(&["c1"], "hola desde la web");
+    let (a, _) = feed(
+        idle_chat(),
+        vec![Input::Bg(Bg::WebTaken(Some(("principal".into(), taken))))],
+    );
+    assert!(a.chat.running);
+    let Input::Bg(Bg::ChatSettled { refresh, .. }) = settled(Some(10)) else {
+        unreachable!()
+    };
+    let summary = clio_brain::pi::rpc::RunSummary {
+        errors: vec!["prompt-capture: no capture for this system prompt".into()],
+        ..Default::default()
+    };
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::ChatSettled {
+            result: Ok(summary),
+            refresh,
+        })],
+    );
+    assert_eq!(rotates(&cmds), [Why::Cap], "{cmds:?}");
+    assert_eq!(a.chat.queued.as_deref(), Some("hola desde la web"));
+}
+
+// A chat that opens the channel while the page's turn runs shows that turn as it goes (the
+// person's words, Clio's text, her tools by name) and lets it go at its end: the history read
+// again has it whole. Another chat's events, or events with no turn begun, show nothing.
+#[test]
+fn a_chat_opening_shows_the_pages_turn_as_it_goes() {
+    let mut a = pi(true);
+    a.chat = super::chat::Chat::opening(3, 0);
+    let ev = |seq: u64, ev: Value| Input::Bg(Bg::WebEvent { seq, ev });
+    let (a, _) = feed(
+        a,
+        vec![
+            ev(3, json!({"kind": "text_delta", "text": "sin turno"})),
+            ev(3, json!({"kind": "turn_start", "turn": 1, "text": "hola"})),
+            ev(3, json!({"kind": "text_delta", "text": "Ho"})),
+            ev(3, json!({"kind": "text_delta", "text": "la"})),
+            ev(2, json!({"kind": "text_delta", "text": "de otro chat"})),
+            ev(
+                3,
+                json!({"kind": "tool", "name": "bash", "state": "start", "seq": 5}),
+            ),
+            ev(
+                3,
+                json!({"kind": "tool", "name": "bash", "state": "end", "error": true}),
+            ),
+        ],
+    );
+    let kinds: Vec<String> = a
+        .chat
+        .items
+        .iter()
+        .map(|i| match i {
+            Item::User(t) => format!("user {t}"),
+            Item::Assistant { text, .. } => format!("clio {text}"),
+            Item::Tool { name, state, .. } => format!("tool {name} {state:?}"),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(kinds, ["user hola", "clio Hola", "tool bash Failed"]);
+    let (a, _) = feed(a, vec![ev(3, json!({"kind": "turn_end", "turn": 1}))]);
+    assert!(a.chat.items.is_empty(), "{:?}", a.chat.items);
+}
+
 // S-82: the person typing is never run over: the chat says once that the wake is due and runs
 // when they send or clear the line; clearing it fires it.
 #[test]

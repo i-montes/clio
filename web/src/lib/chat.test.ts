@@ -80,6 +80,25 @@ test("a turn that found the conversation busy leaves its messages waiting", () =
   assert.deepEqual(shown(out), [["person", "hola", null, false]]);
 });
 
+test("a turn the terminal (or another device) started shows its words, and its end takes them away", () => {
+  const out = apply(
+    [mine("a")],
+    [
+      // The words of a message this page sent are its own line, not drawn twice.
+      { seq: 1, kind: "turn_start", turn: 1, client_ids: ["a"], text: "hola" },
+      { seq: 2, kind: "turn_end", turn: 1, outcome: "done" },
+      { seq: 3, kind: "turn_start", turn: 2, client_ids: [], text: "desde la terminal" },
+      { seq: 4, kind: "text_delta", text: "Hola." },
+      // Clio's own turn has no words of the person.
+      { seq: 5, kind: "turn_end", turn: 2, outcome: "done" },
+      { seq: 6, kind: "turn_start", turn: 3, client_ids: [] },
+    ],
+  );
+  assert.deepEqual(shown(out), []);
+  const live = apply([], [{ seq: 3, kind: "turn_start", turn: 2, client_ids: [], text: "desde la terminal" }]);
+  assert.deepEqual(shown(live), [["person", "desde la terminal", 2, false]]);
+});
+
 test("a delta never joins a Clio line already in the messages", () => {
   const out = apply([{ id: "c1", role: "clio", text: "vieja", ts: 0 }], [{ seq: 9, kind: "text_delta", text: "nueva" }]);
   assert.equal(out.length, 2);

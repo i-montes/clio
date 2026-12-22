@@ -15,7 +15,6 @@ const channel = (key: string, name: string, purpose: string, ago: number, extra:
   archived: false,
   unread: false,
   last_ms: now - ago * min,
-  open_elsewhere: false,
   running: false,
   queued: 0,
   ...extra,
@@ -24,11 +23,7 @@ const channel = (key: string, name: string, purpose: string, ago: number, extra:
 const channels: Channel[] = [
   channel("principal", "Principal", "", 2, { main: true, icon: "chat" }),
   channel("lecturas", "Lecturas", "Artículos y notas para leer", 40, { unread: true, icon: "book", color: "teal" }),
-  channel("informe", "Informe del mes", "El borrador del informe del mes", 180, {
-    open_elsewhere: true,
-    icon: "file",
-    color: "peach",
-  }),
+  channel("informe", "Informe del mes", "El borrador del informe del mes", 180, { icon: "file", color: "peach" }),
   channel("rondas", "Rondas", "Lo que Clio revisa cada mañana", 540),
   channel("viejo", "Viejo", "Un canal archivado", 90 * 24 * 60, { archived: true }),
 ];
@@ -288,7 +283,7 @@ export async function mockFetch(input: RequestInfo | URL, init: RequestInit = {}
   const ch = m && channels.find((c) => c.key === decodeURIComponent(m[1] ?? ""));
   if (!m || !ch) return json(404, { error: "no existe" });
   const l = liveOf(ch.key);
-  const state = () => ({ running: l.words.length > 0 || l.queue.length > 0, open_elsewhere: ch.open_elsewhere });
+  const state = () => ({ running: l.words.length > 0 || l.queue.length > 0 });
   switch (`${method} ${m[2]}`) {
     case "GET messages": {
       const all = messages[ch.key] ?? [];
@@ -310,7 +305,7 @@ export async function mockFetch(input: RequestInfo | URL, init: RequestInit = {}
       return json(200, { turn: l.turn + 1, seq: l.seq, ...state() });
     }
     case "GET events": {
-      if (!ch.open_elsewhere) step(ch.key, l);
+      step(ch.key, l);
       const after = Number(url.searchParams.get("after") ?? 0);
       return json(200, { events: l.events.filter((e) => e.seq > after), gap: false, queued: l.queue.length, ...state() });
     }

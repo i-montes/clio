@@ -6,6 +6,9 @@
 //! page last read the channel; `<key>.events.jsonl` is what the turn writes as it goes, one JSON
 //! line per event with its `seq`. The server only reads and writes these files: the turn is a
 //! process of its own, started by `tick` when nothing else holds the channel's conversation.
+//! While the terminal holds it, the terminal takes what waits (`taken_by`) and runs it as its next
+//! turn; every turn of the terminal writes the same events (`begin`, `push`, `ended`), and a
+//! terminal that opens the channel while the page's turn runs shows it as it goes (`follow`).
 
 use std::collections::HashMap;
 use std::fs;
@@ -52,8 +55,8 @@ const KICK_AGAIN: Duration = Duration::from_secs(15);
 pub(crate) type Start = fn(&Dirs, &str) -> Res<()>;
 
 /// A message waiting for its turn.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct Queued {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Queued {
     pub client_id: String,
     pub text: String,
     pub at_ms: i64,
@@ -80,10 +83,14 @@ struct State {
     /// When the page last opened the channel's newest messages.
     #[serde(default)]
     read_ms: i64,
+    /// The `seq` of the `turn_start` of the turn running now (0: none).
+    #[serde(default)]
+    open: u64,
 }
 
-/// What a turn took from the queue.
-pub(crate) struct Taken {
+/// What a turn took from the queue (none, for a turn the terminal started).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Taken {
     pub turn: u64,
     pub queued: Vec<Queued>,
 }
@@ -122,6 +129,11 @@ fn with_state<R>(d: &Dirs, key: &str, f: impl FnOnce(&mut State) -> R) -> Res<R>
 /// Appends `ev` to `key`'s events with the next `seq` (`s` is the state, under its lock).
 fn append(d: &Dirs, key: &str, s: &mut State, mut ev: Value) -> Res<u64> {
     s.seq += 1;
+    match ev["kind"].as_str() {
+        Some("turn_start") => s.open = s.seq,
+        Some("turn_end") => s.open = 0,
+        _ => {}
+    }
     ev["seq"] = json!(s.seq);
     ev["at_ms"] = json!(now_ms());
     let p = events_file(d, key);
@@ -194,10 +206,92 @@ pub(crate) fn take(d: &Dirs, key: &str) -> Res<Option<Taken>> {
         }
         let over = s.seen.len().saturating_sub(SEEN);
         s.seen.drain(..over);
-        let ev = json!({"kind": "turn_start", "turn": turn, "client_ids": t.ids()});
+        // Their words too: a page that did not send them (another device, the terminal) shows them.
+        let ev =
+            json!({"kind": "turn_start", "turn": turn, "client_ids": t.ids(), "text": t.text()});
         append(d, key, s, ev)?;
         Ok(Some(t))
     })?
+}
+
+/// A turn of the terminal's own in channel `key` (the person typed `text`, or Clio goes on: empty)
+/// begins: its `turn_start`, for the page.
+pub(crate) fn begin(d: &Dirs, key: &str, text: &str) -> Res<Taken> {
+    with_state(d, key, |s| {
+        trim(d, key);
+        let turn = s.next_turn.max(1);
+        s.next_turn = turn + 1;
+        let mut ev = json!({"kind": "turn_start", "turn": turn, "client_ids": []});
+        if !text.trim().is_empty() {
+            ev["text"] = json!(text);
+        }
+        append(d, key, s, ev)?;
+        Ok(Taken {
+            turn,
+            queued: vec![],
+        })
+    })?
+}
+
+/// The channel whose conversation run `run` is now (its current session, or the one starting:
+/// a channel's first, or one renewed whose Pi file comes with its first reply), if any: the
+/// terminal's turns there are the page's to see.
+pub(crate) fn channel_of(d: &Dirs, run: &str) -> Option<String> {
+    let (key, _) = person_channels::of_run(d, run)?;
+    (channel_head(d, &key).is_some_and(|(r, _)| r == run)
+        || starting(d, &key).as_deref() == Some(run))
+    .then_some(key)
+}
+
+/// The terminal holds conversation `run`: what the page left for its channel, taken for its next
+/// turn as an away turn takes it (`take`). `None` when nothing waits or the run is no channel's.
+pub(crate) fn taken_by(d: &Dirs, run: &str) -> Res<Option<(String, Taken)>> {
+    let Some((key, _)) = person_channels::of_run(d, run) else {
+        return Ok(None);
+    };
+    // Looked at first: once a second, nothing more when nothing waits.
+    if !with_state(d, &key, |s| !s.queue.is_empty())? || channel_of(d, run).is_none() {
+        return Ok(None);
+    }
+    Ok(take(d, &key)?.map(|t| (key, t)))
+}
+
+/// The page's turn (an away run) working in channel `key`'s conversation now: its run.
+pub(crate) fn page_turn(d: &Dirs, key: &str) -> Option<String> {
+    let web = |r: &String| away::working_in(d, r).as_deref() == Some("web");
+    channel_head(d, key)
+        .map(|(r, _)| r)
+        .filter(web)
+        .or_else(|| starting(d, key).filter(web))
+}
+
+/// How often `follow` reads the events, and how long it waits for a `turn_end` once the turn's
+/// process is gone (it writes it as it leaves).
+const FOLLOW_STEP: Duration = Duration::from_millis(300);
+const FOLLOW_GRACE: Duration = Duration::from_secs(3);
+
+/// The page's turn in channel `key` (`page_turn`): its events, from its `turn_start`, to `each`
+/// as they come, until its `turn_end`, `gone` (the chat left), or a few seconds after its process
+/// ended without one.
+pub(crate) fn follow(d: &Dirs, key: &str, gone: &dyn Fn() -> bool, each: &mut dyn FnMut(Value)) {
+    // From the running turn's start; none begun yet: only what comes.
+    let mut after = with_state(d, key, |s| s.open.checked_sub(1).unwrap_or(s.seq)).unwrap_or(0);
+    let mut ended: Option<Instant> = None;
+    loop {
+        let on = page_turn(d, key).is_some();
+        for e in events_after(d, key, after).0 {
+            after = e["seq"].as_u64().unwrap_or(after);
+            let end = e["kind"] == "turn_end";
+            each(e);
+            if end {
+                return;
+            }
+        }
+        if gone() || (!on && ended.get_or_insert_with(Instant::now).elapsed() > FOLLOW_GRACE) {
+            return;
+        }
+        std::thread::sleep(FOLLOW_STEP);
+    }
 }
 
 /// A turn that could not take the conversation after all (another held it): its messages wait
@@ -424,15 +518,20 @@ pub(crate) fn route(d: &Dirs, method: &str, path: &str, query: &str, body: &Valu
     })
 }
 
-/// The channel's current session, and whether it is open elsewhere (the terminal) or an away
-/// run works in it now.
-fn where_is(d: &Dirs, key: &str) -> (Option<(String, String)>, bool, bool) {
+/// The channel's current session, and whether a turn runs in it now: an away run's, or one the
+/// terminal began (its `turn_start` with no end yet, while the terminal holds the conversation).
+fn where_is(d: &Dirs, key: &str) -> (Option<(String, String)>, bool) {
     let head = channel_head(d, key);
-    let running = head
+    let away = head
         .as_ref()
         .is_some_and(|(run, _)| away::working_in(d, run).is_some());
-    let elsewhere = !running && head.as_ref().is_some_and(|(run, _)| held(d, run));
-    (head, running, elsewhere)
+    let running = away
+        || (with_state(d, key, |s| s.open != 0).unwrap_or(false)
+            && match &head {
+                Some((run, _)) => held(d, run),
+                None => starting(d, key).is_some(),
+            });
+    (head, running)
 }
 
 /// `GET /api/channels`: every channel, `principal` first, archived ones too (the page folds them).
@@ -440,7 +539,7 @@ fn list(d: &Dirs) -> Value {
     let all: Vec<Value> = person_channels::all(d)
         .iter()
         .map(|c| {
-            let (head, running, elsewhere) = where_is(d, &c.key);
+            let (head, running) = where_is(d, &c.key);
             let last_ms = head.as_ref().and_then(|(_, f)| {
                 let t = fs::metadata(f).and_then(|m| m.modified()).ok()?;
                 let ms = t.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
@@ -460,7 +559,6 @@ fn list(d: &Dirs) -> Value {
                 "archived": c.archived,
                 "unread": last_ms.is_some_and(|l| l > read_ms),
                 "last_ms": last_ms,
-                "open_elsewhere": elsewhere,
                 "running": running,
                 "queued": queued,
             })
@@ -566,11 +664,8 @@ fn send(d: &Dirs, key: &str, body: &Value) -> Out {
     }
     match queue(d, key, text, id) {
         Ok((turn, seq)) => {
-            let (_, running, elsewhere) = where_is(d, key);
-            (
-                200,
-                json!({"turn": turn, "seq": seq, "running": running, "open_elsewhere": elsewhere}),
-            )
+            let (_, running) = where_is(d, key);
+            (200, json!({"turn": turn, "seq": seq, "running": running}))
         }
         Err(o) => o,
     }
@@ -579,7 +674,7 @@ fn send(d: &Dirs, key: &str, body: &Value) -> Out {
 /// `GET /api/channels/<key>/events?after=<seq>`.
 fn events(d: &Dirs, key: &str, after: u64) -> Out {
     let (list, gap) = events_after(d, key, after);
-    let (_, running, elsewhere) = where_is(d, key);
+    let (_, running) = where_is(d, key);
     let queued = with_state(d, key, |s| s.queue.len()).unwrap_or(0);
     (
         200,
@@ -588,7 +683,6 @@ fn events(d: &Dirs, key: &str, after: u64) -> Out {
             "gap": gap,
             "running": running || queued > 0,
             "queued": queued,
-            "open_elsewhere": elsewhere,
         }),
     )
 }

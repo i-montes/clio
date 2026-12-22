@@ -2,8 +2,9 @@ import type { ChatEvent, Msg } from "../api/contract";
 
 /**
  * A line the page draws before the history has it: the person's message while it goes (its
- * `client_id`, and the `turn` that took it once a `turn_start` says so), and the running turn's
- * text, tools, cards and notes.
+ * `client_id`, and the `turn` that took it once a `turn_start` says so, or the `turn_start`'s own
+ * words when the terminal or another device sent them), and the running turn's text, tools, cards
+ * and notes.
  */
 export type Item = Omit<Msg, "role"> & {
   role: Msg["role"] | "note" | "tool";
@@ -31,6 +32,9 @@ export function apply(items: Item[], events: ChatEvent[]): Item[] {
         out = out
           .filter((m) => m.role !== "note" && !(m.role === "person" && m.failed))
           .map((m) => (has(e.client_ids, m) ? { ...m, turn: e.turn ?? undefined } : m));
+        // Words this page did not send (the terminal's, another device's): drawn from the event.
+        if (e.text && !out.some((m) => has(e.client_ids, m)))
+          out.push({ id, role: "person", text: e.text, ts, turn: e.turn ?? undefined });
         break;
       case "text_delta":
         if (last?.role === "clio" && last.id.startsWith("live:")) {
