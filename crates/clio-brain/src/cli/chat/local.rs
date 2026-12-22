@@ -933,6 +933,8 @@ impl SessionSource for LocalSource {
             notes.extend(crate::cli::services::take_notices(d));
             // An MCP server turned off because its installed files changed (S-70).
             notes.extend(crate::cli::mcp_servers::take_notices(d));
+            // The page's code used twice (its alarm).
+            notes.extend(crate::cli::web::take_notices(d));
             // What the rounds and the agent services found: shown once, and given with the
             // person's next message.
             let rounds = crate::cli::round::take_notices(d);

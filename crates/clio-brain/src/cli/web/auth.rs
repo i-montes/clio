@@ -7,6 +7,11 @@
 //! storage and sends as `X-Clio-Web`. A browser sends 127.0.0.1's cookies to every port of it,
 //! a server the model started among them; the page's storage stays with this exact origin, so a
 //! cookie seen elsewhere is half a session and opens nothing.
+//!
+//! On the tailnet there is no code: what comes through the page's own socket says who sent it
+//! (Tailscale's `Tailscale-User-Login`), and the machine's owner gets a session of the tailnet's
+//! by asking (`POST /api/login` with no code). Such a session opens nothing on 127.0.0.1, and a
+//! session of the code opens nothing on the tailnet.
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -16,7 +21,6 @@ use serde::{Deserialize, Serialize};
 
 use super::super::home::Dirs;
 use super::super::{Res, mkdir_private, now_ms, sha_hex, write_private};
-use super::tailnet;
 
 /// The session cookie's name.
 pub(crate) const COOKIE: &str = "clio_web";
@@ -43,18 +47,21 @@ pub(crate) enum Login {
     /// A wrong or old code before any valid use: refused, nothing else.
     Refused,
     /// The code was used already and someone tries again (with it or with another): whoever
-    /// came first may not be the person.
+    /// came first may not be the person. The code is void from then on.
     Alarm,
 }
 
 /// The one-time code `/web` (or `clio web`) made at the person's terminal, as the page's service
 /// finds it in `<data>/web/code.json` (0600, beside the sessions): its hash, until when it is
-/// good, and whether it was used. The code itself is never written anywhere.
+/// good, whether it was used, and whether its alarm made it void. The code itself is never
+/// written anywhere.
 #[derive(Debug, Serialize, Deserialize)]
 struct Code {
     hash: String,
     until_ms: i64,
     used: bool,
+    #[serde(default)]
+    void: bool,
 }
 
 fn code_file(dirs: &Dirs) -> PathBuf {
@@ -78,6 +85,7 @@ pub(crate) fn mint(dirs: &Dirs, ttl: Duration) -> Res<String> {
         hash: sha_hex(value.as_bytes()),
         until_ms,
         used: false,
+        void: false,
     };
     write_json(&code_file(dirs), &code)?;
     Ok(value)
@@ -88,12 +96,19 @@ fn read_code(dirs: &Dirs) -> Option<Code> {
 }
 
 /// Valid once and for its time. Hashes are compared, so the comparison's time tells nothing
-/// about the code. No code, or one that cannot be marked used, opens nothing (fails closed).
+/// about the code. No code, or one that cannot be marked used, opens nothing (fails closed). No
+/// code given is no try (the page asks for a tailnet session that way); after the alarm the code
+/// is void, and one alarm is enough.
 pub(crate) fn take(dirs: &Dirs, given: &str) -> Login {
-    let Some(mut code) = read_code(dirs) else {
+    let Some(mut code) = read_code(dirs).filter(|_| !given.is_empty()) else {
         return Login::Refused;
     };
+    if code.void {
+        return Login::Refused;
+    }
     if code.used {
+        code.void = true;
+        let _ = write_json(&code_file(dirs), &code);
         return Login::Alarm;
     }
     if sha_hex(given.as_bytes()) != code.hash || now_ms() > code.until_ms {
@@ -120,6 +135,9 @@ struct Session {
     token: String,
     csrf: String,
     made_ms: i64,
+    /// Opened on the tailnet by its owner, not with the code.
+    #[serde(default)]
+    tailnet: bool,
 }
 
 /// `<data>/web/sessions.json` (0600 in a 0700 folder; Clio's data is out of the model's reach).
@@ -143,32 +161,42 @@ fn write(dirs: &Dirs, sessions: &[Session]) -> Res<()> {
     write_json(&file(dirs), &sessions)
 }
 
-/// A new session: its cookie and its CSRF key, each handed out once.
-pub(crate) fn open(dirs: &Dirs) -> Res<(String, String)> {
+/// A new session, of the tailnet's or of the code's: its cookie and its CSRF key, each handed
+/// out once.
+pub(crate) fn open(dirs: &Dirs, tailnet: bool) -> Res<(String, String)> {
     let (token, csrf) = (random_hex()?, random_hex()?);
     let mut all = read(dirs);
     all.push(Session {
         token: sha_hex(token.as_bytes()),
         csrf: sha_hex(csrf.as_bytes()),
         made_ms: now_ms(),
+        tailnet,
     });
     write(dirs, &all)?;
     Ok((token, csrf))
 }
 
-/// Every session closed (`clio web --logout`, and the alarm).
+/// Every session closed (`clio web --logout`).
 pub(crate) fn clear(dirs: &Dirs) -> Res<()> {
     write(dirs, &[])
 }
 
+/// The sessions opened with a code closed (the code's alarm); the tailnet's stay.
+pub(crate) fn clear_code_sessions(dirs: &Dirs) -> Res<()> {
+    let mut all = read(dirs);
+    all.retain(|s| s.tailnet);
+    write(dirs, &all)
+}
+
 /// One of `tokens` (every `clio_web` cookie the browser sent) and `csrf` are the same live
-/// session's.
-pub(crate) fn valid(dirs: &Dirs, tokens: &[&str], csrf: &str) -> bool {
+/// session's, one of the tailnet's when the request came through the tailnet, of the code's when
+/// it did not.
+pub(crate) fn valid(dirs: &Dirs, tokens: &[&str], csrf: &str, tailnet: bool) -> bool {
     let csrf = sha_hex(csrf.as_bytes());
     let tokens: Vec<String> = tokens.iter().map(|t| sha_hex(t.as_bytes())).collect();
     read(dirs)
         .iter()
-        .any(|s| s.csrf == csrf && tokens.contains(&s.token))
+        .any(|s| s.tailnet == tailnet && s.csrf == csrf && tokens.contains(&s.token))
 }
 
 /// The `Set-Cookie` of a new session.
@@ -195,26 +223,13 @@ pub(crate) fn origin(port: u16) -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-/// `Host` is this server's address and nothing else: 127.0.0.1's, or the tailnet's when the page
-/// is served there (`tailscale serve` passes the browser's `Host` on as it came).
-pub(crate) fn host_ok(host: Option<&str>, port: u16, tailnet: Option<&str>) -> bool {
-    host == Some(format!("127.0.0.1:{port}").as_str())
-        || tailnet.is_some_and(|dns| host == Some(format!("{dns}:{}", tailnet::PORT).as_str()))
-}
-
-/// A request that changes something: from the page itself (`Origin`, 127.0.0.1's or the
-/// tailnet's), as JSON (which no plain form can send).
-pub(crate) fn write_ok(
-    origin: Option<&str>,
-    content_type: Option<&str>,
-    port: u16,
-    tailnet: Option<&str>,
-) -> bool {
+/// A request that changes something: from the page itself (`Origin`, exactly `want`: 127.0.0.1's
+/// on its port, the tailnet's through its socket), as JSON (which no plain form can send).
+pub(crate) fn write_ok(origin: Option<&str>, content_type: Option<&str>, want: &str) -> bool {
     let json = content_type.is_some_and(|c| {
         c.split(';')
             .next()
             .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
     });
-    json && (origin == Some(self::origin(port).as_str())
-        || tailnet.is_some_and(|dns| origin == Some(tailnet::origin(dns).as_str())))
+    json && origin == Some(want)
 }
