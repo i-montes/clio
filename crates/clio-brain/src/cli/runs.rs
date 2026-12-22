@@ -430,14 +430,18 @@ pub fn prepare_host(dirs: &Dirs, instruction: &str) -> Res<String> {
 const KEEP_MS: i64 = 14 * 24 * 3600 * 1000;
 
 /// Removes the run folders untouched for 14 days that hold nothing pending: a copy that was
-/// applied or has no differences, a host session with no action waiting for the person. Best
-/// effort: what cannot be checked or removed stays, and is said in what this returns.
+/// applied or has no differences, a host session with no action waiting for the person and in
+/// no channel's chain (`channels::kept_runs`: a channel is one conversation, and only deleting it
+/// clears its sessions). Best effort: what cannot be checked or removed stays, and is said in
+/// what this returns.
 pub fn clean_old(dirs: &Dirs, now: i64) -> Vec<String> {
     let waiting: Vec<String> = super::pending::waiting(dirs)
         .into_iter()
         .map(|p| p.run)
         .collect();
     let mut failed = Vec::new();
+    // Looked up only once an old host run is found: it lists Pi's sessions.
+    let mut chains: Option<std::collections::HashSet<String>> = None;
     for id in run_ids(dirs).unwrap_or_default() {
         let run = Run {
             path: dirs.runs.join(&id),
@@ -460,6 +464,9 @@ pub fn clean_old(dirs: &Dirs, now: i64) -> Vec<String> {
         let Ok(meta) = run.meta() else { continue };
         let done = if meta.host {
             !waiting.contains(&run.id)
+                && !chains
+                    .get_or_insert_with(|| super::channels::kept_runs(dirs))
+                    .contains(&run.id)
         } else {
             super::sessions::unapplied_changes(&run) == Some(0)
         };
