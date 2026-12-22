@@ -23,6 +23,11 @@ const DNS: &str = "vps.tail1234.ts.net";
 const OWNER: &str = "owner@example.com";
 const ORIGIN: &str = "https://vps.tail1234.ts.net:8443";
 const NAME: &str = "vps.tail1234.ts.net:8443";
+/// This node's own tailnet addresses (`status`'s `Self.TailscaleIPs`).
+const SELF_V4: &str = "100.79.0.1";
+const SELF_V6: &str = "fd7a:115c:a1e0::1";
+/// Another device of the tailnet (the owner's phone), as `tailscale serve` names the client.
+const PEER_IP: &str = "100.64.0.2";
 
 /// What every stand-in was asked, in order (the tests share it: each takes it under `ONE`).
 static CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -32,7 +37,7 @@ static ONE: Mutex<()> = Mutex::new(());
 
 /// Tailscale running, the machine owned by `OWNER` (another person shares the tailnet).
 fn status() -> String {
-    r#"{"BackendState":"Running","Self":{"DNSName":"vps.tail1234.ts.net.","UserID":123},"User":{"123":{"LoginName":"owner@example.com"},"456":{"LoginName":"guest@example.com"}}}"#.into()
+    r#"{"BackendState":"Running","Self":{"DNSName":"vps.tail1234.ts.net.","TailscaleIPs":["100.79.0.1","fd7a:115c:a1e0::1"],"UserID":123},"User":{"123":{"LoginName":"owner@example.com"},"456":{"LoginName":"guest@example.com"}}}"#.into()
 }
 
 /// The VPS's own: a Funnel on 443 that belongs to something else.
@@ -124,6 +129,7 @@ fn on(through: Through) -> On {
         dns: DNS.into(),
         owner: OWNER.into(),
         through,
+        ips: vec![SELF_V4.parse().unwrap(), SELF_V6.parse().unwrap()],
     }
 }
 
@@ -214,6 +220,39 @@ fn the_tailnet_name_comes_only_from_a_running_tailscale() {
     ] {
         assert_eq!(dns(s), None, "{s}");
     }
+}
+
+// S-88: Tailscale's identity counts only for a request from another device of the tailnet. The
+// client is the last `X-Forwarded-For` value (`tailscaled` sets it; any before it the client may
+// have written), and none of this node's own addresses, v4, v6 or v4 mapped into v6. No client,
+// one that does not read, or no own addresses to compare with: no.
+#[test]
+fn tailscales_identity_counts_only_from_another_device() {
+    let own = tailnet::own_ips(&status());
+    assert_eq!(own.len(), 2);
+    let ok = |xff: &[&str]| tailnet::from_another_device(xff.iter().copied(), &own);
+    assert!(ok(&[PEER_IP]));
+    assert!(ok(&["fd7a:115c:a1e0::2"]));
+    // A program of this machine, as `tailscaled` names it.
+    for me in [SELF_V4, SELF_V6, "::ffff:100.79.0.1"] {
+        assert!(!ok(&[me]), "{me}");
+        // Whatever the client wrote before it changes nothing.
+        assert!(!ok(&[&format!("{PEER_IP}, {me}")]), "{me}");
+        assert!(!ok(&[PEER_IP, me]), "{me}: two headers");
+    }
+    for bad in [
+        &[][..],
+        &[""],
+        &["not an ip"],
+        &["100.64.0.2:443"],
+        &["100.64.0.2,"],
+    ] {
+        assert!(!ok(bad), "{bad:?}");
+    }
+    assert!(
+        !tailnet::from_another_device([PEER_IP], &[]),
+        "nothing to compare with"
+    );
 }
 
 // The one person the tailnet lets in is who owns this machine there (`User[Self.UserID]`), never
@@ -593,7 +632,7 @@ fn via(
     more: &[(&str, &str)],
     body: &str,
 ) -> Got {
-    let mut h = vec![("X-Forwarded-Host", NAME)];
+    let mut h = vec![("X-Forwarded-Host", NAME), ("X-Forwarded-For", PEER_IP)];
     h.extend(login.map(|l| (tailnet::LOGIN, l)));
     h.extend_from_slice(more);
     call_sock(&sock(d), method, path, &h, body)
@@ -817,7 +856,11 @@ fn via_tcp(
     more: &[(&str, &str)],
     body: &str,
 ) -> Got {
-    let mut h = vec![("Host", NAME), ("X-Forwarded-Host", NAME)];
+    let mut h = vec![
+        ("Host", NAME),
+        ("X-Forwarded-Host", NAME),
+        ("X-Forwarded-For", PEER_IP),
+    ];
     h.extend(login.map(|l| (tailnet::LOGIN, l)));
     h.extend_from_slice(more);
     call(r.port + 1, method, path, &h, body)
@@ -931,5 +974,59 @@ fn web_shows_the_tailnet_address_with_no_code() {
     assert!(said.contains("Tailscale account"), "{said}");
     for not in ["login#", "ssh -L", "127.0.0.1", "2 minutes"] {
         assert!(!said.contains(not), "{not}: {said}");
+    }
+}
+
+// S-88: through the socket and through the fallback alike, Tailscale's identity counts only for a
+// request from another device of the tailnet: a program of this machine that reaches its tailnet
+// address (Tailscale names it as the owner) gets nothing, not with an `X-Forwarded-For` of its
+// own put in front, nor with none.
+#[test]
+fn the_owner_from_this_machine_itself_does_not_come_in() {
+    let _one = ONE.lock().unwrap();
+    PEER.store(TS_UID, Ordering::SeqCst);
+    for (run, fallback) in [(free as tailnet::Run, false), (no_root, true)] {
+        let d = dirs();
+        let stop = Arc::new(AtomicBool::new(false));
+        let r = start_on(&d, Some(run), stop.clone());
+        let ask = |more: &[(&str, &str)], method: &str, path: &str| {
+            if fallback {
+                via_tcp(&r, method, path, Some(OWNER), more, "{}")
+            } else {
+                via(&d, method, path, Some(OWNER), more, "{}")
+            }
+        };
+        let up = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            ask(&[], "GET", "/").status == 200
+        });
+        assert!(up, "{:?} {:?}", calls(), TLOG.lock().unwrap());
+        let login = [("Origin", ORIGIN), JSON];
+        let front = format!("{PEER_IP}, {SELF_V4}");
+        for me in [SELF_V4, SELF_V6, "::ffff:100.79.0.1", front.as_str()] {
+            let xff = [("X-Forwarded-For", me)];
+            assert_eq!(ask(&xff, "GET", "/").status, 403, "{me}");
+            let mut more = login.to_vec();
+            more.extend(xff);
+            let got = ask(&more, "POST", "/api/login");
+            assert_eq!(got.status, 403, "{me}");
+            assert!(got.header("Set-Cookie").is_none());
+        }
+        // No `X-Forwarded-For` at all: nothing.
+        let h = [
+            ("Host", NAME),
+            ("X-Forwarded-Host", NAME),
+            (tailnet::LOGIN, OWNER),
+        ];
+        let none = if fallback {
+            call(r.port + 1, "GET", "/", &h, "")
+        } else {
+            call_sock(&sock(&d), "GET", "/", &h[1..], "")
+        };
+        assert_eq!(none.status, 403, "fallback: {fallback}");
+        // From another device: in.
+        assert_eq!(ask(&login, "POST", "/api/login").status, 200);
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(stopped(r), Stop::Signal);
     }
 }

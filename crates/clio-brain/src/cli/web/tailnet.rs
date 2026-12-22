@@ -112,6 +112,35 @@ pub(crate) fn is_owner(login: Option<&str>, owner: Option<&str>) -> bool {
     matches!((login, owner), (Some(l), Some(o)) if !o.is_empty() && l == o)
 }
 
+/// This node's own tailnet addresses (`Self.TailscaleIPs` of `tailscale status --json`).
+pub(crate) fn own_ips(status: &str) -> Vec<IpAddr> {
+    let v: Value = serde_json::from_str(status).unwrap_or_default();
+    v["Self"]["TailscaleIPs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|ip| ip.as_str()?.parse::<IpAddr>().ok())
+        .map(|ip| ip.to_canonical())
+        .collect()
+}
+
+/// The request comes from another device of the tailnet, so Tailscale's word on who sent it may
+/// count: the client `tailscale serve` names (the last `X-Forwarded-For` value, the one
+/// `tailscaled` sets; any before it the client may have written) is none of this node's own
+/// addresses (`own`). Tailscale names this node's owner for a program of this same machine that
+/// reaches its tailnet address (its name, its IPs, v4 or v6): that comes in with the code, as on
+/// 127.0.0.1. No client, one that does not read, or no addresses to compare with: no.
+pub(crate) fn from_another_device<'a>(
+    forwarded: impl IntoIterator<Item = &'a str>,
+    own: &[IpAddr],
+) -> bool {
+    let client = forwarded
+        .into_iter()
+        .last()
+        .and_then(|v| v.rsplit(',').next()?.trim().parse::<IpAddr>().ok());
+    client.is_some_and(|ip| !own.is_empty() && !own.contains(&ip.to_canonical()))
+}
+
 /// What the tailnet's port 8443 serves now.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Serve {
@@ -192,16 +221,16 @@ pub(crate) fn status(run: Run) -> Result<String, String> {
     run(&["status", "--json", "--peers=false"])
 }
 
-/// The tailnet name, the machine's owner and what its port 8443 serves, or why Tailscale gave
+/// The tailnet name, Tailscale's status and what its port 8443 serves, or why Tailscale gave
 /// none (not there, not connected).
-fn state(run: Run, port: u16, sock: &Path) -> Result<(String, Option<String>, Serve), String> {
+fn state(run: Run, port: u16, sock: &Path) -> Result<(String, String, Serve), String> {
     let st = status(run)?;
     let dns = dns(&st)
         .ok_or_else(|| crate::tr!("Tailscale no está conectado", "Tailscale is not connected"))?;
     let serve = run(&["serve", "status", "--json"])?;
     let serve = serve_state(&serve, &dns, port, sock)
         .ok_or_else(|| "tailscale serve status --json: not JSON".to_owned())?;
-    Ok((dns, owner(&st), serve))
+    Ok((dns, st, serve))
 }
 
 /// The tailnet name, when its port 8443 serves this page already (its socket or its fallback).
@@ -335,6 +364,8 @@ pub(crate) struct On {
     pub dns: String,
     pub owner: String,
     pub through: Through,
+    /// This node's own tailnet addresses: Tailscale's word does not count from them.
+    pub ips: Vec<IpAddr>,
 }
 
 /// Why the page is not on the tailnet.
@@ -377,7 +408,8 @@ pub(crate) fn up(
     sock: &Path,
     fallback: Result<u16, &str>,
 ) -> Result<On, Off> {
-    let (dns, owner, serve) = state(run, port, sock).map_err(Off::Absent)?;
+    let (dns, st, serve) = state(run, port, sock).map_err(Off::Absent)?;
+    let (owner, ips) = (owner(&st), own_ips(&st));
     if serve == Serve::Theirs {
         return Err(Off::Left(crate::tr!(
             "El puerto {PORT} de Tailscale ya sirve otra cosa: la página queda solo en esta máquina.",
@@ -412,6 +444,7 @@ pub(crate) fn up(
         dns,
         owner,
         through,
+        ips,
     })
 }
 

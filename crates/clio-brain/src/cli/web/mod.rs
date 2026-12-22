@@ -553,6 +553,9 @@ struct Server {
     owner: Option<String>,
     /// How the tailnet reaches the page, while it does.
     through: Option<tailnet::Through>,
+    /// This node's own tailnet addresses, read with the owner: from them Tailscale's word on who
+    /// sent a request counts for nothing (a program of this machine).
+    own_ips: Vec<std::net::IpAddr>,
     /// The fallback port's address, or why the page holds none.
     fallback: Result<std::net::SocketAddr, String>,
     proc: tailnet::Proc,
@@ -610,6 +613,7 @@ pub(crate) fn serve(listener: TcpListener, dirs: Dirs, opts: &Opts) -> Res<Stop>
         tailnet_on: opts.tailnet.is_some(),
         owner: None,
         through: None,
+        own_ips: Vec::new(),
         fallback: fallback_at,
         proc: opts.proc,
         log: opts.log,
@@ -689,6 +693,7 @@ impl Server {
             {
                 if let Ok(st) = tailnet::status(run) {
                     self.owner = tailnet::owner(&st);
+                    self.own_ips = tailnet::own_ips(&st);
                 }
                 next_owner = now() + OWNER_AGAIN;
             }
@@ -748,6 +753,7 @@ impl Server {
                 self.tailnet = Some(on.dns);
                 self.owner = Some(on.owner);
                 self.through = Some(on.through);
+                self.own_ips = on.ips;
             }
             Err(why) if said.as_ref() != Some(&why) => {
                 let text = sanitize::line(&why.said());
@@ -765,9 +771,11 @@ impl Server {
     /// Where the request is from, as the page's own `Origin`, when it may come in at all: on
     /// 127.0.0.1, with exactly its `Host`; through the way the tailnet reaches the page, with
     /// exactly the tailnet's name (`tailscale serve` sends `localhost` as `Host` to a socket, and
-    /// the browser's own as `X-Forwarded-Host`), and only from the machine's owner. Tailscale's
-    /// word on who sent it is taken there alone: through its socket, or through the fallback port
-    /// on a connection that `tailscaled` opened; on 127.0.0.1 any program could write it.
+    /// the browser's own as `X-Forwarded-Host`), and only from the machine's owner on another
+    /// device of the tailnet. Tailscale's word on who sent it is taken there alone: through its
+    /// socket, or through the fallback port on a connection that `tailscaled` opened; on 127.0.0.1
+    /// any program could write it, and from this node's own tailnet address any program of this
+    /// machine gets it.
     fn site(&self, rq: &Request, via: Via) -> Option<String> {
         match (via, self.through) {
             (Via::Local, _) => {
@@ -786,7 +794,13 @@ impl Server {
         }
         let dns = self.tailnet.as_deref()?;
         let name = format!("{dns}:{}", tailnet::PORT);
+        let forwarded = rq
+            .headers()
+            .iter()
+            .filter(|h| h.field.equiv("X-Forwarded-For"))
+            .map(|h| h.value.as_str());
         (header(rq, "X-Forwarded-Host") == Some(name.as_str())
+            && tailnet::from_another_device(forwarded, &self.own_ips)
             && tailnet::is_owner(header(rq, tailnet::LOGIN), self.owner.as_deref()))
         .then(|| tailnet::origin(dns))
     }

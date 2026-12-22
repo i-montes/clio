@@ -744,7 +744,7 @@ const FAKE_TAILSCALE: &str = r#"#!/bin/sh
 D="$(dirname "$0")"
 echo "$*" >> "$D/calls"
 case "$*" in
-  "status --json --peers=false") echo '{"BackendState":"Running","Self":{"DNSName":"box.tail0.ts.net.","UserID":7},"User":{"7":{"LoginName":"owner@example.com"}}}' ;;
+  "status --json --peers=false") echo '{"BackendState":"Running","Self":{"DNSName":"box.tail0.ts.net.","TailscaleIPs":["100.80.0.1","fd7a:115c:a1e0::7"],"UserID":7},"User":{"7":{"LoginName":"owner@example.com"}}}' ;;
   "serve status --json") cat "$D/serving" 2>/dev/null || echo '{}' ;;
   "serve --bg --https=8443 "*)
     # The last argument, the target (not `${*##* }`: bash, macOS's sh, strips each argument).
@@ -871,6 +871,14 @@ fn on_the_tailnet_the_page_is_taken_off_however_it_ends() {
             assert_eq!(no.status, 403, "{uid:?}");
         }
     }
+    // A program of this machine at its own tailnet address (Tailscale names it as the owner):
+    // nothing, nor with another address of its own put in front; nor with no client at all.
+    let mut me = h.clone();
+    me.push(("X-Forwarded-For", "100.64.0.2, 100.80.0.1"));
+    assert_eq!(enter("POST", "/api/login", &me, "{}").status, 403);
+    assert_eq!(enter("POST", "/api/login", &h, "{}").status, 403);
+    // The owner on another device of the tailnet.
+    h.push(("X-Forwarded-For", "100.64.0.2"));
     let ok = enter("POST", "/api/login", &h, "{}");
     assert_eq!(ok.status, 200, "{}", ok.text());
     let cookie = ok
