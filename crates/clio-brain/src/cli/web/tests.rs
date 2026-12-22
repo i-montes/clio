@@ -46,10 +46,34 @@ pub(super) fn call(
     headers: &[(&str, &str)],
     body: &str,
 ) -> Got {
-    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    exchange(s, &format!("127.0.0.1:{port}"), method, path, headers, body)
+}
+
+/// `call` through the page's tailnet socket, as `tailscale serve` speaks to it: `Host` is
+/// `localhost` unless `headers` names one.
+pub(super) fn call_sock(
+    sock: &std::path::Path,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Got {
+    let s = std::os::unix::net::UnixStream::connect(sock).unwrap();
+    exchange(s, "localhost", method, path, headers, body)
+}
+
+fn exchange(
+    mut s: impl Read + Write,
+    host: &str,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Got {
     let mut req = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
     if !headers.iter().any(|(k, _)| *k == "Host") {
-        req.push_str(&format!("Host: 127.0.0.1:{port}\r\n"));
+        req.push_str(&format!("Host: {host}\r\n"));
     }
     for (k, v) in headers.iter().filter(|(_, v)| !v.is_empty()) {
         req.push_str(&format!("{k}: {v}\r\n"));
@@ -287,20 +311,58 @@ fn the_code_works_once_and_expires() {
     assert_eq!(get(&r, "/api/session", &cookie, &csrf).status, 200);
 }
 
-// The code read by someone else: its second use, or another code after it, closes every session
-// and stops the page.
+// The code read by someone else: its second use, or another code after it, makes it void and
+// closes the sessions opened with a code, says so in the log and to the person's next chat, and
+// the page goes on serving: a tailnet session stays, and the code opens nothing again (nor sets
+// the alarm off twice). An empty ask is no use of the code.
 #[test]
-fn a_second_use_of_the_code_closes_every_session_and_stops() {
+fn a_second_use_of_the_code_voids_it_and_closes_the_codes_sessions_only() {
     let t = tempfile::tempdir().unwrap();
     let d = dirs_in(t.path());
     for again in [None, Some("b".repeat(64))] {
         let r = start(&d);
         let (cookie, csrf) = login(&r);
-        assert_eq!(get(&r, "/api/session", &cookie, &csrf).status, 200);
+        let (tn_token, tn_csrf) = auth::open(&d, true).unwrap();
+        assert_eq!(login_with(&r, "").status, 403);
+        assert_eq!(
+            get(&r, "/api/session", &cookie, &csrf).status,
+            200,
+            "no alarm"
+        );
         let code = again.unwrap_or_else(|| r.code.clone());
+        let alarms = || {
+            LOG.lock()
+                .unwrap()
+                .iter()
+                .filter(|l| l.contains("alarm"))
+                .count()
+        };
+        let before = alarms();
         assert_eq!(login_with(&r, &code).status, 403);
-        assert_eq!(stopped(r), Stop::Alarm);
-        assert!(!auth::valid(&d, &[&cookie["clio_web=".len()..]], &csrf));
+        assert_eq!(get(&r, "/api/session", &cookie, &csrf).status, 401);
+        assert!(!auth::valid(
+            &d,
+            &[&cookie["clio_web=".len()..]],
+            &csrf,
+            false
+        ));
+        assert!(
+            auth::valid(&d, &[&tn_token], &tn_csrf, true),
+            "the tailnet's stay"
+        );
+        assert_eq!(alarms(), before + 1);
+        assert!(!LOG.lock().unwrap().join("\n").contains(&r.code));
+        assert_eq!(login_with(&r, &r.code).status, 403, "void");
+        assert_eq!(alarms(), before + 1, "one alarm");
+        let told = take_notices(&d);
+        assert!(
+            told.len() == 1 && told[0].contains("used a second time"),
+            "{told:?}"
+        );
+        assert!(take_notices(&d).is_empty(), "once");
+        // Still serving.
+        assert_eq!(call(r.port, "GET", "/", &[], "").status, 200);
+        assert!(!r.done.is_finished());
     }
 }
 

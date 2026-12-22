@@ -22,14 +22,45 @@ export class ApiError extends Error {
 /** Whether the error means the page cannot talk to Clio: no server, or no session. */
 export const closed = (e: unknown) => e instanceof ApiError && (e.status === 0 || e.status === 401);
 
+/** The one ask for a session in flight, shared by the calls that found none. */
+let asking: Promise<boolean> | null = null;
+
+/**
+ * A session with no code: on the tailnet the server gives one to the machine's owner (Tailscale
+ * says who asks); on 127.0.0.1 it gives none, and an empty ask never counts as a use of the code.
+ */
+function askSession(): Promise<boolean> {
+  asking ??= fetch("/api/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "same-origin",
+    cache: "no-store",
+    body: "{}",
+  })
+    .then(async (res) => {
+      if (!res.ok) return false;
+      const csrf: unknown = ((await res.json()) as { csrf?: unknown }).csrf;
+      if (typeof csrf !== "string" || !/^[0-9a-f]{64}$/.test(csrf)) return false;
+      useSession.getState().setCsrf(csrf);
+      return true;
+    })
+    .catch(() => false)
+    .finally(() => {
+      asking = null;
+    });
+  return asking;
+}
+
 /**
  * One call to the API: the session's cookie goes by itself, its key as `X-Clio-Web`, and what
- * is not a GET goes as JSON. The answer is checked against `schema`.
+ * is not a GET goes as JSON. The answer is checked against `schema`. Without a session it asks
+ * for one once (`askSession`) and, given one, calls again.
  */
 export async function api<S extends z.ZodType>(
   path: string,
   schema: S,
   init: { method?: string; body?: unknown } = {},
+  retried = false,
 ): Promise<z.infer<S>> {
   const method = init.method ?? "GET";
   const headers: Record<string, string> = {};
@@ -56,7 +87,10 @@ export async function api<S extends z.ZodType>(
     data = null;
   }
   if (!res.ok) {
-    if (res.status === 401) useSession.getState().setCsrf(null);
+    if (res.status === 401) {
+      useSession.getState().setCsrf(null);
+      if (!retried && (await askSession())) return api(path, schema, init, true);
+    }
     const why =
       data && typeof data === "object" && "error" in data ? String(data.error) : res.statusText;
     throw new ApiError(res.status, why, data);

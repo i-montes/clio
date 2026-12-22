@@ -3,7 +3,8 @@
 //! pseudo-terminal (it opens only at a terminal), a stand-in service manager that runs the page's
 //! service as the real one would, and plain HTTP from here. The address it prints lets the test
 //! in; then the state, a setting, a fake approval, the files that make it an installable app, the
-//! page's own button and the second use of the code, which keep the page off until the next one.
+//! page's own button, which keeps the page off until the next one, and the second use of the
+//! code, which does not; on the tailnet, its owner comes in with no code.
 #![allow(
     clippy::disallowed_methods,
     reason = "a test starts programs itself, outside Clio"
@@ -68,11 +69,30 @@ impl Got {
 /// One HTTP/1.1 request to 127.0.0.1:`port`, as the page's browser sends it (`Host` is
 /// 127.0.0.1's unless `headers` names one).
 fn call(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Got {
-    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    exchange(s, &format!("127.0.0.1:{port}"), method, path, headers, body)
+}
+
+/// `call` through the page's tailnet socket, as `tailscale serve` speaks to it (`Host` is
+/// `localhost`).
+fn call_sock(sock: &Path, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Got {
+    let s = std::os::unix::net::UnixStream::connect(sock).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    exchange(s, "localhost", method, path, headers, body)
+}
+
+fn exchange(
+    mut s: impl Read + Write,
+    host: &str,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Got {
     let mut req = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
     if !headers.iter().any(|(k, _)| *k == "Host") {
-        req.push_str(&format!("Host: 127.0.0.1:{port}\r\n"));
+        req.push_str(&format!("Host: {host}\r\n"));
     }
     for (k, v) in headers {
         req.push_str(&format!("{k}: {v}\r\n"));
@@ -253,8 +273,8 @@ impl Web {
         c
     }
 
-    /// `clio web --no-browser` at a terminal: what it printed, and the code of its address (the
-    /// tailnet's, or 127.0.0.1 and this port).
+    /// `clio web --no-browser` at a terminal: what it printed, and the code of its address
+    /// (127.0.0.1 and this port; on the tailnet its address alone, with no code: "").
     fn web(&mut self) -> String {
         let o = self
             .command("python3")
@@ -264,10 +284,16 @@ impl Web {
             .unwrap();
         self.seen = String::from_utf8_lossy(&o.stdout).replace('\r', "");
         assert!(o.status.success(), "{}", self.seen);
-        let origin = match self.tailscale {
-            Some(_) => "https://box.tail0.ts.net:8443".to_owned(),
-            None => format!("http://127.0.0.1:{}", self.port),
-        };
+        if self.tailscale.is_some() {
+            assert!(
+                self.seen.contains("\n  https://box.tail0.ts.net:8443\n")
+                    && !self.seen.contains("login#"),
+                "{}",
+                self.seen
+            );
+            return String::new();
+        }
+        let origin = format!("http://127.0.0.1:{}", self.port);
         let line = self
             .seen
             .lines()
@@ -389,8 +415,8 @@ fn set_aside_skill(w: &Web, name: &str) -> String {
 // The whole way in and through, with the binary as the person runs it: `clio web` sets the page's
 // service up and starts it, and is done; the page goes on without it. The printed address's code
 // buys a session (cookie and key), the session reads the state, changes a setting and approves
-// exactly what it was shown, and the code's second use closes every session and stops the page,
-// which stays off until the person's next `clio web` says why. (S-88)
+// exactly what it was shown, and the code's second use makes it void and closes the code's
+// sessions, while the page goes on. (S-88)
 #[test]
 fn the_page_end_to_end_with_the_real_binary() {
     let (mut w, code) = Web::start();
@@ -466,25 +492,25 @@ fn the_page_end_to_end_with_the_real_binary() {
         yes.text()
     );
 
-    // The code a second time: every session closed, the page stopped, and kept off.
+    // The code a second time: void, the code's sessions closed, the log says so, and the page
+    // goes on.
     let again = login(&w, &code);
     assert_eq!(again.status, 403, "{}", again.text());
-    assert!(w.ended(), "the page stopped: {}", w.out());
+    assert_eq!(s.get(&w, "/api/state").status, 401);
     let sessions = std::fs::read_to_string(w.data().join("web/sessions.json")).unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&sessions).unwrap(),
         json!([]),
         "{sessions}"
     );
-    assert_eq!(
-        std::fs::read_to_string(w.data().join("web/off")).unwrap(),
-        "alarm"
-    );
+    assert_eq!(login(&w, &code).status, 403, "void");
+    assert!(w.pid().is_some() && w.get("/").status == 200, "it goes on");
+    assert!(!w.data().join("web/off").exists());
+    assert!(w.out().contains("alarm"), "{}", w.out());
     assert!(!w.out().contains(&code), "the code is in no log");
 
-    // The person's next `clio web` says so, and the page is back with a new code.
+    // The person's next `clio web` gives a new code.
     let code = w.web();
-    assert!(w.seen.starts_with("The page had stopped"), "{}", w.seen);
     assert_eq!(login(&w, &code).status, 200);
 }
 
@@ -714,7 +740,7 @@ const FAKE_TAILSCALE: &str = r#"#!/bin/sh
 D="$(dirname "$0")"
 echo "$*" >> "$D/calls"
 case "$*" in
-  "status --json --peers=false") echo '{"BackendState":"Running","Self":{"DNSName":"box.tail0.ts.net."}}' ;;
+  "status --json --peers=false") echo '{"BackendState":"Running","Self":{"DNSName":"box.tail0.ts.net.","UserID":7},"User":{"7":{"LoginName":"owner@example.com"}}}' ;;
   "serve status --json") cat "$D/serving" 2>/dev/null || echo '{}' ;;
   "serve --bg --https=8443 "*)
     # The last argument, the target (not `${*##* }`: bash, macOS's sh, strips each argument).
@@ -725,10 +751,10 @@ esac
 "#;
 
 // S-88: with Tailscale running, the page's service serves it on the tailnet too (8443 alone,
-// never Funnel), its address is the tailnet's and answers its `Host` and `Origin`; and however
-// the service ends (from the page, a signal), it takes 8443 off the tailnet: a proxy left up would
-// serve whatever binds the port next under the trusted name. The doctor says where it runs, with
-// no code.
+// never Funnel, to its own socket), `clio web` prints that address with no code, and the
+// machine's owner comes in there with no code; an 8443 that an older `clio` pointed at the page's
+// port is moved to the socket; and however the service ends (from the page, a signal), it takes
+// 8443 off the tailnet. The doctor says where it runs and how one comes in, with no code.
 #[test]
 fn on_the_tailnet_the_page_is_taken_off_however_it_ends() {
     use std::os::unix::fs::PermissionsExt;
@@ -744,28 +770,28 @@ fn on_the_tailnet_the_page_is_taken_off_however_it_ends() {
         })
     };
 
-    let (mut w, code) = Web::start_on(Some(fake.path()));
-    let serve = format!("serve --bg --https=8443 http://127.0.0.1:{}", w.port);
+    let (mut w, _) = Web::start_on(Some(fake.path()));
+    let sock = w.data().join("web/tailnet.sock");
+    let serve = format!("serve --bg --https=8443 unix:{}", sock.display());
     assert!(calls().lines().any(|l| l == serve), "{}", calls());
     let o = w.command(CLIO).arg("doctor").output().unwrap();
     let doctor = String::from_utf8_lossy(&o.stdout);
     assert!(
         doctor.contains(&format!(
-            "the page runs as a service at http://127.0.0.1:{} and on your tailnet, https://box.tail0.ts.net:8443",
+            "the page runs as a service at http://127.0.0.1:{} (you come in with the code of /web) and on your tailnet, https://box.tail0.ts.net:8443 (you come in with your Tailscale account)",
             w.port
         )),
         "{doctor}"
     );
-    assert!(!doctor.contains(&code) && !doctor.contains("login#"));
+    assert!(!doctor.contains("login#") && !doctor.contains("owner@example.com"));
     let tailnet = "https://box.tail0.ts.net:8443";
-    let host = ("Host", "box.tail0.ts.net:8443");
-    let h = [
-        host,
+    let mut h = vec![
+        ("X-Forwarded-Host", "box.tail0.ts.net:8443"),
+        ("Tailscale-User-Login", "owner@example.com"),
         ("Origin", tailnet),
         ("Content-Type", "application/json"),
     ];
-    let body = json!({ "code": code }).to_string();
-    let ok = call(w.port, "POST", "/api/login", &h, &body);
+    let ok = call_sock(&sock, "POST", "/api/login", &h, "{}");
     assert_eq!(ok.status, 200, "{}", ok.text());
     let cookie = ok
         .header("Set-Cookie")
@@ -775,23 +801,34 @@ fn on_the_tailnet_the_page_is_taken_off_however_it_ends() {
         .unwrap()
         .to_owned();
     let csrf = ok.json()["csrf"].as_str().unwrap().to_owned();
-    let h = [
-        host,
-        ("Origin", tailnet),
-        ("Content-Type", "application/json"),
-        ("Cookie", cookie.as_str()),
-        ("X-Clio-Web", csrf.as_str()),
-    ];
-    assert_eq!(call(w.port, "POST", "/api/shutdown", &h, "{}").status, 200);
+    h.extend([("Cookie", cookie.as_str()), ("X-Clio-Web", csrf.as_str())]);
+    assert_eq!(
+        call_sock(&sock, "POST", "/api/shutdown", &h, "{}").status,
+        200
+    );
     assert!(w.ended(), "{}", w.out());
     assert!(off(1), "{}", calls());
+    assert!(!sock.exists(), "the socket goes with the page");
+    assert!(!w.out().contains("owner@example.com"), "{}", w.out());
+
+    // An older `clio` left 8443 pointed at the page's port: moved to the socket.
+    std::fs::write(
+        fake.path().join("serving"),
+        format!(
+            r#"{{"TCP":{{"8443":{{"HTTPS":true}}}},"Web":{{"box.tail0.ts.net:8443":{{"Handlers":{{"/":{{"Proxy":"http://127.0.0.1:{}"}}}}}}}}}}"#,
+            w.port
+        ),
+    )
+    .unwrap();
+    w.web();
+    assert!(off(2), "{}", calls());
+    assert_eq!(calls().lines().last(), Some(serve.as_str()), "{}", calls());
 
     // Stopped by a signal (the service manager's stop, a shutdown): taken off too.
-    w.web();
     let pid = w.pid().unwrap();
     let _ = Command::new("kill").args(["-TERM", &pid]).status();
     assert!(w.ended(), "{}", w.out());
-    assert!(off(2), "{}", calls());
+    assert!(off(3), "{}", calls());
     assert!(!calls().contains("funnel"), "{}", calls());
     assert!(
         calls()

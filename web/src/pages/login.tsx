@@ -7,8 +7,8 @@ import { LoginSchema } from "../api/schemas";
 import { useT } from "../i18n";
 import { useSession } from "../store/ui";
 
-// The code is good once: a second POST would make `clio web` close every session and stop. One
-// try per page load, whatever React does with effects.
+// The code is good once: a second POST would set off its alarm (the code made void, the code's
+// sessions closed). One try per page load, whatever React does with effects.
 let tried = false;
 
 /**

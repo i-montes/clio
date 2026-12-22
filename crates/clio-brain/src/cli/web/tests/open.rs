@@ -141,11 +141,11 @@ fn keep_off(d: &Dirs, why: &str) {
     fs::write(d.data.join("web/off"), why).unwrap();
 }
 
-// What turned the page off keeps it off, at boot too (the service ends well and serves nothing),
-// until the person's next `/web`, which says when it was the code's alarm and turns it on again;
-// the doctor says which, with no code.
+// The page's button keeps it off, at boot too (the service ends well and serves nothing), until
+// the person's next `/web`; the doctor says so, with no code. The code's alarm no longer turns it
+// off: what an older `clio` wrote for it keeps nothing off.
 #[test]
-fn the_page_stays_off_until_the_next_web_which_says_why() {
+fn the_page_stays_off_until_the_next_web_and_the_old_alarm_keeps_nothing_off() {
     let t = tempfile::tempdir().unwrap();
     let d = dirs_in(t.path());
     let (sc, _log) = fake_systemctl(&d);
@@ -153,28 +153,25 @@ fn the_page_stays_off_until_the_next_web_which_says_why() {
     let port = free.local_addr().unwrap().port();
     drop(free);
     with_web(&d, port, false);
-    keep_off(&d, "alarm");
+    keep_off(&d, "asked");
     let (warn, said) = doctor_line(&d);
-    assert!(warn && said.contains("used a second time"), "{said}");
+    assert!(!warn && said.contains("turned off from it"), "{said}");
     assert_eq!(service(&d).unwrap(), 0);
     assert!(
         TcpListener::bind(("127.0.0.1", port)).is_ok(),
         "it served nothing"
     );
 
-    let r = start(&d);
-    with_web(&d, r.port, false);
-    let said = web(&d, &sc).unwrap();
-    assert!(said.starts_with("The page had stopped"), "{said}");
+    keep_off(&d, "alarm");
     assert_eq!(kept_off(&d), None);
     let (warn, said) = doctor_line(&d);
     assert!(!warn && said.contains("not running"), "{said}");
     assert!(!said.contains("login#"));
 
     keep_off(&d, "asked");
-    let (warn, said) = doctor_line(&d);
-    assert!(!warn && said.contains("turned off from it"), "{said}");
+    let r = start(&d);
+    with_web(&d, r.port, false);
     let said = web(&d, &sc).unwrap();
-    assert!(!said.contains("had stopped"), "{said}");
+    assert!(said.contains("/login#"), "{said}");
     assert_eq!(kept_off(&d), None);
 }

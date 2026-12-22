@@ -1,13 +1,14 @@
 //! `clio web`: Clio's page, served on 127.0.0.1 by a service of the person's (`clio web --serve`,
 //! set up and started by their own `/web` or `clio web`: `timer::web_*`), and on the machine's
-//! tailnet when Tailscale runs there (`tailnet`). It runs apart from the chat and the terminal,
-//! also after a restart, until its own button turns it off or its code is used twice; either
+//! tailnet when Tailscale runs there (`tailnet`), through a Unix socket of its own. It runs apart
+//! from the chat and the terminal, also after a restart, until its own button turns it off, which
 //! keeps it off until the person's next `/web`.
 //!
 //! The model's `bash` reaches 127.0.0.1 too, so the address protects nothing: every request
-//! proves it is the person's (`auth`): `Host` is exactly this server's, a session (cookie and
-//! CSRF key) for all of `/api` but the login, and `Origin` and a JSON body for what changes
-//! something. No CORS header is ever sent.
+//! proves it is the person's (`auth`): `Host` is exactly this server's (on the tailnet, the
+//! machine's owner sent it, as Tailscale says), a session (cookie and CSRF key) for all of `/api`
+//! but the login, and `Origin` and a JSON body for what changes something. No CORS header is ever
+//! sent.
 
 mod api;
 mod assets;
@@ -32,6 +33,7 @@ mod tests_status;
 
 use std::io::{IsTerminal, Read, Write};
 use std::net::{Ipv4Addr, TcpListener};
+use std::os::unix::net::UnixListener;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -168,8 +170,7 @@ pub(crate) fn open(
             super::timer::TOOL
         ));
     };
-    // The person's own `/web` turns the page on again, whatever turned it off.
-    let alarm = kept_off(dirs).as_deref() == Some(ALARM);
+    // The person's own `/web` turns the page on again.
     remove(&off_file(dirs))?;
     let secret = auth::mint(dirs, CODE_TTL)?;
     super::timer::web_install(&dirs.home, exe, path, Some(sc))?;
@@ -189,22 +190,31 @@ pub(crate) fn open(
             cfg.port
         ));
     };
-    let origin = if dns.is_empty() {
-        auth::origin(cfg.port)
-    } else {
-        tailnet::origin(&dns)
-    };
-    let url = format!("{origin}/login#{secret}");
+    // On the tailnet the person comes in as who they are there: no code is shown.
+    if !dns.is_empty() {
+        let url = tailnet::origin(&dns);
+        if browser {
+            mcp_login::open_browser(&url);
+        }
+        let mut out = vec![
+            tr!(
+                "La página de Clio, en tu tailnet:",
+                "Clio's page, on your tailnet:"
+            ),
+            format!("  {url}"),
+            tr!(
+                "Ábrela en cualquiera de tus dispositivos: entras con tu cuenta de Tailscale, sin código. Sigue corriendo aparte, también tras un reinicio.",
+                "Open it on any of your devices: you come in with your Tailscale account, no code. It keeps running apart, also after a restart."
+            ),
+        ];
+        out.extend(super::timer::web_after_logout());
+        return Ok(out.join("\n"));
+    }
+    let url = format!("{}/login#{secret}", auth::origin(cfg.port));
     if browser {
         mcp_login::open_browser(&url);
     }
     let mut out = Vec::new();
-    if alarm {
-        out.push(tr!(
-            "La página se había apagado: su código se usó por segunda vez (o llegó otro tras el válido) y se cerraron todas las sesiones. Si no lo abriste tú dos veces, algo en esta máquina leyó el código.",
-            "The page had stopped: its code was used a second time (or another came after the valid one) and every session was closed. If you did not open it twice, something on this machine read the code."
-        ));
-    }
     out.push(if browser {
         tr!(
             "La página de Clio se abrió en tu navegador. Si no, esta dirección, solo en tu pantalla:",
@@ -221,7 +231,7 @@ pub(crate) fn open(
         "Sirve una vez y durante 2 minutos. La página sigue corriendo aparte, también tras un reinicio; su botón de apagar la apaga hasta el próximo /web.",
         "It works once and for 2 minutes. The page keeps running apart, also after a restart; its power button turns it off until the next /web."
     ));
-    if !browser && dns.is_empty() {
+    if !browser {
         let port = cfg.port;
         out.push(tr!(
             "Desde otra máquina, en la tuya: ssh -L {port}:127.0.0.1:{port} <esta máquina>, y abre la dirección allí (otro puerto local no sirve).",
@@ -259,39 +269,32 @@ fn seen(port: u16, tailnet: bool, dns: &str) -> String {
     format!("{port}\n{tailnet}\n{}\n{dns}", env!("CARGO_PKG_VERSION"))
 }
 
-/// `clio doctor`'s line on the page: whether its service runs and where, never its code; `true`
-/// when it is a warning (the code's alarm turned it off).
+/// `clio doctor`'s line on the page: whether its service runs, where, and how one comes in there,
+/// never its code; the `bool` is whether it is a warning (none is now).
 pub(crate) fn doctor_line(dirs: &Dirs) -> (bool, String) {
     let cfg = Config::load(dirs).map(|c| c.web).unwrap_or_default();
     if super::timer::web_on(&dirs.home, tool().as_deref()) {
         let at = auth::origin(cfg.port);
         let dns = cfg
             .tailnet
-            .then(|| tailnet::served_to(tailnet::tailscale, cfg.port))
+            .then(|| tailnet::served_to(tailnet::tailscale, cfg.port, &sock(dirs)))
             .flatten();
         let also = dns.map_or_else(String::new, |d| {
             tr!(
-                " y en tu tailnet, {}",
-                " and on your tailnet, {}",
+                " y en tu tailnet, {} (entras con tu cuenta de Tailscale)",
+                " and on your tailnet, {} (you come in with your Tailscale account)",
                 tailnet::origin(&d)
             )
         });
         return (
             false,
             tr!(
-                "la página corre como servicio en {at}{also}",
-                "the page runs as a service at {at}{also}"
+                "la página corre como servicio en {at} (entras con el código de /web){also}",
+                "the page runs as a service at {at} (you come in with the code of /web){also}"
             ),
         );
     }
     match kept_off(dirs).as_deref() {
-        Some(ALARM) => (
-            true,
-            tr!(
-                "la página está apagada: su código se usó por segunda vez y se cerraron todas las sesiones. /web (o clio web) la enciende con uno nuevo",
-                "the page is off: its code was used a second time and every session was closed. /web (or clio web) turns it on with a new one"
-            ),
-        ),
         Some(_) => (
             false,
             tr!(
@@ -309,12 +312,14 @@ pub(crate) fn doctor_line(dirs: &Dirs) -> (bool, String) {
     }
 }
 
-/// `<data>/web/off`: the page's service was turned off (`asked`: from the page; [`ALARM`]: its
-/// code was used twice) and stays off, at boot too, until the person's next `/web`.
+/// `<data>/web/off`: the page's service was turned off from the page (`asked`) and stays off, at
+/// boot too, until the person's next `/web`.
 fn off_file(dirs: &Dirs) -> std::path::PathBuf {
     dirs.data.join("web/off")
 }
 
+/// What an older `clio` wrote there when the code was used twice: the alarm no longer turns the
+/// page off, so it keeps nothing off.
 const ALARM: &str = "alarm";
 
 /// Why the page's service is kept off, when it is.
@@ -322,6 +327,19 @@ pub(crate) fn kept_off(dirs: &Dirs) -> Option<String> {
     std::fs::read_to_string(off_file(dirs))
         .ok()
         .map(|s| s.trim().to_owned())
+        .filter(|s| s != ALARM)
+}
+
+/// `<data>/web/tailnet.sock`: the page's own socket, where `tailscale serve` sends the tailnet.
+pub(crate) fn sock(dirs: &Dirs) -> std::path::PathBuf {
+    dirs.data.join("web/tailnet.sock")
+}
+
+/// The page's notices (the code's alarm) no chat has shown yet, now marked seen.
+pub fn take_notices(dirs: &Dirs) -> Vec<String> {
+    super::services::take_from(&dirs.data.join("web"), "notices.json", |n| {
+        sanitize::line(&n.text)
+    })
 }
 
 fn remove(p: &std::path::Path) -> Res<()> {
@@ -332,9 +350,9 @@ fn remove(p: &std::path::Path) -> Res<()> {
     }
 }
 
-/// `clio web --serve`: the page, served until it is asked to stop (its button, a signal) or its
-/// code is used twice. The first two keep it off until the person's next `/web` (it ends well,
-/// so the service manager does not start it again); a signal does not (a restart, a stop).
+/// `clio web --serve`: the page, served until it is asked to stop (its button, a signal). Its
+/// button keeps it off until the person's next `/web` (it ends well, so the service manager does
+/// not start it again); a signal does not (a restart, a stop).
 fn service(dirs: &Dirs) -> Res<i32> {
     if let Some(why) = kept_off(dirs) {
         eprintln!("clio web: off ({why}) until the next /web");
@@ -362,7 +380,6 @@ fn service(dirs: &Dirs) -> Res<i32> {
     let why = match serve(listener, dirs.clone(), &opts)? {
         Stop::Signal => return Ok(0),
         Stop::Asked => "asked",
-        Stop::Alarm => ALARM,
     };
     mkdir_private(&dirs.data.join("web"))?;
     write_private(&off_file(dirs), why.as_bytes())?;
@@ -377,6 +394,20 @@ impl Drop for Down {
     fn drop(&mut self) {
         tailnet::down(self.0);
     }
+}
+
+/// The page's socket for `tailscale serve`, 0600 in Clio's private data folder (0700, out of the
+/// model's reach): only what comes through it trusts Tailscale's word on who sent it. One left by
+/// a page that did not end well is replaced (the port, taken first, says no other page runs).
+fn listen_tailnet(dirs: &Dirs) -> Res<UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+    let p = sock(dirs);
+    mkdir_private(&dirs.data.join("web"))?;
+    remove(&p)?;
+    let l = UnixListener::bind(&p).map_err(|e| super::io_err(&p, &e))?;
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| super::io_err(&p, &e))?;
+    Ok(l)
 }
 
 /// 127.0.0.1 alone, never every address: `port`, or a clear word when it is taken.
@@ -409,12 +440,13 @@ pub(crate) struct Opts {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Stop {
     Asked,
-    Alarm,
     Signal,
 }
 
 /// How often the page tries the tailnet again while Tailscale is not up yet (after a boot).
 const TAILNET_RETRY: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 30 });
+/// How often the page asks Tailscale again who owns the machine (it may change hands).
+const OWNER_AGAIN: Duration = Duration::from_secs(60);
 
 /// An answer, before the headers every answer carries.
 struct Reply {
@@ -482,75 +514,65 @@ struct Server {
     tailnet: Option<String>,
     /// Whether the page goes on the tailnet too (`web.tailnet`), for its proof.
     tailnet_on: bool,
+    /// The login of the machine's owner on the tailnet, while the page is served there: the one
+    /// person the tailnet lets in. Kept in memory only, never written or logged.
+    owner: Option<String>,
+    log: fn(&str),
     doctor: Arc<Mutex<api::Doctor>>,
     collect: fn(&Dirs) -> Report,
     memory: memory::Explorer,
     parts: parts::Live,
 }
 
-/// Serves until the page asks to stop, a signal comes, or the code is used twice. With
-/// `opts.tailnet` the page goes on the tailnet too, tried again while Tailscale is not up yet,
-/// and comes off it when this ends, however it ends: a proxy left pointing at the port would
-/// serve whatever binds it next (the model's bash) under the name where the page's key lives.
+/// Serves until the page asks to stop or a signal comes. With `opts.tailnet` the page goes on the
+/// tailnet too, through its own socket, tried again while Tailscale is not up yet, and comes off
+/// it when this ends, however it ends.
 pub(crate) fn serve(listener: TcpListener, dirs: Dirs, opts: &Opts) -> Res<Stop> {
     let http = tiny_http::Server::from_listener(listener, None).map_err(|e| e.to_string())?;
+    let mut try_tailnet = opts.tailnet;
+    let unix = match try_tailnet.map(|_| listen_tailnet(&dirs)) {
+        Some(Ok(l)) => Some(tiny_http::Server::from_listener(l, None).map_err(|e| e.to_string())?),
+        Some(Err(why)) => {
+            (opts.log)(&why);
+            try_tailnet = None;
+            None
+        }
+        None => None,
+    };
     let model = (opts.model)(&dirs);
     let mut s = Server {
         dirs,
         port: opts.port,
         tailnet: None,
         tailnet_on: opts.tailnet.is_some(),
+        owner: None,
+        log: opts.log,
         doctor: Arc::default(),
         collect: opts.doctor,
         memory: memory::Explorer::new(model),
         parts: parts::Live::default(),
     };
-    let (mut try_tailnet, mut next_try) = (opts.tailnet, std::time::Instant::now());
-    let mut _down = None;
-    let mut kicked = std::collections::HashMap::new();
-    loop {
-        // The page's messages: a turn started for a channel where they wait and nothing holds it.
-        chat::tick(&s.dirs, &mut kicked, opts.turn);
-        if let Some(run) = try_tailnet
-            && std::time::Instant::now() >= next_try
-        {
-            match tailnet::up(run, opts.port) {
-                Ok(Some(dns)) => {
-                    _down = Some(Down(run));
-                    s.tailnet = Some(dns);
-                    try_tailnet = None;
+    // Each listener hands its requests over, marked with whether they came through the tailnet's
+    // socket, until this ends.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for (srv, via_tailnet) in [(Some(&http), false), (unix.as_ref(), true)] {
+            let (Some(srv), tx, done) = (srv, tx.clone(), &done) else {
+                continue;
+            };
+            scope.spawn(move || {
+                while !done.load(Ordering::SeqCst) {
+                    if let Ok(Some(rq)) = srv.recv_timeout(Duration::from_millis(200)) {
+                        let _ = tx.send((rq, via_tailnet));
+                    }
                 }
-                Ok(None) => next_try = std::time::Instant::now() + TAILNET_RETRY,
-                Err(why) => {
-                    (opts.log)(&why);
-                    try_tailnet = None;
-                }
-            }
+            });
         }
-        if opts.stop.load(Ordering::SeqCst) {
-            return Ok(Stop::Signal);
-        }
-        // A failed connection is that connection's: the server goes on.
-        let Ok(Some(mut rq)) = http.recv_timeout(Duration::from_secs(1)) else {
-            continue;
-        };
-        let path = rq.url().split(['?', '#']).next().unwrap_or("").to_owned();
-        let (reply, stop) = s.answer(&mut rq, &path);
-        // The path is whatever the request said: no escape of it reaches the terminal.
-        (opts.log)(&format!(
-            "{} {} {}",
-            rq.method(),
-            sanitize::line(&path),
-            reply.status
-        ));
-        let _ = rq.respond(reply.into_response());
-        if let Some(stop) = stop {
-            if stop == Stop::Alarm {
-                auth::clear(&s.dirs)?;
-            }
-            return Ok(stop);
-        }
-    }
+        let stop = s.run(&rx, opts, try_tailnet);
+        done.store(true, Ordering::SeqCst);
+        Ok(stop)
+    })
 }
 
 fn header<'a>(rq: &'a Request, name: &'static str) -> Option<&'a str> {
@@ -561,10 +583,91 @@ fn header<'a>(rq: &'a Request, name: &'static str) -> Option<&'a str> {
 }
 
 impl Server {
-    fn answer(&mut self, rq: &mut Request, path: &str) -> (Reply, Option<Stop>) {
-        if !auth::host_ok(header(rq, "Host"), self.port, self.tailnet.as_deref()) {
-            return (Reply::error(403, "forbidden"), None);
+    fn run(
+        &mut self,
+        rx: &std::sync::mpsc::Receiver<(Request, bool)>,
+        opts: &Opts,
+        mut try_tailnet: Option<tailnet::Run>,
+    ) -> Stop {
+        let now = std::time::Instant::now;
+        let (mut next_try, mut next_owner) = (now(), now());
+        let mut down: Option<Down> = None;
+        let mut kicked = std::collections::HashMap::new();
+        loop {
+            // The page's messages: a turn started for a channel where they wait and nothing
+            // holds it.
+            chat::tick(&self.dirs, &mut kicked, opts.turn);
+            if let Some(run) = try_tailnet
+                && now() >= next_try
+            {
+                match tailnet::up(run, opts.port, &sock(&self.dirs)) {
+                    Ok(Some((dns, owner))) => {
+                        down = Some(Down(run));
+                        self.tailnet = Some(dns);
+                        self.owner = Some(owner);
+                        next_owner = now() + OWNER_AGAIN;
+                        try_tailnet = None;
+                    }
+                    Ok(None) => next_try = now() + TAILNET_RETRY,
+                    Err(why) => {
+                        (opts.log)(&why);
+                        try_tailnet = None;
+                    }
+                }
+            }
+            // Who owns the machine, again: when Tailscale answers, its word replaces the last.
+            if let Some(Down(run)) = down
+                && now() >= next_owner
+            {
+                if let Some(st) = tailnet::status(run) {
+                    self.owner = tailnet::owner(&st);
+                }
+                next_owner = now() + OWNER_AGAIN;
+            }
+            if opts.stop.load(Ordering::SeqCst) {
+                return Stop::Signal;
+            }
+            // A failed connection is that connection's: the server goes on.
+            let Ok((mut rq, via_tailnet)) = rx.recv_timeout(Duration::from_secs(1)) else {
+                continue;
+            };
+            let path = rq.url().split(['?', '#']).next().unwrap_or("").to_owned();
+            let (reply, stop) = self.answer(&mut rq, &path, via_tailnet);
+            // The path is whatever the request said: no escape of it reaches the terminal.
+            (opts.log)(&format!(
+                "{} {} {}",
+                rq.method(),
+                sanitize::line(&path),
+                reply.status
+            ));
+            let _ = rq.respond(reply.into_response());
+            if let Some(stop) = stop {
+                return stop;
+            }
         }
+    }
+
+    /// Where the request is from, as the page's own `Origin`, when it may come in at all: on
+    /// 127.0.0.1, with exactly its `Host`; through the tailnet's socket, with exactly the tailnet's
+    /// name (`tailscale serve` sends `localhost` as `Host` to a socket, and the browser's own as
+    /// `X-Forwarded-Host`), and only from the machine's owner. Tailscale's word on who sent it is
+    /// taken there alone: on 127.0.0.1 any program could write it.
+    fn site(&self, rq: &Request, via_tailnet: bool) -> Option<String> {
+        if !via_tailnet {
+            let host = format!("127.0.0.1:{}", self.port);
+            return (header(rq, "Host") == Some(host.as_str())).then(|| auth::origin(self.port));
+        }
+        let dns = self.tailnet.as_deref()?;
+        let name = format!("{dns}:{}", tailnet::PORT);
+        (header(rq, "X-Forwarded-Host") == Some(name.as_str())
+            && tailnet::is_owner(header(rq, tailnet::LOGIN), self.owner.as_deref()))
+        .then(|| tailnet::origin(dns))
+    }
+
+    fn answer(&mut self, rq: &mut Request, path: &str, via_tailnet: bool) -> (Reply, Option<Stop>) {
+        let Some(site) = self.site(rq, via_tailnet) else {
+            return (Reply::error(403, "forbidden"), None);
+        };
         let read = matches!(rq.method(), Method::Get | Method::Head);
         if path != "/api" && !path.starts_with("/api/") {
             if !read {
@@ -580,12 +683,7 @@ impl Server {
         }
         let mut body = Vec::new();
         if !read {
-            if !auth::write_ok(
-                header(rq, "Origin"),
-                header(rq, "Content-Type"),
-                self.port,
-                self.tailnet.as_deref(),
-            ) {
+            if !auth::write_ok(header(rq, "Origin"), header(rq, "Content-Type"), &site) {
                 return (Reply::error(403, "forbidden"), None);
             }
             if rq.body_length().is_some_and(|n| n > MAX_BODY)
@@ -603,7 +701,7 @@ impl Server {
             }
         }
         if (rq.method(), path) == (&Method::Post, "/api/login") {
-            return self.login(&body);
+            return (self.login(&body, via_tailnet), None);
         }
         if (rq.method(), path) == (&Method::Get, "/api/ping") {
             let dns = self.tailnet.clone().unwrap_or_default();
@@ -622,7 +720,7 @@ impl Server {
         }
         let tokens = header(rq, "Cookie").map(auth::cookies).unwrap_or_default();
         let csrf = header(rq, auth::HEADER).unwrap_or("");
-        if !auth::valid(&self.dirs, &tokens, csrf) {
+        if !auth::valid(&self.dirs, &tokens, csrf, via_tailnet) {
             return (
                 Reply::error(401, words::pick("sin sesión", "no session")),
                 None,
@@ -688,34 +786,64 @@ impl Server {
         }
     }
 
-    /// `POST /api/login {"code": …}`: a session for the code, once. The cookie goes in its
-    /// header, the CSRF key in the body: the page keeps it, and it is never handed out again.
-    fn login(&mut self, body: &[u8]) -> (Reply, Option<Stop>) {
+    /// `POST /api/login`: on 127.0.0.1 `{"code": …}`, a session for the code, once; through the
+    /// tailnet's socket (the owner, as `site` checked), a session of the tailnet's, with no code
+    /// (the code is never taken there). The cookie goes in its header, the CSRF key in the body:
+    /// the page keeps it, and it is never handed out again.
+    fn login(&mut self, body: &[u8], via_tailnet: bool) -> Reply {
+        if via_tailnet {
+            return self.session(true);
+        }
         let given = serde_json::from_slice::<Value>(body)
             .ok()
             .and_then(|v| v["code"].as_str().map(str::to_owned))
             .unwrap_or_default();
         match auth::take(&self.dirs, &given) {
-            auth::Login::Ok => match auth::open(&self.dirs) {
-                Ok((token, csrf)) => {
-                    let mut r = Reply::json(200, &json!({ "csrf": csrf }));
-                    r.cookie = Some(auth::set_cookie(&token));
-                    (r, None)
-                }
-                Err(e) => (Reply::error(500, &e), None),
-            },
-            auth::Login::Refused => (
-                Reply::error(
-                    403,
-                    words::pick("código equivocado o vencido", "wrong or expired code"),
-                ),
-                None,
+            auth::Login::Ok => self.session(false),
+            auth::Login::Refused => Reply::error(
+                403,
+                words::pick("código equivocado o vencido", "wrong or expired code"),
             ),
-            auth::Login::Alarm => (
-                Reply::error(403, words::pick("el código ya se usó", "the code was used")),
-                Some(Stop::Alarm),
-            ),
+            auth::Login::Alarm => {
+                self.alarm();
+                Reply::error(403, words::pick("el código ya se usó", "the code was used"))
+            }
         }
+    }
+
+    fn session(&self, tailnet: bool) -> Reply {
+        match auth::open(&self.dirs, tailnet) {
+            Ok((token, csrf)) => {
+                let mut r = Reply::json(200, &json!({ "csrf": csrf }));
+                r.cookie = Some(auth::set_cookie(&token));
+                r
+            }
+            Err(e) => Reply::error(500, &e),
+        }
+    }
+
+    /// The code used again (or another after it): whoever came first may not be the person. The
+    /// code is void already (`auth::take`); the sessions opened with a code close, as one of them
+    /// may be theirs, and the tailnet's stay (each needs the owner's Tailscale account on every
+    /// request, which no code gives). The page goes on; the log and the person's next chat say so.
+    fn alarm(&self) {
+        let closed = auth::clear_code_sessions(&self.dirs);
+        (self.log)(match closed {
+            Ok(()) => {
+                "clio web: alarm: the code was used again; it is void and the code's sessions are closed"
+            }
+            Err(_) => {
+                "clio web: alarm: the code was used again; it is void, but the code's sessions could not be closed"
+            }
+        });
+        super::services::notice(
+            &self.dirs.data.join("web"),
+            "clio web",
+            &tr!(
+                "El código de entrada de la página se usó por segunda vez (o llegó otro tras el válido): quedó anulado y se cerraron las sesiones abiertas con código; las de tu tailnet siguen. Si no lo abriste tú dos veces, algo en esta máquina leyó el código.",
+                "The page's code was used a second time (or another came after the valid one): it is void now and the sessions opened with a code are closed; your tailnet's go on. If you did not open it twice, something on this machine read the code."
+            ),
+        );
     }
 }
 
