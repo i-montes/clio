@@ -2602,6 +2602,24 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             }
             app.prompts.retain(|p| matches!(p, Prompt::Secret(_)));
             next_ask(app);
+            // The model can no longer be reached from this session (`local::stuck`): it is renewed
+            // as at the cap, and the person's message of the turn goes again there, once.
+            let stuck = app.host
+                && matches!(&result, Ok(s) if s.errors.iter().any(|e| crate::cli::chat::local::stuck(e)));
+            let again = (stuck && app.chat.onward.person && !app.chat.healing)
+                .then(|| {
+                    app.chat.items.iter().rev().find_map(|i| match i {
+                        super::chat::Item::User(t) => Some(t.clone()),
+                        _ => None,
+                    })
+                })
+                .flatten();
+            app.chat.healing = stuck && (app.chat.healing || again.is_some());
+            if stuck {
+                app.chat
+                    .rotate_due
+                    .get_or_insert(crate::cli::chat::carry::Why::Cap);
+            }
             // Before `aborting` is cleared: an Esc arms nothing.
             match &result {
                 Ok(s) => super::onward::arm(app, s),
@@ -2660,7 +2678,15 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                 app.chat.idle_since_ms = app.now_ms;
                 // A renewal held back (`NOT_NOW`, a late flag mid-turn) is tried again here.
                 if refreshed || app.chat.rotate_due.is_some() {
-                    cmds.extend(over_cap(app));
+                    let renewal = over_cap(app);
+                    // Sent again as if typed while the session renews: the new one takes it.
+                    if let Some(text) =
+                        again.filter(|_| renewal.iter().any(|c| matches!(c, Cmd::Rotate { .. })))
+                    {
+                        app.chat.items.push(super::chat::Item::User(text.clone()));
+                        app.chat.queued = Some(text);
+                    }
+                    cmds.extend(renewal);
                 }
                 return cmds;
             }

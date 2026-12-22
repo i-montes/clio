@@ -261,6 +261,20 @@ pub(crate) fn ended(d: &Dirs, key: &str, t: Taken, o: &away::Outcome) {
             push(d, key, json!({"kind": "note", "text": sanitize::line(why)}));
             "stopped"
         }
+        // The turn ran (her words are in the conversation): an error to read, not a message unsent.
+        O::Failed(why) => {
+            let text = crate::tr!(
+                "el modelo falló: {}",
+                "the model failed: {}",
+                clio_brain::pi::round::cap(why, 160)
+            );
+            push(
+                d,
+                key,
+                json!({"kind": "error", "turn": t.turn, "text": sanitize::line(&text)}),
+            );
+            "stopped"
+        }
         O::Yielded => {
             let text = words::pick(
                 "la terminal tomó el canal: Clio paró al terminar lo que hacía",

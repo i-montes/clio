@@ -137,6 +137,14 @@ pub fn fresh(d: &Dirs, key: &str) -> Target {
     }
 }
 
+/// The model's `error` says the session can no longer reach it: the Claude bridge
+/// (pi-claude-agent-sdk) found no capture for the session's system prompt, as Pi replays it from
+/// the file (a section that came in mid-session sits after the others there). Every turn of that
+/// session fails the same way: only a renewed one goes on.
+pub fn stuck(error: &str) -> bool {
+    error.contains("prompt-capture:")
+}
+
 /// A new host run of channel `key` (its `meta.channel`), with no session yet: what
 /// `Target::Channel` opens, and `Target::First` opens later.
 pub fn prepare_channel(d: &Dirs, key: &str) -> Res<String> {
@@ -485,7 +493,7 @@ impl LocalSource {
     /// Unless `clean`, the old session's marks are the new one's from its start (its
     /// `tainted.json`, which the tool host reads): a mark that cannot be copied opens nothing.
     /// The new run's id, and the old one's.
-    fn next_run(&self, previous: &str, clean: bool) -> Result<(String, String), String> {
+    pub(crate) fn next_run(&self, previous: &str, clean: bool) -> Result<(String, String), String> {
         let d = &*self.dirs;
         let list = list_sessions(&crate::cli::pi::paths(d).sessions_dir());
         let s = list

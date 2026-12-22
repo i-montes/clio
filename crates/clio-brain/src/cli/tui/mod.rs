@@ -1624,9 +1624,6 @@ fn history_page(d: &Dirs, file: String, before: Option<usize>) -> app::Page {
     (file, page, previous)
 }
 
-/// Turns of the old session read for what a renewed one carries (`carry::carry` keeps fewer).
-const CARRY_TURNS: usize = 12;
-
 /// Renews the open session of chat `seq` (`Cmd::Rotate`): the same conversation goes on in a new
 /// session (`Target::Next`) that carries what `carry::carry` gives; the old one closes as when
 /// the person leaves it (its summary is handed to `clio close-session`) and keeps its marks, its
@@ -1651,13 +1648,7 @@ fn rotate_session(
     if (!late && !old.waiting().is_empty()) || super::away::working_on_file(d, &reference) {
         return Err(app::NOT_NOW.into());
     }
-    let history: Vec<serde_json::Value> = read_history(Path::new(&reference), None, CARRY_TURNS)?
-        .entries
-        .into_iter()
-        .filter(|e| e["type"] == "message")
-        .map(|mut e| e["message"].take())
-        .collect();
-    let lines = super::chat::carry::carry(&history, why, todo);
+    let lines = super::chat::carry::from_file(&reference, why, todo)?;
     let opened = sources
         .first()
         .ok_or("no session source")?
