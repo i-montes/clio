@@ -99,7 +99,12 @@ impl ToolHost {
                 .iter()
                 .filter(|c| all || !c.archived)
                 .map(|c| {
-                    let mut s = format!("{} — {}", c.name, c.purpose);
+                    // Its name as the person wrote it, and the key it is also called by.
+                    let mut s = if c.name == c.key {
+                        format!("{} — {}", c.name, c.purpose)
+                    } else {
+                        format!("«{}» ({}) — {}", c.name, c.key, c.purpose)
+                    };
                     if c.key == MAIN {
                         s = format!("{MAIN} — the person's main conversation (this one)");
                     }
@@ -170,7 +175,8 @@ impl ToolHost {
                 if let Err(why) = channels::check_text(name, purpose, brief) {
                     return no("channels/limit", &why);
                 }
-                if let Err(r) = self.channel_texts(req, h, &[purpose, brief], name) {
+                // The name is free text too: the same cleaner and judge as its purpose (S-90).
+                if let Err(r) = self.channel_texts(req, h, &[name, purpose, brief], name) {
                     return *r;
                 }
                 let c = match channels::create(&root, name, purpose, brief, now) {
@@ -198,8 +204,8 @@ impl ToolHost {
                     req,
                     "channels/create",
                     format!(
-                        "channel «{}» made{noted}. Its brief waits for its first session: the person opens it with /canal {} (or clio --canal {})",
-                        c.name, c.name, c.name
+                        "channel «{}» made (key {}){noted}. Its brief waits for its first session: the person opens it with /canal {} (or clio --canal {})",
+                        c.name, c.key, c.key, c.key
                     ),
                 )
             }
@@ -259,7 +265,7 @@ impl ToolHost {
                         match wakes::set(&cfg.root, w, now) {
                             Ok(w) => format!(
                                 "the note went to «{}» ({}): it runs there now, and its answer stays there. Tell the person to go there to read it (/canal {})",
-                                c.name, w.id, c.name
+                                c.name, w.id, c.key
                             ),
                             Err(why) => return no("channels/limit", &why),
                         }
@@ -267,7 +273,7 @@ impl ToolHost {
                     None => match channels::push_note(&root, &c.key, &text) {
                         Ok(_) => format!(
                             "«{}» has no session yet: the note waits for its first one, which starts when the person opens it (/canal {})",
-                            c.name, c.name
+                            c.name, c.key
                         ),
                         Err(why) => return no("channels/limit", &why),
                     },

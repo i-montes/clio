@@ -169,8 +169,8 @@ fn in_composer(app: &mut App, text: String) -> Vec<Cmd> {
     app.chat.set_input(text);
     app.flash = Some(
         crate::cli::words::pick(
-            "nombre: a-z, 0-9 y -; el propósito, una línea",
-            "name: a-z, 0-9 and -; the purpose, one line",
+            "un nombre con espacios va entre comillas; el propósito, una línea",
+            "a name with spaces goes in quotes; the purpose, one line",
         )
         .into(),
     );
@@ -603,11 +603,20 @@ pub fn draw_drawer(f: &mut Frame, area: Rect, app: &App) {
                 sel,
             )));
         } else {
-            lines.push(Line::from(vec![
-                Span::raw(" "),
-                mark,
-                Span::styled(row1, title_style),
-            ]));
+            // A channel's `#` in its colour, when it has one.
+            let color = match entry {
+                Entry::Row(i) => s.rows[*i].color.as_deref(),
+                _ => None,
+            };
+            let mut spans = vec![Span::raw(" "), mark];
+            match (color, row1.strip_prefix('#')) {
+                (Some(c), Some(rest)) => {
+                    spans.push(Span::styled("#", title_style.patch(t.channel(c))));
+                    spans.push(Span::styled(rest.to_owned(), title_style));
+                }
+                _ => spans.push(Span::styled(row1, title_style)),
+            }
+            lines.push(Line::from(spans));
             lines.push(Line::from(vec![
                 Span::raw("   "),
                 Span::styled(row2, under_style),

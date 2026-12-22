@@ -997,19 +997,22 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
             // The person's own act on a channel (S-90): `channels::act` checks the rest.
             "nuevo" | "new" | "renombrar" | "rename" | "archivar" | "archive" | "desarchivar"
             | "unarchive" => vec![Cmd::ChannelAct(args.trim().to_owned())],
-            name if clio_toolhost::channels::valid_name(name) && name == args.trim() => {
-                super::sessions::open_channel(app, name)
-            }
-            _ => {
-                app.flash = Some(
-                    pick(
-                        "un canal se nombra con a-z, 0-9 y -",
-                        "a channel's name is a-z, 0-9 and -",
-                    )
-                    .into(),
-                );
-                vec![]
-            }
+            // Its key or its name (`channels::key_of` finds it, the exact key first; never a path).
+            _ => match args.trim().trim_matches(['"', '«', '»']).trim() {
+                name if clio_toolhost::channels::valid_display(name) => {
+                    super::sessions::open_channel(app, name)
+                }
+                _ => {
+                    app.flash = Some(
+                        pick(
+                            "un canal se nombra por su clave o su nombre, en una línea",
+                            "a channel is named by its key or its name, in one line",
+                        )
+                        .into(),
+                    );
+                    vec![]
+                }
+            },
         },
         Run::Suggestions => vec![Cmd::Suggestions(String::new())],
         Run::Hide => vec![Cmd::Suggestions(format!("hide {args}"))],

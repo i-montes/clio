@@ -123,6 +123,32 @@
   mask-image: linear-gradient(transparent 10px, black 66px);
 }
 
+/* A channel's colour (`channels::COLORS`) as `--ch`, and its tile: the icon in it over a wash of
+   it. Without one, the ink on the soft grey. In a layer, so a utility still wins over them. */
+@layer components {
+  .ch-none { --ch: var(--ink2); }
+  .ch-pink { --ch: #e0607e; }
+  .ch-rose { --ch: #ee9bb0; }
+  .ch-peach { --ch: #f2a68a; }
+  .ch-orange { --ch: #e8823a; }
+  .ch-mustard { --ch: #d4a62a; }
+  .ch-green { --ch: #5e9c6a; }
+  .ch-teal { --ch: #3e9e97; }
+  .ch-slate { --ch: #7c8b9a; }
+  .ch-blue { --ch: #4f86c6; }
+  .ch-lilac { --ch: #9a7fd1; }
+  .ch-tile {
+    color: var(--ch);
+    background: color-mix(in srgb, var(--ch) 16%, var(--muted));
+  }
+  .ch-none.ch-tile {
+    background: var(--muted);
+  }
+  .ch-dot {
+    background: var(--ch);
+  }
+}
+
 /* The memory's map. Colours live here, never in style attributes: the CSP takes no inline
    style. They match `pages/memory/graph.ts`. */
 .memory-map {

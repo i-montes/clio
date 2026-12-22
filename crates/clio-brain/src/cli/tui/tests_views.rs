@@ -1142,6 +1142,7 @@ fn the_selector_and_the_chat_never_draw_hostile_text_and_fit_every_size() {
         last_ms: Some(0),
         reference: String::new(),
         unavailable: Some(h.clone()),
+        color: None,
     }];
     rows.extend(RemoteSource.list());
     app.sessions.set(rows);

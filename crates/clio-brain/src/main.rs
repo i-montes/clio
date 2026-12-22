@@ -131,11 +131,12 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
         let new = args.flag("--new");
         // A channel (S-90): its current session, or its first.
         let channel = args.value("--canal")?;
+        // Its key or its name, found when it opens (never a path).
         if channel
             .as_deref()
-            .is_some_and(|c| !clio_toolhost::channels::valid_name(c))
+            .is_some_and(|c| !clio_toolhost::channels::valid_display(c.trim()))
         {
-            return Err("--canal <name>: a channel's name is a-z, 0-9 and -".into());
+            return Err("--canal <channel>: its key or its name, in one line".into());
         }
         if !args.rest()?.is_empty() {
             return Err("--debug, --harness, --host, --copy, --new and --canal go alone (they open the interface) or after a command: clio run --debug \"...\"".into());

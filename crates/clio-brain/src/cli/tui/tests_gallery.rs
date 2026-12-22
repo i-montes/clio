@@ -52,6 +52,7 @@ pub(super) fn rows() -> Vec<Row> {
         last_ms: Some(now - mins * 60_000),
         reference: reference.into(),
         unavailable: None,
+        color: None,
     };
     vec![
         row(
@@ -63,6 +64,7 @@ pub(super) fn rows() -> Vec<Row> {
         row("What weighs the most on the disk?", "/s/2_b.jsonl", 26, 3),
         Row {
             unavailable: Some("not a Clio session".into()),
+            color: None,
             ..row("a Pi session by hand", "/s/3_c.jsonl", 60 * 5, 9)
         },
     ]
@@ -80,6 +82,7 @@ pub(super) fn channel_rows() -> Vec<Row> {
         last_ms: mins.map(|m| now - m * 60_000),
         reference: reference.into(),
         unavailable: None,
+        color: None,
     };
     vec![
         row(

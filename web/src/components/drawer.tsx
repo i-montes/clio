@@ -1,4 +1,4 @@
-import { Hash, MessageCircle, Plus, SlidersHorizontal } from "lucide-react";
+import { Plus, SlidersHorizontal } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Link, useNavigate } from "react-router";
 import { useSWRConfig } from "swr";
@@ -8,11 +8,13 @@ import { type Channel, MAIN } from "../api/contract";
 import { fill, useT } from "../i18n";
 import { cn } from "../lib/utils";
 import { useUi } from "../store/ui";
+import { type ChannelColor, ChannelIcon, COLORS, colorClass, ICONS } from "./channel-style";
 import { btn, Enso, focus } from "./design";
 import { sheet } from "./options";
 import { Dialog } from "./ui/dialog";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
+import { Textarea } from "./ui/textarea";
 import { toast } from "./ui/toast";
 
 const wide = window.matchMedia("(min-width: 768px)");
@@ -26,24 +28,38 @@ const useWide = () =>
     () => wide.matches,
   );
 
-/** «Nuevo canal»: its name and what it is for, made as the person makes it in the terminal. */
+/**
+ * «Nuevo canal»: its icon (tapped, «Elegir un ícono»), its name, what it is for and its colour,
+ * made as the person makes it in the terminal. The server keeps the name as written and gives it
+ * a key of its own.
+ */
 function NewChannel({ open, onClose, onMade }: { open: boolean; onClose: () => void; onMade: (key: string) => void }) {
   const t = useT();
   const w = t.web;
   const { mutate } = useSWRConfig();
   const [name, setName] = useState("");
   const [purpose, setPurpose] = useState("");
+  const [icon, setIcon] = useState("hash");
+  const [color, setColor] = useState<ChannelColor>(COLORS[0]);
+  const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
+  const close = () => {
+    setName("");
+    setPurpose("");
+    setIcon("hash");
+    setColor(COLORS[0]);
+    setPicking(false);
+    onClose();
+  };
   const make = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     try {
-      const r = await createChannel(name.trim(), purpose.trim());
+      // The purpose is one line on the server.
+      const r = await createChannel({ name: name.trim(), purpose: purpose.replace(/\s+/g, " ").trim(), icon, color });
       await mutate(CHANNELS);
       toast({ kind: "ok", title: w.created, body: r.said });
-      setName("");
-      setPurpose("");
-      onClose();
+      close();
       onMade(r.key);
     } catch (err) {
       toast({ kind: "error", title: t.delicado.failed, body: err instanceof Error ? err.message : String(err) });
@@ -52,19 +68,102 @@ function NewChannel({ open, onClose, onMade }: { open: boolean; onClose: () => v
     }
   };
   return (
-    <Dialog open={open} onClose={onClose} title={w.newChannel} closeLabel={t.settings.close} className={sheet}>
-      <form onSubmit={(e) => void make(e)} className="flex flex-col gap-3">
+    <Dialog
+      open={open}
+      onClose={close}
+      title={w.newChannel}
+      description={w.newChannelSub}
+      closeLabel={t.settings.close}
+      className={sheet}
+    >
+      <form onSubmit={(e) => void make(e)} className="flex flex-col gap-4">
+        <button
+          type="button"
+          aria-label={w.pickIcon}
+          aria-expanded={picking}
+          onClick={() => setPicking((p) => !p)}
+          className={cn("self-center rounded-[22px]", focus)}
+        >
+          <ChannelIcon icon={icon} color={color} className="size-[76px] rounded-[22px]" size="size-9" />
+        </button>
+        {picking && (
+          <fieldset>
+            <legend className="mb-2 text-sm font-medium">{w.pickIcon}</legend>
+            <div className="grid grid-cols-7 gap-1.5">
+              {Object.entries(ICONS).map(([k, Icon]) => (
+                <button
+                  key={k}
+                  type="button"
+                  aria-label={w.icons[k] ?? k}
+                  aria-pressed={icon === k}
+                  onClick={() => {
+                    setIcon(k);
+                    setPicking(false);
+                  }}
+                  className={cn(
+                    "grid aspect-square place-items-center rounded-[10px]",
+                    icon === k ? cn("ch-tile", colorClass(color)) : "text-ink2 hover:bg-soft",
+                    focus,
+                  )}
+                >
+                  <Icon className="size-5" strokeWidth={1.7} />
+                </button>
+              ))}
+            </div>
+          </fieldset>
+        )}
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="channel-name">{w.newName}</Label>
-          <Input id="channel-name" value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" required />
+          <Input
+            id="channel-name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder={w.newNameExample}
+            maxLength={60}
+            autoComplete="off"
+            required
+          />
         </div>
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="channel-purpose">{w.newPurpose}</Label>
-          <Input id="channel-purpose" value={purpose} onChange={(e) => setPurpose(e.target.value)} autoComplete="off" />
+          <Textarea
+            id="channel-purpose"
+            value={purpose}
+            onChange={(e) => setPurpose(e.target.value)}
+            placeholder={w.newPurposeExample}
+            maxLength={300}
+            rows={3}
+            className="font-sans"
+          />
         </div>
-        <button type="submit" className={btn("p")} disabled={busy || !name.trim()}>
-          {w.create}
-        </button>
+        <fieldset>
+          <legend className="mb-2 text-sm font-medium">{w.color}</legend>
+          <div className="grid w-fit grid-cols-5 gap-3">
+            {COLORS.map((k) => (
+              <button
+                key={k}
+                type="button"
+                aria-label={w.colors[k] ?? k}
+                aria-pressed={color === k}
+                onClick={() => setColor(k)}
+                className={cn(
+                  "ch-dot size-9 rounded-full",
+                  colorClass(k),
+                  color === k && "ring-2 ring-[var(--ch)] ring-offset-2 ring-offset-card",
+                  focus,
+                )}
+              />
+            ))}
+          </div>
+        </fieldset>
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <button type="button" className={btn()} onClick={close}>
+            {w.cancel}
+          </button>
+          <button type="submit" className={btn("p")} disabled={busy || !name.trim()}>
+            {w.create}
+          </button>
+        </div>
       </form>
     </Dialog>
   );
@@ -92,11 +191,9 @@ function Row({ c, on, pick }: { c: Channel; on: boolean; pick: (k: string) => vo
         focus,
       )}
     >
-      <span className="grid size-[34px] shrink-0 place-items-center rounded-[10px] bg-soft text-ink2">
-        <Hash className="size-[17px]" strokeWidth={1.7} />
-      </span>
+      <ChannelIcon icon={c.icon} color={c.color} />
       <span className="min-w-0 flex-1">
-        <b className="block text-[14.5px] font-medium">{c.name}</b>
+        <b className="block truncate text-[14.5px] font-medium">{c.name}</b>
         {c.purpose && <span className="block truncate text-xs text-muted-foreground">{c.purpose}</span>}
       </span>
       <Mark c={c} />
@@ -169,9 +266,7 @@ export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }
               focus,
             )}
           >
-            <span className="grid size-[34px] shrink-0 place-items-center rounded-[10px] bg-soft">
-              <MessageCircle className="size-[18px]" strokeWidth={1.7} />
-            </span>
+            <ChannelIcon icon={main.icon ?? "chat"} className="text-foreground" size="size-[18px]" />
             <span className="flex-1">
               <b className="block font-semibold">{main.name}</b>
               <span className="text-xs text-muted-foreground">{main.purpose || w.main}</span>

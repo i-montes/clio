@@ -7,6 +7,7 @@ import { useClioState } from "../api/client";
 import { useT } from "../i18n";
 import { cn } from "../lib/utils";
 import { useUi } from "../store/ui";
+import { ChannelIcon } from "./channel-style";
 import { ClioPanel } from "./clio-panel";
 import { Enso, focus } from "./design";
 import { Drawer } from "./drawer";
@@ -41,7 +42,8 @@ export function Frame({ onStop }: { onStop: () => void }) {
   const channels = useChannels().data?.channels;
   const waiting = useClioState().data?.waiting ?? 0;
   const tab = tabs.find((x) => x.to !== "/" && path.startsWith(x.to))?.key ?? "chat";
-  const title = tab === "chat" ? (channels?.find((c) => c.key === channel)?.name ?? "Principal") : t.tabs[tab];
+  const here = channels?.find((c) => c.key === channel);
+  const title = tab === "chat" ? (here?.name ?? "Principal") : t.tabs[tab];
   const unread = channels?.some((c) => c.key !== channel && !c.archived && c.unread);
   return (
     <div className="flex h-svh overflow-hidden bg-background">
@@ -78,6 +80,14 @@ export function Frame({ onStop }: { onStop: () => void }) {
               focus,
             )}
           >
+            {tab === "chat" && here && (
+              <ChannelIcon
+                icon={here.icon}
+                color={here.color}
+                className="size-[26px] rounded-lg"
+                size="size-[15px]"
+              />
+            )}
             <span className="truncate">{title}</span>
             {tab === "chat" && <ChevronDown className="size-3.5 text-muted-foreground md:hidden" strokeWidth={1.7} />}
           </button>

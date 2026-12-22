@@ -1632,6 +1632,7 @@ fn host_chat() -> App {
         last_ms: None,
         reference: reference.into(),
         unavailable: None,
+        color: None,
     };
     a.sessions.set(vec![
         row("abierta", "/s/1_sid.jsonl"),

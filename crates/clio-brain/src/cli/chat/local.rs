@@ -433,10 +433,12 @@ impl LocalSource {
                     last_ms: None,
                     reference: format!("{CHANNEL_REF}{}", c.key),
                     unavailable: None,
+                    color: None,
                 },
                 |i| rest.remove(i),
             );
             row.detail.clone_from(&c.key);
+            row.color.clone_from(&c.color);
             row.kind = if c.archived {
                 RowKind::Archived
             } else {
@@ -550,6 +552,7 @@ impl SessionSource for LocalSource {
                     "not a working copy of Clio's (another tool made it): it does not open here"
                         .to_owned()
                 }),
+                color: None,
             });
         self.channel_rows(rows.collect())
     }
