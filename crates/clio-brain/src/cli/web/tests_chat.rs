@@ -706,6 +706,122 @@ fn the_terminal_follows_the_pages_turn_until_it_ends() {
     );
 }
 
+// The old session of a renewal and its messages, by page: what the page draws of each.
+fn renewed(d: &Dirs, old: &[(&str, &str)], new: &[(&str, &str)]) -> Vec<Vec<String>> {
+    let a = session(d, "20261201-aaaa", None, None, old);
+    session(d, "20261202-bbbb", None, Some(&a), new);
+    let page = |q: &str| {
+        chat::route(
+            d,
+            "GET",
+            "/api/channels/principal/messages",
+            q,
+            &Value::Null,
+        )
+        .unwrap()
+        .1
+    };
+    let texts = |p: &Value| -> Vec<String> {
+        p["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] != "separator")
+            .map(|m| m["text"].as_str().unwrap_or("").to_owned())
+            .collect()
+    };
+    let newest = page("");
+    let before = newest["before"].as_str().unwrap().to_owned();
+    vec![texts(&page(&format!("before={before}"))), texts(&newest)]
+}
+
+// A message the model refused (`prompt-capture:`) went again in the renewed session: it shows
+// once, where it was answered, not also unanswered at the end of the old one.
+#[test]
+fn a_message_sent_again_after_a_renewal_shows_once() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    let pages = renewed(
+        &d,
+        &[
+            ("user", "antes"),
+            ("assistant", "ok"),
+            ("user", "hola"),
+            ("assistant", ""),
+        ],
+        &[
+            ("user", "<clio-context>\ntime: t\n</clio-context>\n\nhola"),
+            ("assistant", "Hola."),
+        ],
+    );
+    assert_eq!(pages, [vec!["antes", "ok"], vec!["hola", "Hola."]]);
+}
+
+// A message with no answer that was not sent again still shows.
+#[test]
+fn an_unanswered_message_not_sent_again_still_shows() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    let pages = renewed(
+        &d,
+        &[
+            ("user", "antes"),
+            ("assistant", "ok"),
+            ("user", "hola"),
+            ("assistant", ""),
+        ],
+        &[("user", "otra cosa"), ("assistant", "Vale.")],
+    );
+    assert_eq!(
+        pages,
+        [vec!["antes", "ok", "hola"], vec!["otra cosa", "Vale."]]
+    );
+}
+
+// While a turn runs, the newest page leaves the person's words to the live turn, whose
+// `turn_start` draws them (Pi wrote them to the file first): not twice. Not when no turn runs.
+#[test]
+fn the_running_turns_words_are_drawn_once() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    session(
+        &d,
+        "20261201-aaaa",
+        None,
+        None,
+        &[("user", "antes"), ("assistant", "ok"), ("user", "hola")],
+    );
+    let lock = d.runs.join("20261201-aaaa/session.lock");
+    std::fs::write(&lock, "").unwrap();
+    let held = std::fs::File::open(&lock).unwrap();
+    assert!(lock_now(&held));
+    let texts = || -> Vec<String> {
+        let p = chat::route(
+            &d,
+            "GET",
+            "/api/channels/principal/messages",
+            "",
+            &Value::Null,
+        )
+        .unwrap()
+        .1;
+        p["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["text"].as_str().unwrap_or("").to_owned())
+            .collect()
+    };
+    assert_eq!(texts(), ["antes", "ok", "hola"]);
+    let turn = chat::begin(&d, "principal", "hola").unwrap();
+    assert_eq!(texts(), ["antes", "ok"]);
+    chat::ended(&d, "principal", turn, &super::super::away::Outcome::Done);
+    assert_eq!(texts(), ["antes", "ok", "hola"]);
+}
+
 // The history crosses the channel's sessions (`meta.previous`), the person's words without
 // Clio's envelope or appended data, oldest first, a page at a time; the newest page ends with
 // the cards of what waits in the channel (not another channel's), and reading it marks it read.
