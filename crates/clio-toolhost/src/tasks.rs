@@ -410,8 +410,10 @@ pub fn rebind(root: &Path, from: &str, to: &str, now_ms: i64) {
     }
 }
 
-/// Wake `wake_id` was settled as `s`: its open tasks are taken up again when it fired; that it was
-/// dropped or cancelled goes in their history. Best effort: the wake is what counts.
+/// Wake `wake_id` was settled as `s`: its tasks still held are taken up again when it fired; that it
+/// was dropped or cancelled goes in their history. A wake is settled when its turn ends, so a state
+/// Clio gave the task during the turn stays. Best effort: the wake is what counts.
+// shortcut: a task she left `detenida` in that turn is taken up too; tell them apart if it matters.
 pub fn wake_settled(root: &Path, wake_id: &str, s: &WakeState, now_ms: i64) {
     let held: Vec<Task> = list(root)
         .into_iter()
@@ -426,7 +428,9 @@ pub fn wake_settled(root: &Path, wake_id: &str, s: &WakeState, now_ms: i64) {
         let _ = change(root, t, now_ms, |t| {
             match s {
                 WakeState::Fired { .. } => {
-                    t.state = TaskState::Trabajando;
+                    if t.state == TaskState::Detenida {
+                        t.state = TaskState::Trabajando;
+                    }
                     t.say(now_ms, &format!("wake {wake_id} fired"));
                 }
                 WakeState::Dropped { why } => {
@@ -1029,6 +1033,19 @@ mod tests {
         wake_settled(&root, "w4", &WakeState::Fired { at_ms: NOW }, NOW + 2);
         assert_eq!(get(&root, "t2").unwrap().state, TaskState::Trabajando);
         assert_eq!(get(&root, "t1").unwrap().state, TaskState::Detenida);
+        // What Clio left it as during the wake's turn stays: the wake is settled after it.
+        for s in [TaskState::Resuelta, TaskState::ListoParaTi] {
+            hold_for_wake(&root, Some("t2"), ("w6", "x"), "r1", NOW + H, NOW).unwrap();
+            update(&root, "t2", NOW + 1, |t| {
+                t.state = s;
+                Ok(())
+            })
+            .unwrap();
+            wake_settled(&root, "w6", &WakeState::Fired { at_ms: NOW }, NOW + 2);
+            let t2 = get(&root, "t2").unwrap();
+            assert_eq!(t2.state, s);
+            assert_eq!(t2.log.last().unwrap().text, "wake w6 fired");
+        }
         // A closed task is not taken up.
         close(&root, "t1", "done", NOW + 3).unwrap();
         wake_settled(&root, "w3", &WakeState::Fired { at_ms: NOW }, NOW + 4);

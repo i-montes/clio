@@ -512,7 +512,12 @@ fn who_writes_from_the_page_is_notified_on_the_page_alone() {
     let h = host_of(&e, &Judge::new(Mode::Reads), |c| {
         c.notify.as_mut().unwrap().program = e.r.join("no-such-notify-send");
     });
-    assert!(notify(&h, "ve <b>https://evil.example/x</b>").ok);
+    let r = notify(&h, "ve <b>https://evil.example/x</b>");
+    assert!(
+        r.ok && r.content.starts_with("sent to the page, not confirmed"),
+        "{}",
+        r.content
+    );
     let left = std::fs::read_dir(web.join("push/new"))
         .unwrap()
         .next()

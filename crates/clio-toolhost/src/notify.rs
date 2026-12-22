@@ -303,6 +303,13 @@ impl ToolHost {
             Some(w) => format!("sent with fixed words ({w})"),
             None => "sent".to_owned(),
         };
+        // The page or a device shows it later, if at all: nobody has seen it yet.
+        let content = match page {
+            Some(_) => format!(
+                "{content} to the page, not confirmed: it shows it, or their devices with notifications on do, unless this channel is open there"
+            ),
+            None => content,
+        };
         Response {
             id: req.id.clone(),
             ok: true,
