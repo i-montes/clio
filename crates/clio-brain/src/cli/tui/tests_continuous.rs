@@ -978,32 +978,51 @@ fn the_terminal_takes_the_pages_messages_as_its_next_turn() {
 }
 
 // A message the terminal took from the page whose turn the Claude bridge refused (`local::stuck`)
-// goes again, once, in the renewed session, as a typed one does (#293).
+// goes again, once, in the renewed session, as a typed one does (#293): shown once, last, and
+// without the refusal; the page's turn goes on with it. Refused again: not sent, and the page's
+// turn ends there (`PageTurnEnd`).
 #[test]
 fn a_message_from_the_page_goes_again_in_the_renewed_session() {
     use crate::cli::chat::carry::Why;
-    let taken = web_taken(&["c1"], "hola desde la web");
-    let (a, _) = feed(
+    let text = "hola desde la web";
+    let taken = web_taken(&["c1"], text);
+    let (mut a, _) = feed(
         idle_chat(),
         vec![Input::Bg(Bg::WebTaken(Some(("principal".into(), taken))))],
     );
     assert!(a.chat.running);
-    let Input::Bg(Bg::ChatSettled { refresh, .. }) = settled(Some(10)) else {
-        unreachable!()
+    a.chat
+        .items
+        .push(Item::Error("prompt-capture: no capture".into()));
+    let refused = |a: App| {
+        let Input::Bg(Bg::ChatSettled { refresh, .. }) = settled(Some(10)) else {
+            unreachable!()
+        };
+        let summary = clio_brain::pi::rpc::RunSummary {
+            errors: vec!["prompt-capture: no capture for this system prompt".into()],
+            ..Default::default()
+        };
+        feed(
+            a,
+            vec![Input::Bg(Bg::ChatSettled {
+                result: Ok(summary),
+                refresh,
+            })],
+        )
     };
-    let summary = clio_brain::pi::rpc::RunSummary {
-        errors: vec!["prompt-capture: no capture for this system prompt".into()],
-        ..Default::default()
-    };
-    let (a, cmds) = feed(
-        a,
-        vec![Input::Bg(Bg::ChatSettled {
-            result: Ok(summary),
-            refresh,
-        })],
-    );
+    let (a, cmds) = refused(a);
     assert_eq!(rotates(&cmds), [Why::Cap], "{cmds:?}");
-    assert_eq!(a.chat.queued.as_deref(), Some("hola desde la web"));
+    assert!(!cmds.contains(&Cmd::PageTurnEnd));
+    assert_eq!(a.chat.queued.as_deref(), Some(text));
+    let mine = Item::User(text.into());
+    assert_eq!(a.chat.items.iter().filter(|i| **i == mine).count(), 1);
+    assert_eq!(a.chat.items.last(), Some(&mine));
+    assert!(!a.chat.items.iter().any(|i| matches!(i, Item::Error(_))));
+    let mut a = a;
+    (a.chat.running, a.chat.opening, a.chat.queued) = (true, false, None);
+    let (a, cmds) = refused(a);
+    assert!(cmds.contains(&Cmd::PageTurnEnd), "{cmds:?}");
+    assert_eq!(a.chat.queued, None);
 }
 
 // A chat that opens the channel while the page's turn runs shows that turn as it goes (the

@@ -726,12 +726,24 @@ fn messages(d: &Dirs, key: &str, query: &str) -> Out {
     let Some((run, file)) = chain.get(at) else {
         return (200, json!({ "items": [], "before": null }));
     };
-    let h = match read_history(std::path::Path::new(file), before, turns) {
+    let mut h = match read_history(std::path::Path::new(file), before, turns) {
         Ok(h) => h,
         Err(e) => return err(500, &e),
     };
+    if before.is_none() {
+        super::super::chat::local::drop_resent(d, file, &mut h.entries);
+    }
     let s = Scrubber::default();
     let mut items: Vec<Value> = h.entries.iter().filter_map(|e| msg(e, &s)).collect();
+    // The turn running now draws the person's words from its `turn_start`: not twice.
+    if param(query, "before").is_none()
+        && let Some(words) = running_words(d, key)
+        && items
+            .last()
+            .is_some_and(|m| m["role"] == "person" && m["text"] == words.trim())
+    {
+        items.pop();
+    }
     let next = if h.more {
         Some(format!("{run}:{}", h.first))
     } else {
@@ -758,6 +770,18 @@ fn messages(d: &Dirs, key: &str, query: &str) -> Out {
         let _ = with_state(d, key, |s| s.read_ms = now_ms());
     }
     (200, json!({ "items": items, "before": next }))
+}
+
+/// The person's words of the turn running in channel `key` now (its `turn_start`'s), if any.
+fn running_words(d: &Dirs, key: &str) -> Option<String> {
+    let open = with_state(d, key, |s| s.open).ok().filter(|o| *o > 0)?;
+    if !where_is(d, key).1 {
+        return None;
+    }
+    let first = events_after(d, key, open - 1).0.into_iter().next()?;
+    (first["kind"] == "turn_start")
+        .then(|| first["text"].as_str().map(str::to_owned))
+        .flatten()
 }
 
 /// One history entry as the page shows it: the person's words (no envelope, nothing Clio

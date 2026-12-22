@@ -156,6 +156,9 @@ pub enum Cmd {
         key: String,
         taken: crate::cli::web::chat::Taken,
     },
+    /// The turn the model refused (`local::stuck`) was not sent again: what the page sees of it
+    /// ends, failed. One sent again goes on in the renewed session under the same turn.
+    PageTurnEnd,
     /// Looks whether the page left messages for the open conversation's channel (`run`) and takes
     /// them (`Bg::WebTaken`).
     WebTake {
@@ -2713,11 +2716,29 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                 if refreshed || app.chat.rotate_due.is_some() {
                     let renewal = over_cap(app);
                     // Sent again as if typed while the session renews: the new one takes it.
-                    if let Some(text) =
-                        again.filter(|_| renewal.iter().any(|c| matches!(c, Cmd::Rotate { .. })))
-                    {
-                        app.chat.items.push(super::chat::Item::User(text.clone()));
-                        app.chat.queued = Some(text);
+                    let rotates = renewal.iter().any(|c| matches!(c, Cmd::Rotate { .. }));
+                    let again = again.filter(|_| rotates);
+                    // The refused turn the page sees goes on with the message sent again; one
+                    // not sent again ends there, failed (`Cmd::PageTurnEnd`).
+                    if stuck && again.is_none() {
+                        cmds.push(Cmd::PageTurnEnd);
+                    }
+                    if let Some(text) = again {
+                        // Shown once, last, where it will be answered; the refusal is not shown.
+                        let c = &mut app.chat;
+                        let mine = super::chat::Item::User(text.clone());
+                        if let Some(i) = c.items.iter().rposition(|i| *i == mine) {
+                            let after = c.items.split_off(i + 1);
+                            c.items.pop();
+                            c.items.extend(
+                                after
+                                    .into_iter()
+                                    .filter(|i| !matches!(i, super::chat::Item::Error(_))),
+                            );
+                            c.rendered.take();
+                        }
+                        c.items.push(mine);
+                        c.queued = Some(text);
                     }
                     cmds.extend(renewal);
                 }

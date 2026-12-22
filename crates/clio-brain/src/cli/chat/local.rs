@@ -175,6 +175,58 @@ pub fn previous_of(d: &Dirs, file: &str) -> Option<String> {
         .then_some(previous)
 }
 
+/// A message a renewal sent again (`stuck`: the model refused the old session) shows once, where
+/// it was answered: in `entries`, the last page of session `file`, the person's messages at its
+/// end (past the model's empty replies) with the same words as the first of the session renewed
+/// from `file` are left out. One that was not sent again stays.
+pub fn drop_resent(d: &Dirs, file: &str, entries: &mut Vec<Value>) {
+    use crate::cli::chat::carry::person_words;
+    use crate::cli::tui::chat::content_text;
+    let words = |e: &Value| person_words(&content_text(&e["message"]["content"])).to_owned();
+    let user = |e: &Value| e["type"] == "message" && e["message"]["role"] == "user";
+    let unanswered = entries
+        .iter()
+        .rev()
+        .take_while(|e| {
+            user(e)
+                || (e["type"] == "message"
+                    && e["message"]["role"] == "assistant"
+                    && content_text(&e["message"]["content"]).trim().is_empty())
+        })
+        .count();
+    let at = entries.len() - unanswered;
+    if !entries[at..].iter().any(user) {
+        return;
+    }
+    // The session renewed from it, and the words it starts with.
+    let list = list_sessions(&crate::cli::pi::paths(d).sessions_dir()).sessions;
+    let Some(first) = list
+        .iter()
+        .find(|s| {
+            valid_id(&s.id)
+                && runs::read_json::<runs::Meta>(&d.runs.join(&s.id).join("meta.json"))
+                    .is_ok_and(|m| m.previous.as_deref() == Some(file))
+        })
+        .and_then(|s| {
+            use std::io::BufRead;
+            let f = std::fs::File::open(&s.path).ok()?;
+            std::io::BufReader::new(f)
+                .lines()
+                .map_while(Result::ok)
+                .filter_map(|l| serde_json::from_str::<Value>(&l).ok())
+                .find(|e| user(e))
+        })
+        .map(|e| words(&e))
+    else {
+        return;
+    };
+    let mut n = 0;
+    entries.retain(|e| {
+        n += 1;
+        n <= at || !(user(e) && words(e) == first)
+    });
+}
+
 /// Whether outside text queued with Clio's request `ask` is read strictly by the judge (a judge
 /// that does not answer withholds it): a round's own data (S-71), a wake's note (S-82) and the
 /// round's findings of a news turn (S-84), whoever is at the chat.
