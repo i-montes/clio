@@ -2983,6 +2983,13 @@ impl Session for ChatSession {
             cancel,
             away: child_away(self.host.as_ref()),
         });
+        // The images her message names (`[File: …]`, sent from the page), right before it goes.
+        // shortcut: they replace one pasted in the terminal in the same message; add to them if
+        // someone types such a line there.
+        let images = crate::cli::web::files::images(&self.dirs.home, text);
+        if !images.is_empty() {
+            self.pi.client.attach(images);
+        }
         let r = std::thread::scope(|sc| {
             let mut watch = |e: &Event| {
                 match e {

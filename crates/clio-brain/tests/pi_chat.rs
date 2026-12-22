@@ -1089,6 +1089,50 @@ fn clio_run_in_host_mode_writes_in_the_home_and_keeps_a_copy_first() {
     w.assert_key_nowhere();
 }
 
+// S-88: an image the message names in the page's folder reaches the model as an image, with its
+// line as the person's words; the same line with a path outside the folder shows it nothing.
+#[test]
+fn an_image_sent_from_the_page_reaches_the_model() {
+    if can_run("run_image", false).is_none() {
+        return;
+    }
+    let w = World::new("[]");
+    let claude = fake_claude(&w, &json!([{"text": "listo"}]));
+    use_connector(&w, "anthropic", claude.base_url.trim_end_matches("/v1"));
+    let dir = w.home().join("Adjuntos");
+    std::fs::create_dir_all(&dir).unwrap();
+    // A PNG of one pixel.
+    let png: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6,
+        0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 240,
+        31, 0, 5, 0, 1, 255, 137, 153, 61, 29, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    for p in [dir.join("foto.png"), w.home().join("fuera.png")] {
+        std::fs::write(p, png).unwrap();
+    }
+    let line = format!(
+        "mira esto\n\n[File: {}]\n[File: {}]",
+        w.home().join("fuera.png").display(),
+        dir.join("foto.png").display()
+    );
+    let o = w
+        .clio(&["run", "--harness", "pi", "--host", &line])
+        .env("CLIO_JAIL", "off")
+        .env("ANTHROPIC_API_KEY", claude_token())
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let body = body_with(&claude, "mira esto");
+    let user = messages(&body).last().unwrap()["content"].to_string();
+    assert!(user.contains("Adjuntos/foto.png"), "{user}");
+    assert_eq!(user.matches("iVBORw0KGgo").count(), 1, "{user}");
+}
+
 // The Claude bridge puts `timeout: 120` on every bash call that has none. In host mode the limit
 // is `max_seconds`; a `timeout` that arrives is nobody's and limits nothing.
 #[test]

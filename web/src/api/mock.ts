@@ -257,6 +257,9 @@ const fixed: Record<string, unknown> = {
   },
 };
 
+/** The files sent, by upload and by name: their bytes. */
+const kept: Record<string, string> = {};
+
 /** The answer to one call, as `clio web` would give it. */
 export async function mockFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const url = new URL(String(input), "http://mock");
@@ -294,8 +297,22 @@ export async function mockFetch(input: RequestInfo | URL, init: RequestInit = {}
       if (before === null) ch.unread = false;
       return json(200, { items: all.slice(start, end), before: start > 0 ? String(start) : null });
     }
+    case "POST files": {
+      const bytes = atob(String(body.data ?? ""));
+      const all = (Number(body.offset) ? (kept[String(body.upload)] ?? "") : "") + bytes;
+      kept[String(body.upload)] = all;
+      if (all.length < Number(body.size)) return json(200, { name: null });
+      kept[String(body.name)] = all;
+      return json(200, { name: String(body.name) });
+    }
+    case "GET file": {
+      const bytes = kept[url.searchParams.get("name") ?? ""];
+      if (!bytes?.startsWith("\x89PNG")) return json(404, { error: "no existe" });
+      return json(200, { mime: "image/png", data: btoa(bytes) });
+    }
     case "POST send": {
-      const text = String(body.text ?? "").trim();
+      const files = ((body.files as string[] | undefined) ?? []).map((f) => `[File: /home/x/Adjuntos/${f}]`).join("\n");
+      const text = [String(body.text ?? "").trim(), files].filter(Boolean).join("\n\n");
       if (!text) return json(400, { error: "el mensaje va de 1 a 16384 bytes" });
       const id = String(body.client_id ?? "");
       if (!l.queue.some((q) => q.id === id) && !l.events.some((e) => e.client_ids?.includes(id))) {

@@ -46,6 +46,12 @@ export const SentSchema = z.object({
   running: z.boolean(),
 });
 
+/** A piece of a file taken: with the last one, the name it was kept with. */
+export const PieceSchema = z.object({ name: z.string().nullable() });
+
+/** An image sent before, to draw it: its bytes in base64. */
+export const ImageSchema = z.object({ mime: z.string().regex(/^image\/(png|jpeg|gif|webp)$/), data: z.string() });
+
 export const EventSchema = z.object({
   seq: z.number().int(),
   at_ms: z.number().nullish(),

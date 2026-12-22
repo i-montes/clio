@@ -1,7 +1,15 @@
 import { z } from "zod";
 
-import { api, useLive } from "./client";
-import { ChannelsSchema, EventsSchema, MessagesSchema, SentSchema, StoppedSchema } from "./contract";
+import { api, ApiError, useLive } from "./client";
+import {
+  ChannelsSchema,
+  EventsSchema,
+  ImageSchema,
+  MessagesSchema,
+  PieceSchema,
+  SentSchema,
+  StoppedSchema,
+} from "./contract";
 
 // The chat's calls (plan «Canales 6», contract of 6a). The page knows the API only through here.
 
@@ -30,8 +38,41 @@ export async function readMessages(key: string, before?: string | null) {
 }
 
 /** The person's message; `client_id` keeps a retry from sending it twice. 429: 8 already wait. */
-export const send = (key: string, text: string, client_id: string) =>
-  api(at(key, "send"), SentSchema, { method: "POST", body: { text, client_id } });
+export const send = (key: string, text: string, client_id: string, files: string[] = []) =>
+  api(at(key, "send"), SentSchema, { method: "POST", body: { text, client_id, files } });
+
+/** Bytes a piece of a file holds: in base64, under the 1 MiB the server takes in a request. */
+const PIECE = 600 * 1024;
+
+const base64 = (b: Blob) =>
+  new Promise<string>((ok, no) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result).replace(/^[^,]*,?/, ""));
+    r.onerror = () => no(r.error ?? new Error("the file cannot be read"));
+    r.readAsDataURL(b);
+  });
+
+/** Sends `file` in pieces and gives the name it was kept with, for `send`; `on` hears how much of
+ * it went (0 to 1). A piece whose answer was lost on the way goes once more. */
+export async function upload(key: string, file: Blob, name: string, on: (part: number) => void, signal: AbortSignal) {
+  const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  for (let offset = 0; ; ) {
+    const piece = file.slice(offset, offset + PIECE);
+    const body = { upload: id, name, size: file.size, offset, data: piece.size ? await base64(piece) : "" };
+    signal.throwIfAborted();
+    const go = () => api(at(key, "files"), PieceSchema, { method: "POST", body });
+    const r = await go().catch((e: unknown) => {
+      if (e instanceof ApiError && e.status === 0 && offset + piece.size < file.size) return go();
+      throw e;
+    });
+    signal.throwIfAborted();
+    offset += piece.size;
+    on(file.size ? offset / file.size : 1);
+    if (r.name !== null) return r.name;
+  }
+}
+
+export const imageOf = (key: string, name: string) => api(`${at(key, "file")}?name=${encodeURIComponent(name)}`, ImageSchema);
 
 export const events = (key: string, after: number) => api(`${at(key, "events")}?after=${after}`, EventsSchema);
 

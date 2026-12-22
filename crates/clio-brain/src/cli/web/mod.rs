@@ -15,6 +15,7 @@ mod assets;
 mod auth;
 pub(crate) mod chat;
 mod config;
+pub(crate) mod files;
 mod memory;
 mod parts;
 mod status;

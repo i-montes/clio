@@ -135,7 +135,7 @@ fn fs_read(s: &Sandbox, a: &Value) -> Result<Value> {
 }
 
 /// The type of an image the model can see, by its first bytes (never by its name).
-fn image_mime(b: &[u8]) -> Option<&'static str> {
+pub fn image_mime(b: &[u8]) -> Option<&'static str> {
     if b.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
     } else if b.starts_with(&[0xff, 0xd8, 0xff]) {

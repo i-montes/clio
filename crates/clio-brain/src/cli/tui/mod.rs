@@ -230,7 +230,7 @@ fn system_copy(text: String) {
 }
 
 /// Standard base64, padded.
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
@@ -250,7 +250,7 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 /// The model takes an image of up to 5 MB in base64.
-const IMAGE_MAX: usize = 5 * 1024 * 1024 / 4 * 3;
+pub(crate) const IMAGE_MAX: usize = 5 * 1024 * 1024 / 4 * 3;
 
 /// The PNG on the system clipboard (`desktop::clipboard_png`), checked by its bytes.
 /// shortcut: PNG only and no resizing (what screenshots and browsers copy); add JPEG or scaling

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { ChannelsSchema, type ChatEvent, EventsSchema, MessagesSchema, SentSchema } from "../api/contract.ts";
 import { mockFetch } from "../api/mock.ts";
 import { ConfigSchema, PendingSchema, StateSchema, TasksSchema } from "../api/schemas.ts";
-import { apply, current, type Item, lastSeq } from "./chat.ts";
+import { apply, current, filesOf, type Item, lastSeq } from "./chat.ts";
 
 const get = async (path: string) => (await mockFetch(path)).json();
 const post = async (path: string, body: unknown) =>
@@ -169,4 +169,17 @@ test("older pages come by cursor, and the first page ends the history", async ()
     before.items.map((m) => m.id),
     last.items.map((m) => m.id),
   );
+});
+
+test("the files a message carries are told from its words", () => {
+  const f = (n: string) => `[File: /home/x/Adjuntos/${n}]`;
+  assert.deepEqual(filesOf(`mira\n\n${f("a b.png")}\n${f("c.pdf")}`), { text: "mira", files: ["a b.png", "c.pdf"] });
+  assert.deepEqual(filesOf(f("a.png")), { text: "", files: ["a.png"] });
+  // Only at the end, and only the folder's own.
+  for (const t of [`${f("a.png")}\nmira`, "[File: /etc/passwd]", "hola\n"]) assert.deepEqual(filesOf(t), { text: t, files: [] });
+});
+
+test("the fake server takes files as the real one does", async () => {
+  assert.deepEqual(await post("/api/channels/principal/files", { upload: "u", name: "a.png", size: 4, offset: 0, data: "YWI=" }), { name: null });
+  assert.deepEqual(await post("/api/channels/principal/files", { upload: "u", name: "a.png", size: 4, offset: 2, data: "YWI=" }), { name: "a.png" });
 });

@@ -40,6 +40,7 @@ pub mod mcp;
 mod memory;
 pub mod notify;
 mod ops;
+pub use ops::image_mime;
 pub mod pending;
 mod sanitize;
 pub mod scope;

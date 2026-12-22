@@ -30,6 +30,7 @@ use super::super::home::Dirs;
 use super::super::tui::chat::content_text;
 use super::super::tui::sanitize;
 use super::super::{Res, away, channels as person_channels, now_ms, pending, words};
+use super::files;
 
 /// The most one message may hold, in bytes.
 pub(crate) const MAX_TEXT: usize = 16 * 1024;
@@ -508,6 +509,11 @@ pub(crate) fn route(d: &Dirs, method: &str, path: &str, query: &str, body: &Valu
         }
         ("GET", [key, "messages"]) => messages(d, key, query),
         ("POST", [key, "send"]) => send(d, key, body),
+        ("POST", [_, "files"]) => match str_field(body, "upload").filter(|i| valid_id(i)) {
+            Some(id) => files::put(d, id, body),
+            None => err(400, "upload: 1 to 64 of a-z, A-Z, 0-9, - and _"),
+        },
+        ("GET", [_, "file"]) => files::show(d, param(query, "name")),
         ("GET", [key, "events"]) => match param(query, "after").map(str::parse::<u64>) {
             None => events(d, key, 0),
             Some(Ok(n)) => events(d, key, n),
@@ -636,15 +642,40 @@ fn act(d: &Dirs, key: &str, verb: &str, body: &Value) -> Out {
     }
 }
 
-/// `POST /api/channels/<key>/send {text, client_id}`: queued for the channel's next turn, which
-/// `tick` starts. The turn it goes in (a `turn_start` event says which, for sure) and the `seq`
+/// A client id, or an upload's: a file's name too, so nothing else.
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_CLIENT_ID
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// `POST /api/channels/<key>/send {text, client_id, files?}`: queued for the channel's next turn,
+/// which `tick` starts; `files` are names `files::put` gave, and with one the text may be empty. The turn it goes in (a `turn_start` event says which, for sure) and the `seq`
 /// to read events after.
 fn send(d: &Dirs, key: &str, body: &Value) -> Out {
     let (Some(text), Some(id)) = (str_field(body, "text"), str_field(body, "client_id")) else {
         return err(400, "text and client_id");
     };
     let text = text.trim();
-    if text.is_empty() || text.len() > MAX_TEXT {
+    let names: Option<Vec<&str>> = match body.get("files") {
+        None | Some(Value::Null) => Some(vec![]),
+        Some(v) => v
+            .as_array()
+            .and_then(|a| a.iter().map(Value::as_str).collect()),
+    };
+    let Some(names) = names.filter(|n| n.len() <= files::MAX_FILES) else {
+        return err(
+            400,
+            &crate::tr!(
+                "un mensaje lleva hasta {} archivos",
+                "a message carries up to {} files",
+                files::MAX_FILES
+            ),
+        );
+    };
+    if (text.is_empty() && names.is_empty()) || text.len() > MAX_TEXT {
         return err(
             400,
             &crate::tr!(
@@ -654,15 +685,19 @@ fn send(d: &Dirs, key: &str, body: &Value) -> Out {
             ),
         );
     }
-    let id_ok = !id.is_empty()
-        && id.len() <= MAX_CLIENT_ID
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    if !id_ok {
+    if !valid_id(id) {
         return err(400, "client_id: 1 to 64 of a-z, A-Z, 0-9, - and _");
     }
-    match queue(d, key, text, id) {
+    let text = match files::with_files(d, text, &names) {
+        Ok(t) => t,
+        Err(n) => {
+            return err(
+                422,
+                &crate::tr!("el archivo {n} ya no está", "the file {n} is gone"),
+            );
+        }
+    };
+    match queue(d, key, &text, id) {
         Ok((turn, seq)) => {
             let (_, running) = where_is(d, key);
             (200, json!({"turn": turn, "seq": seq, "running": running}))

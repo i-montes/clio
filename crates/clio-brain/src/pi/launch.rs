@@ -79,14 +79,19 @@ impl Provider {
         if self.extension.is_some() {
             return json!({"providers": {}});
         }
-        json!({"providers": {self.id.clone(): {
+        let mut v = json!({"providers": {self.id.clone(): {
             "baseUrl": self.base_url,
             "api": self.api,
             "apiKey": format!("${{{}}}", self.api_key_env),
             "headers": self.headers,
             "models": [{"id": self.model, "name": self.model, "reasoning": self.reasoning, "contextWindow": self.context_window,
                 "cost": {"input": self.dollars_per_mtok.0, "output": self.dollars_per_mtok.1, "cacheRead": 0, "cacheWrite": 0}}],
-        }}})
+        }}});
+        // Every Claude model sees images; without this Pi takes them out of the message.
+        if self.api == "anthropic-messages" {
+            v["providers"][&self.id]["models"][0]["input"] = json!(["text", "image"]);
+        }
+        v
     }
 }
 

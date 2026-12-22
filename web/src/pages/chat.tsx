@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, Square, Wrench } from "lucide-react";
+import { ArrowDown, ArrowUp, Paperclip, Square, Wrench } from "lucide-react";
 import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import useSWR from "swr";
 
@@ -6,11 +6,12 @@ import { events, readMessages, send, stop } from "../api/channels";
 import { useLive } from "../api/client";
 import type { Msg } from "../api/contract";
 import { PendingSchema } from "../api/schemas";
+import { AttachedRow, SentFiles, useAttached } from "../components/attach";
 import { focus } from "../components/design";
 import { OptionsSheet } from "../components/options";
 import { toast } from "../components/ui/toast";
 import { useT } from "../i18n";
-import { apply, current, type Item, lastSeq } from "../lib/chat";
+import { apply, current, filesOf, type Item, lastSeq } from "../lib/chat";
 import { when } from "../lib/format";
 import { markdown } from "../lib/markdown";
 import { cn } from "../lib/utils";
@@ -43,7 +44,7 @@ function Card({ id }: { id: string }) {
   );
 }
 
-function Line({ m }: { m: Item }) {
+function Line({ m, channel }: { m: Item; channel: string }) {
   const t = useT().web;
   if (m.role === "separator")
     return <p className="mt-0.5 mb-[18px] text-center text-xs text-muted-foreground">{m.text || (m.ts ? when(m.ts) : "")}</p>;
@@ -64,17 +65,21 @@ function Line({ m }: { m: Item }) {
       </p>
     );
   if (m.role === "card") return <div className="mb-5">{m.card && <Card id={m.card.pending_id} />}</div>;
-  if (m.role === "person")
+  if (m.role === "person") {
+    const { text, files } = filesOf(m.text ?? "");
     return (
       <div className="mb-5 flex flex-col items-end">
-        <div
-          className={cn(
-            "max-w-[90%] rounded-[20px_20px_6px_20px] bg-soft px-4 py-[11px] break-words whitespace-pre-wrap",
-            m.failed && "opacity-60",
-          )}
-        >
-          {m.text}
-        </div>
+        <SentFiles channel={channel} names={files} />
+        {text && (
+          <div
+            className={cn(
+              "max-w-[90%] rounded-[20px_20px_6px_20px] bg-soft px-4 py-[11px] break-words whitespace-pre-wrap",
+              m.failed && "opacity-60",
+            )}
+          >
+            {text}
+          </div>
+        )}
         {m.client_id && (m.failed || m.turn === undefined) && (
           <span className={cn("mt-1 px-1 text-[11px]", m.failed ? "text-seal" : "text-muted-foreground")}>
             {m.failed ? t.notSent : t.queued}
@@ -82,6 +87,7 @@ function Line({ m }: { m: Item }) {
         )}
       </div>
     );
+  }
   return <div className="mb-5 break-words">{markdown(m.text ?? "")}</div>;
 }
 
@@ -98,6 +104,12 @@ function Conversation({ channel }: { channel: string }) {
   const [draft, setDraft] = useState("");
   const [far, setFar] = useState(false);
   const [options, setOptions] = useState(false);
+  const { files, setFiles, add, remove } = useAttached(channel);
+  const [over, setOver] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  const names = files.flatMap((f) => f.name ?? []);
+  // All of them up: one still going, or refused, holds the message until it ends or is taken out.
+  const can = names.length === files.length && (!!draft.trim() || names.length > 0);
   const box = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const live = useRef({ after: null as number | null, running: false, sent: 0 });
@@ -178,19 +190,22 @@ function Conversation({ channel }: { channel: string }) {
 
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
-    const text = draft.trim();
-    if (!text) return;
+    if (!can) return;
+    const words = draft.trim();
+    const text = [words, names.map((n) => `[File: /Adjuntos/${n}]`).join("\n")].filter(Boolean).join("\n\n");
     const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     setDraft("");
+    setFiles([]);
     stick.current = true;
     setExtra((x) => [...x, { id: `local:${id}`, role: "person", text, ts: Date.now(), client_id: id }]);
     live.current.sent = Date.now();
     try {
-      await send(channel, text, id);
+      await send(channel, words, id, names);
       poke.current();
     } catch (err) {
       setExtra((x) => x.filter((m) => m.id !== `local:${id}`));
-      setDraft(text);
+      setDraft(words);
+      setFiles(files);
       toast({ kind: "error", title: t.notSent, body: err instanceof Error ? err.message : String(err) });
     }
   };
@@ -214,11 +229,30 @@ function Conversation({ channel }: { channel: string }) {
     );
 
   return (
-    <div className="relative h-full">
+    <div
+      className="relative h-full"
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        setOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false);
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        setOver(false);
+        add(e.dataTransfer.files);
+      }}
+    >
       <div
         ref={box}
         onScroll={onScroll}
-        className="fade-top h-full overflow-y-auto px-3.5 pt-16 pb-[210px] [scrollbar-width:none]"
+        className={cn(
+          "fade-top h-full overflow-y-auto px-3.5 pt-16 [scrollbar-width:none]",
+          files.length ? "pb-[280px]" : "pb-[210px]",
+        )}
       >
         <div className="mx-auto max-w-2xl text-[15px]">
           {before && (
@@ -234,7 +268,7 @@ function Conversation({ channel }: { channel: string }) {
           )}
           {data && items.length === 0 && <p className="py-10 text-center text-sm text-muted-foreground">{t.empty}</p>}
           {items.map((m) => (
-            <Line key={m.id} m={m} />
+            <Line key={m.id} m={m} channel={channel} />
           ))}
           {typing && (
             <div className="mb-5 flex gap-[5px] py-2" role="status" aria-label={t.thinking}>
@@ -259,19 +293,52 @@ function Conversation({ channel }: { channel: string }) {
         </button>
       )}
       <form onSubmit={(e) => void submit(e)} className="absolute inset-x-2.5 bottom-[82px] z-10 mx-auto max-w-2xl">
-        <div className="rounded-[22px] border border-control bg-card px-3.5 pt-3 pb-2.5 shadow-[0_8px_28px_var(--shade)]">
+        <input
+          ref={picker}
+          type="file"
+          multiple
+          hidden
+          onChange={(e) => {
+            add(e.target.files ?? []);
+            // The same file can be chosen again.
+            e.target.value = "";
+          }}
+        />
+        <div
+          className={cn(
+            "rounded-[22px] border border-control bg-card px-3.5 pt-3 pb-2.5 shadow-[0_8px_28px_var(--shade)]",
+            over && "border-primary",
+          )}
+        >
+          <AttachedRow files={files} onRemove={remove} />
           <textarea
             aria-label={t.write}
-            placeholder={t.write}
+            placeholder={over ? t.files.drop : t.write}
             rows={1}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            onPaste={(e) => {
+              // A screenshot or copied files; text copied with a picture of it stays text.
+              const pasted = e.clipboardData;
+              if (!pasted.files.length || pasted.types.includes("text/plain")) return;
+              e.preventDefault();
+              add(pasted.files);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) void submit(e);
             }}
             className="block max-h-40 w-full resize-none bg-transparent px-0.5 pt-1 pb-3 outline-none [field-sizing:content] placeholder:text-muted-foreground"
           />
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              aria-label={t.files.add}
+              title={t.files.add}
+              onClick={() => picker.current?.click()}
+              className={cn("-ml-1.5 grid size-9 place-items-center rounded-full text-ink2", focus)}
+            >
+              <Paperclip className="size-[18px]" strokeWidth={1.7} />
+            </button>
             <button
               type="button"
               onClick={() => setOptions(true)}
@@ -295,7 +362,7 @@ function Conversation({ channel }: { channel: string }) {
             <button
               type="submit"
               aria-label={t.send}
-              disabled={!draft.trim()}
+              disabled={!can}
               className={cn(
                 "grid size-9 place-items-center rounded-full bg-primary text-primary-foreground active:scale-[.92] disabled:opacity-40",
                 !running && "ml-auto",

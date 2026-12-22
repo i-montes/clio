@@ -79,5 +79,14 @@ export function current(events: ChatEvent[]): ChatEvent[] {
   return events.slice(start);
 }
 
+/** The person's message as its words and the names of the files it carries (`[File: <path>]`, each
+ * on a line of its own at the end, as the server writes them). */
+export function filesOf(text: string): { text: string; files: string[] } {
+  const lines = text.split("\n");
+  const files: string[] = [];
+  for (let m; (m = /^\[File: .*\/Adjuntos\/([^/]+)\]$/.exec(lines[lines.length - 1] ?? "")); lines.pop()) files.unshift(m[1] ?? "");
+  return { text: files.length ? lines.join("\n").trimEnd() : text, files };
+}
+
 /** The last sequence number seen. */
 export const lastSeq = (events: ChatEvent[], after: number) => events.reduce((m, e) => Math.max(m, e.seq), after);
