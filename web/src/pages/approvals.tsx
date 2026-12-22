@@ -16,7 +16,7 @@ import {
   type Task,
   TasksSchema,
 } from "../api/schemas";
-import { btn, chip, Empty, Group, Head, Opt, Ring } from "../components/design";
+import { btn, chip, Empty, Group, Head, Opt, press, Ring } from "../components/design";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -385,7 +385,7 @@ function Fold({
   if (!children) return <div className="flex items-center gap-3.5 border-b py-3.5">{head}</div>;
   return (
     <details className="group border-b">
-      <summary className="flex cursor-pointer list-none items-center gap-3.5 py-3.5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/60 [&::-webkit-details-marker]:hidden">
+      <summary className="-mx-2.5 flex cursor-pointer list-none items-center gap-3.5 rounded-xl px-2.5 py-3.5 transition-colors outline-none hover:bg-hover focus-visible:ring-[3px] focus-visible:ring-ring/60 [&::-webkit-details-marker]:hidden">
         {head}
         <ChevronRight className="size-4 text-muted-foreground transition-transform group-open:rotate-90" />
       </summary>
@@ -504,7 +504,7 @@ function Permissions() {
           {s.window && (
             <button
               type="button"
-              className="rounded-[10px] border px-3.5 py-1.5 text-[13px] font-medium text-ink2 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/60"
+              className={cn("rounded-[10px] border px-3.5 py-1.5 text-[13px] font-medium text-ink2", press)}
               disabled={busy !== null}
               onClick={() => void run("/api/grant/off", {}, refresh)}
             >

@@ -76,7 +76,7 @@ function node(token: Token, key: string): ReactNode {
     case "code":
       return h(
         "pre",
-        { key, className: "my-3 overflow-x-auto rounded-xl bg-soft p-3 font-mono text-[13px] leading-relaxed" },
+        { key, className: "my-3 overflow-x-auto rounded-xl bg-hover p-3 font-mono text-[13px] leading-relaxed" },
         h("code", null, t.text),
       );
     case "blockquote":
@@ -112,7 +112,7 @@ function node(token: Token, key: string): ReactNode {
     case "del":
       return h("del", { key }, ...nodes(t.tokens, key));
     case "codespan":
-      return h("code", { key, className: "rounded bg-soft px-1 py-0.5 font-mono text-[0.9em]" }, t.text);
+      return h("code", { key, className: "rounded bg-hover px-1 py-0.5 font-mono text-[0.9em]" }, t.text);
     case "link":
     case "image":
       return link(t, key);

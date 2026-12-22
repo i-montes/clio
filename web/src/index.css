@@ -26,6 +26,10 @@
   --control: #e9ecec;
   --ring: #8a9094;
   --sidebar: #f6f7f7;
+  --bubble: #f1f2f2;
+  /* What the pointer is on, and what is chosen: a wash of the ink, so it shows on any layer. */
+  --hover: color-mix(in srgb, var(--foreground) 7%, transparent);
+  --chosen: color-mix(in srgb, var(--foreground) 11%, transparent);
   --ink2: #4a4f53;
   --seal: #c8442c;
   --blue: #6b8fb5;
@@ -33,33 +37,34 @@
   --shade: #0000000f;
 }
 
-/* Dark is a set of greys, not black, each layer told from the one under it, and small text keeps
-   6:1 or more even on the soft grey (AA asks 4.5:1). `--control`, the edge of what is typed in or
-   pressed, keeps 3:1 on all of them (WCAG 1.4.11). */
+/* Dark is a set of neutral greys, each layer told from the one under it: the page, the bar at the
+   left, a card, what Clio says. Small text keeps 5:1 or more on all of them (AA asks 4.5:1), and
+   `--control`, the edge of what is typed in or pressed, 3:1 (WCAG 1.4.11). */
 .dark {
-  --background: #212529;
-  --foreground: #f9fafa;
-  --card: #2d3237;
-  --card-foreground: #f9fafa;
-  --primary: #f9fafa;
-  --primary-foreground: #212529;
-  --secondary: #3c4248;
-  --secondary-foreground: #e2e5e7;
-  --muted: #3c4248;
-  --muted-foreground: #c4cacf;
-  --accent: #3c4248;
-  --accent-foreground: #f9fafa;
+  --background: #191919;
+  --foreground: #f5f5f4;
+  --card: #262626;
+  --card-foreground: #f5f5f4;
+  --primary: #f5f5f4;
+  --primary-foreground: #191919;
+  --secondary: #363636;
+  --secondary-foreground: #dededc;
+  --muted: #363636;
+  --muted-foreground: #b4b4b2;
+  --accent: #363636;
+  --accent-foreground: #f5f5f4;
   --destructive: #ff9d88;
   --warning: oklch(0.82 0.16 75);
   --success: #9dd6ac;
-  --border: #59616a;
-  --control: #939ca4;
-  --ring: #c4cacf;
-  --sidebar: #2d3237;
-  --ink2: #e2e5e7;
+  --border: #3a3a3a;
+  --control: #828282;
+  --ring: #c4c4c2;
+  --sidebar: #1f1f1f;
+  --bubble: #303030;
+  --ink2: #dededc;
   --seal: #ff9d88;
   --blue: #a8cbee;
-  --glass: #2d3237e6;
+  --glass: #262626e6;
   --shade: #00000066;
 }
 
@@ -88,6 +93,9 @@
   --color-control: var(--control);
   --color-ring: var(--ring);
   --color-sidebar: var(--sidebar);
+  --color-bubble: var(--bubble);
+  --color-hover: var(--hover);
+  --color-chosen: var(--chosen);
   --color-soft: var(--muted);
   --color-ink2: var(--ink2);
   --color-seal: var(--seal);
@@ -106,6 +114,10 @@
   }
   html.dark {
     color-scheme: dark;
+  }
+  /* Tailwind leaves a button with the arrow. */
+  :is(button, summary, [role="button"]):not(:disabled) {
+    cursor: pointer;
   }
   body {
     @apply bg-background text-foreground antialiased;
@@ -153,6 +165,15 @@
   .ch-dot {
     background: var(--ch);
   }
+  /* The person's message, in the channel's colour: its hue at one lightness, so the text reads the
+     same on every one. The main chat has no colour of its own: blue. */
+  .ch-bubble {
+    background: oklch(from var(--ch) 0.92 min(c, 0.05) h);
+  }
+  .dark .ch-bubble {
+    background: oklch(from var(--ch) 0.33 min(c, 0.1) h);
+  }
+  .ch-none.ch-bubble { --ch: #4f86c6; }
   .dark .ch-tile {
     color: color-mix(in srgb, var(--ch) 70%, white);
   }
@@ -167,7 +188,7 @@
   background: radial-gradient(circle at 50% 40%, #ffffff 0%, var(--background) 70%);
 }
 .map-dark {
-  background: radial-gradient(circle at 50% 40%, #2b3035 0%, var(--background) 70%);
+  background: radial-gradient(circle at 50% 40%, #262626 0%, var(--background) 70%);
 }
 .memory-loading {
   background-image: radial-gradient(var(--border) 1.5px, transparent 1.5px);

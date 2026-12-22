@@ -9,8 +9,8 @@ import { cn } from "../lib/utils";
 import { useUi } from "../store/ui";
 import { ChannelIcon } from "./channel-style";
 import { ClioPanel } from "./clio-panel";
-import { Enso, focus } from "./design";
-import { Drawer } from "./drawer";
+import { Enso, press } from "./design";
+import { barRow, Drawer } from "./drawer";
 import { Pieces } from "./pieces";
 
 const tabs: { to: string; key: "chat" | "approvals" | "create" | "memory"; icon: LucideIcon }[] = [
@@ -20,18 +20,19 @@ const tabs: { to: string; key: "chat" | "approvals" | "create" | "memory"; icon:
   { to: "/memory", key: "memory", icon: Network },
 ];
 
-const round = cn("glass pointer-events-auto relative grid size-[42px] place-items-center rounded-full", focus);
+const round = cn("glass pointer-events-auto relative grid size-[42px] place-items-center rounded-full", press, "hover:bg-soft");
 
 /** A tab's scrolling page, under the top bar and above the tab bar. */
 export const Page = ({ children }: { children: ReactNode }) => (
-  <div className="fade-top h-full overflow-y-auto px-[18px] pt-[62px] pb-[110px] [scrollbar-width:none]">
+  <div className="fade-top h-full overflow-y-auto px-[18px] pt-[62px] pb-[110px] [scrollbar-width:none] md:pb-12 md:[scrollbar-width:thin]">
     <div className="mx-auto max-w-2xl">{children}</div>
   </div>
 );
 
 /**
  * The design's frame: the top bar (channels, the title, Piezas and Clio), the tab page, the
- * floating tab bar, the drawer of channels (fixed at the left on a wide screen) and the sheets.
+ * floating tab bar, the drawer of channels and the sheets. On a wide screen the drawer is fixed at
+ * the left and holds the tabs, so there is no tab bar.
  */
 export function Frame({ onStop }: { onStop: () => void }) {
   const t = useT().web;
@@ -47,15 +48,29 @@ export function Frame({ onStop }: { onStop: () => void }) {
   const unread = channels?.some((c) => c.key !== channel && !c.archived && c.unread);
   return (
     <div className="flex h-svh overflow-hidden bg-background">
-      <Drawer open={drawer} onClose={() => setDrawer(false)} />
+      <Drawer open={drawer} onClose={() => setDrawer(false)}>
+        {tabs
+          .filter((x) => x.key !== "chat")
+          .map(({ to, key, icon: Icon }) => (
+            <NavLink key={to} to={to} className={({ isActive }) => barRow(isActive)}>
+              <Icon className="mx-[3px] size-[18px]" strokeWidth={1.7} aria-hidden="true" />
+              <span className="flex-1">{t.tabs[key]}</span>
+              {key === "approvals" && waiting > 0 && (
+                <span className="grid h-[18px] min-w-[18px] place-items-center rounded-full bg-seal px-1 text-[11px] font-semibold text-background">
+                  {waiting}
+                </span>
+              )}
+            </NavLink>
+          ))}
+      </Drawer>
       <div className="relative min-w-0 flex-1">
-        <header className="pointer-events-none absolute inset-x-0 top-2 z-20 grid h-[52px] grid-cols-[1fr_auto_1fr] items-center px-2.5">
+        <header className="pointer-events-none absolute inset-x-0 top-2 z-20 grid h-[52px] grid-cols-[1fr_auto_1fr] items-center px-2.5 md:top-0 md:grid-cols-[1fr_auto] md:px-4">
           <button
             type="button"
             aria-label={t.channels}
             aria-expanded={drawer}
             onClick={() => setDrawer(true)}
-            className={cn(round, "justify-self-start md:invisible")}
+            className={cn(round, "justify-self-start md:hidden")}
           >
             <svg
               viewBox="0 0 24 24"
@@ -76,27 +91,35 @@ export function Frame({ onStop }: { onStop: () => void }) {
             type="button"
             onClick={() => setDrawer(true)}
             className={cn(
-              "glass pointer-events-auto flex h-[42px] max-w-[210px] items-center gap-[5px] rounded-[22px] px-2.5 font-display text-[17px] font-semibold md:pointer-events-none",
-              focus,
+              "pointer-events-auto flex h-[42px] max-w-[210px] items-center gap-[5px] rounded-[22px] px-2.5 text-[17px] font-semibold max-md:glass max-md:hover:bg-soft",
+              "md:pointer-events-none md:col-start-1 md:max-w-full md:min-w-0 md:justify-self-start md:px-1 md:text-[15px]",
+              // The others say their name in the page itself.
+              tab !== "chat" && "md:hidden",
+              press,
             )}
           >
             {tab === "chat" && here && (
               <ChannelIcon
                 icon={here.icon}
                 color={here.color}
-                className="size-[26px] rounded-lg"
+                className="size-[26px] rounded-lg md:bg-transparent"
                 size="size-[15px]"
               />
             )}
-            <span className="truncate">{title}</span>
+            <span className="truncate font-display">{title}</span>
+            {tab === "chat" && here?.purpose && (
+              <span className="ml-1.5 hidden truncate text-[13px] font-normal text-muted-foreground md:block">
+                {here.purpose}
+              </span>
+            )}
             {tab === "chat" && <ChevronDown className="size-3.5 text-muted-foreground md:hidden" strokeWidth={1.7} />}
           </button>
-          <div className="glass pointer-events-auto flex justify-self-end rounded-3xl">
+          <div className="pointer-events-auto flex justify-self-end rounded-3xl max-md:glass md:col-start-2 md:gap-1">
             <button
               type="button"
               aria-label={t.pieces}
               onClick={() => setOpen("parts")}
-              className={cn("grid size-[42px] place-items-center rounded-full", focus)}
+              className={cn("grid size-[42px] place-items-center rounded-full md:size-9 md:rounded-lg", press)}
             >
               <LayoutGrid className="size-5" strokeWidth={1.7} />
             </button>
@@ -104,7 +127,7 @@ export function Frame({ onStop }: { onStop: () => void }) {
               type="button"
               aria-label={t.clio}
               onClick={() => setOpen("clio")}
-              className={cn("grid size-[42px] place-items-center rounded-full", focus)}
+              className={cn("grid size-[42px] place-items-center rounded-full md:size-9 md:rounded-lg", press)}
             >
               <Enso />
             </button>
@@ -113,7 +136,7 @@ export function Frame({ onStop }: { onStop: () => void }) {
         <main className="absolute inset-0">
           <Outlet />
         </main>
-        <nav className="glass absolute inset-x-3 bottom-3.5 z-20 mx-auto flex h-[58px] max-w-xl gap-1 rounded-[30px] p-[5px]">
+        <nav className="glass absolute inset-x-3 bottom-3.5 z-20 mx-auto flex md:hidden h-[58px] max-w-xl gap-1 rounded-[30px] p-[5px]">
           {tabs.map(({ to, key, icon: Icon }) => (
             <NavLink
               key={to}
@@ -122,7 +145,7 @@ export function Frame({ onStop }: { onStop: () => void }) {
               className={({ isActive }) =>
                 cn(
                   "relative flex flex-1 flex-col items-center justify-center gap-px rounded-[25px] text-[10px] text-muted-foreground",
-                  focus,
+                  press,
                   isActive && "bg-soft font-semibold text-foreground",
                 )
               }

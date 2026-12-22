@@ -13,7 +13,7 @@ export function Create() {
     <>
       <Head title={useT().web.tabs.create} sub={w.sub} />
       <div
-        className="mb-1.5 rounded-[20px] border p-3.5 opacity-60 shadow-[0_6px_22px_var(--shade)]"
+        className="pointer-events-none mb-1.5 rounded-[20px] border p-3.5 opacity-60 shadow-[0_6px_22px_var(--shade)]"
         aria-disabled="true"
       >
         <input

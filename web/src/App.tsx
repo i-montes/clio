@@ -82,7 +82,7 @@ function Shell() {
         <Route
           path="memory"
           element={
-            <div className="h-full pt-[60px] pb-[84px]">
+            <div className="h-full pt-[60px] pb-[84px] md:pb-0">
               <Suspense fallback={null}>
                 <Memory />
               </Suspense>

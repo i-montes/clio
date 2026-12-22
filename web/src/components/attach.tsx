@@ -141,7 +141,7 @@ export function AttachedRow({ files, onRemove }: { files: Attached[]; onRemove: 
             aria-label={fill(t.remove, { name: f.label })}
             onClick={() => onRemove(f.id)}
             className={cn(
-              "absolute -top-1.5 -right-1.5 grid size-6 place-items-center rounded-full bg-primary text-primary-foreground",
+              "absolute -top-1.5 -right-1.5 grid size-6 place-items-center rounded-full bg-primary text-primary-foreground transition-transform hover:scale-110",
               focus,
             )}
           >

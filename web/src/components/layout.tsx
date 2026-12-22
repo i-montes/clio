@@ -3,7 +3,7 @@ import { Link, Outlet } from "react-router";
 
 import { useT } from "../i18n";
 import { cn } from "../lib/utils";
-import { Enso, focus } from "./design";
+import { Enso, press } from "./design";
 
 /**
  * The frame of the pages the design does not draw (Estado and its tabs, Ajustes, Piezas, Llaves):
@@ -15,7 +15,7 @@ export function Layout() {
     <div className="min-h-svh">
       <header className="sticky top-0 z-10 border-b bg-background/90 backdrop-blur">
         <div className="mx-auto flex h-14 max-w-5xl items-center gap-2 px-2 md:px-6">
-          <Link to="/" aria-label={t.web.back} className={cn("grid size-10 place-items-center rounded-full", focus)}>
+          <Link to="/" aria-label={t.web.back} className={cn("grid size-10 place-items-center rounded-full", press)}>
             <ChevronLeft className="size-[22px]" strokeWidth={1.7} />
           </Link>
           <Enso className="size-6" />

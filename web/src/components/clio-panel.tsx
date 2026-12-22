@@ -9,7 +9,7 @@ import { fill, useT } from "../i18n";
 import { usd, when } from "../lib/format";
 import { cn } from "../lib/utils";
 import { type Theme, useUi } from "../store/ui";
-import { Enso, focus, Group, Opt } from "./design";
+import { Enso, focus, Group, Opt, press } from "./design";
 import { Share } from "./share";
 import { Dialog } from "./ui/dialog";
 
@@ -32,7 +32,7 @@ function Go({
   aside?: ReactNode;
 }) {
   return (
-    <Link to={to} onClick={onGo} className={cn("block rounded-md", focus)}>
+    <Link to={to} onClick={onGo} className={cn("-mx-2.5 block rounded-xl px-2.5", press)}>
       <Opt title={title} sub={sub}>
         {aside}
         <ChevronRight className="size-4 text-muted-foreground" />
@@ -167,7 +167,7 @@ export function ClioPanel({ open, onClose, onStop }: { open: boolean; onClose: (
               aria-pressed={theme === k}
               onClick={() => setTheme(k)}
               className={cn(
-                "flex-1 rounded-lg py-[5px] text-[13px] text-muted-foreground",
+                "flex-1 rounded-lg py-[5px] text-[13px] text-muted-foreground transition-colors hover:text-foreground",
                 focus,
                 theme === k && "bg-background font-medium text-foreground shadow-sm",
               )}
@@ -182,7 +182,7 @@ export function ClioPanel({ open, onClose, onStop }: { open: boolean; onClose: (
         onClick={onStop}
         className={cn(
           "mt-2 mb-4 flex items-center justify-center gap-2 rounded-[11px] border px-4 py-2.5 text-sm text-ink2",
-          focus,
+          press,
         )}
       >
         <Power className="size-4" /> {t.stop}

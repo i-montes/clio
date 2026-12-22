@@ -7,7 +7,7 @@ import { api, ApiError, useClioState, useConfig } from "../api/client";
 import { ConfigSchema } from "../api/schemas";
 import { fill, useT } from "../i18n";
 import { cn } from "../lib/utils";
-import { btn, focus, Opt } from "./design";
+import { btn, focus, Opt, press } from "./design";
 import { Alert, AlertDescription } from "./ui/alert";
 import { Dialog } from "./ui/dialog";
 import { Switch } from "./ui/switch";
@@ -105,7 +105,7 @@ export function OptionsSheet({ open, onClose }: { open: boolean; onClose: () => 
                   disabled={busy}
                   onClick={() => void save({ section: "ui", name: "language", value: l })}
                   className={cn(
-                    "rounded-lg px-3 py-[5px] text-[13px] text-muted-foreground uppercase",
+                    "rounded-lg px-3 py-[5px] text-[13px] text-muted-foreground uppercase transition-colors hover:text-foreground",
                     focus,
                     lang === l && "bg-background font-medium text-foreground shadow-sm",
                   )}
@@ -117,14 +117,14 @@ export function OptionsSheet({ open, onClose }: { open: boolean; onClose: () => 
           </Opt>
           {toggle("jev", "memory", w.memory)}
           {typeof parallel === "number" && (
-            <Link to="/settings/subagent" onClick={onClose} className={cn("rounded-md", focus)}>
+            <Link to="/settings/subagent" onClick={onClose} className={cn("-mx-2.5 rounded-xl px-2.5", press)}>
               <Opt title={w.subagents[0]} sub={fill(w.subagents[1] ?? "", { n: String(parallel) })}>
                 <ChevronRight className="size-4 text-muted-foreground" />
               </Opt>
             </Link>
           )}
           {toggle("jev", "enabled", w.judge)}
-          <Link to="/settings/ui" onClick={onClose} className={cn("rounded-md", focus)}>
+          <Link to="/settings/ui" onClick={onClose} className={cn("-mx-2.5 rounded-xl px-2.5", press)}>
             <Opt title={w.all[0]} sub={w.all[1]}>
               <ChevronRight className="size-4 text-muted-foreground" />
             </Opt>

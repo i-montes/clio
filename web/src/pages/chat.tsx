@@ -1,13 +1,14 @@
-import { ArrowDown, ArrowUp, Paperclip, Square, Wrench } from "lucide-react";
+import { ArrowDown, ArrowUp, Paperclip, SlidersHorizontal, Square, Wrench } from "lucide-react";
 import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import useSWR from "swr";
 
-import { events, readMessages, send, stop } from "../api/channels";
+import { events, readMessages, send, stop, useChannels } from "../api/channels";
 import { useLive } from "../api/client";
 import type { Msg } from "../api/contract";
 import { PendingSchema } from "../api/schemas";
 import { AttachedRow, SentFiles, useAttached } from "../components/attach";
-import { focus } from "../components/design";
+import { colorClass } from "../components/channel-style";
+import { focus, press } from "../components/design";
 import { OptionsSheet } from "../components/options";
 import { toast } from "../components/ui/toast";
 import { useT } from "../i18n";
@@ -44,7 +45,7 @@ function Card({ id }: { id: string }) {
   );
 }
 
-function Line({ m, channel }: { m: Item; channel: string }) {
+function Line({ m, channel, color }: { m: Item; channel: string; color?: string | null }) {
   const t = useT().web;
   if (m.role === "separator")
     return <p className="mt-0.5 mb-[18px] text-center text-xs text-muted-foreground">{m.text || (m.ts ? when(m.ts) : "")}</p>;
@@ -73,7 +74,8 @@ function Line({ m, channel }: { m: Item; channel: string }) {
         {text && (
           <div
             className={cn(
-              "max-w-[90%] rounded-[20px_20px_6px_20px] bg-soft px-4 py-[11px] break-words whitespace-pre-wrap",
+              "ch-bubble max-w-[90%] rounded-[20px_20px_6px_20px] px-4 py-[11px] break-words whitespace-pre-wrap",
+              colorClass(color),
               m.failed && "opacity-60",
             )}
           >
@@ -88,7 +90,11 @@ function Line({ m, channel }: { m: Item; channel: string }) {
       </div>
     );
   }
-  return <div className="mb-5 break-words">{markdown(m.text ?? "")}</div>;
+  return (
+    <div className="mb-5 w-fit max-w-full rounded-[20px_20px_20px_6px] bg-bubble px-4 py-[11px] break-words md:max-w-[90%]">
+      {markdown(m.text ?? "")}
+    </div>
+  );
 }
 
 /** One channel's conversation: its messages, the running turn as it comes, and the composer. */
@@ -104,6 +110,7 @@ function Conversation({ channel }: { channel: string }) {
   const [draft, setDraft] = useState("");
   const [far, setFar] = useState(false);
   const [options, setOptions] = useState(false);
+  const color = useChannels().data?.channels.find((c) => c.key === channel)?.color;
   const { files, setFiles, add, remove } = useAttached(channel);
   const [over, setOver] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
@@ -250,16 +257,16 @@ function Conversation({ channel }: { channel: string }) {
         ref={box}
         onScroll={onScroll}
         className={cn(
-          "fade-top h-full overflow-y-auto px-3.5 pt-16 [scrollbar-width:none]",
-          files.length ? "pb-[280px]" : "pb-[210px]",
+          "fade-top h-full overflow-y-auto px-3.5 pt-16 [scrollbar-width:none] md:[scrollbar-width:thin]",
+          files.length ? "pb-[236px] md:pb-[176px]" : "pb-[164px] md:pb-[104px]",
         )}
       >
-        <div className="mx-auto max-w-2xl text-[15px]">
+        <div className="mx-auto max-w-2xl text-[15px] md:max-w-3xl">
           {before && (
             <div className="mb-4 flex justify-center">
               <button
                 type="button"
-                className={cn("rounded-2xl border px-3 py-1 text-xs text-ink2", focus)}
+                className={cn("rounded-2xl border px-3 py-1 text-xs text-ink2", press)}
                 onClick={() => void earlier()}
               >
                 {t.older}
@@ -268,7 +275,7 @@ function Conversation({ channel }: { channel: string }) {
           )}
           {data && items.length === 0 && <p className="py-10 text-center text-sm text-muted-foreground">{t.empty}</p>}
           {items.map((m) => (
-            <Line key={m.id} m={m} channel={channel} />
+            <Line key={m.id} m={m} channel={channel} color={color} />
           ))}
           {typing && (
             <div className="mb-5 flex gap-[5px] py-2" role="status" aria-label={t.thinking}>
@@ -285,14 +292,14 @@ function Conversation({ channel }: { channel: string }) {
           aria-label={t.jump}
           onClick={() => box.current?.scrollTo({ top: box.current.scrollHeight, behavior: "smooth" })}
           className={cn(
-            "absolute right-4 bottom-[150px] z-10 grid size-[38px] place-items-center rounded-full border bg-card shadow-[0_4px_14px_var(--shade)]",
+            "absolute right-4 bottom-[150px] z-10 grid size-[38px] place-items-center rounded-full border bg-card shadow-[0_4px_14px_var(--shade)] transition-colors hover:bg-soft md:bottom-[88px]",
             focus,
           )}
         >
           <ArrowDown className="size-[18px]" strokeWidth={1.7} />
         </button>
       )}
-      <form onSubmit={(e) => void submit(e)} className="absolute inset-x-2.5 bottom-[82px] z-10 mx-auto max-w-2xl">
+      <form onSubmit={(e) => void submit(e)} className="absolute inset-x-2.5 bottom-[82px] z-10 mx-auto max-w-2xl md:bottom-4 md:max-w-3xl">
         <input
           ref={picker}
           type="file"
@@ -306,45 +313,47 @@ function Conversation({ channel }: { channel: string }) {
         />
         <div
           className={cn(
-            "rounded-[22px] border border-control bg-card px-3.5 pt-3 pb-2.5 shadow-[0_8px_28px_var(--shade)]",
+            "rounded-[22px] border bg-background px-2 py-1.5 shadow-[0_8px_28px_var(--shade)] transition-colors focus-within:border-control hover:border-control dark:bg-bubble",
             over && "border-primary",
           )}
         >
           <AttachedRow files={files} onRemove={remove} />
-          <textarea
-            aria-label={t.write}
-            placeholder={over ? t.files.drop : t.write}
-            rows={1}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onPaste={(e) => {
-              // A screenshot or copied files; text copied with a picture of it stays text.
-              const pasted = e.clipboardData;
-              if (!pasted.files.length || pasted.types.includes("text/plain")) return;
-              e.preventDefault();
-              add(pasted.files);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) void submit(e);
-            }}
-            className="block max-h-40 w-full resize-none bg-transparent px-0.5 pt-1 pb-3 outline-none [field-sizing:content] placeholder:text-muted-foreground"
-          />
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-end gap-1">
             <button
               type="button"
               aria-label={t.files.add}
               title={t.files.add}
               onClick={() => picker.current?.click()}
-              className={cn("-ml-1.5 grid size-9 place-items-center rounded-full text-ink2", focus)}
+              className={cn("grid size-9 shrink-0 place-items-center rounded-full text-ink2", press)}
             >
               <Paperclip className="size-[18px]" strokeWidth={1.7} />
             </button>
+            <textarea
+              aria-label={t.write}
+              placeholder={over ? t.files.drop : t.write}
+              rows={1}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onPaste={(e) => {
+                // A screenshot or copied files; text copied with a picture of it stays text.
+                const pasted = e.clipboardData;
+                if (!pasted.files.length || pasted.types.includes("text/plain")) return;
+                e.preventDefault();
+                add(pasted.files);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) void submit(e);
+              }}
+              className="block max-h-40 min-w-0 flex-1 resize-none self-center bg-transparent px-1 py-1.5 outline-none [field-sizing:content] placeholder:text-muted-foreground"
+            />
             <button
               type="button"
               onClick={() => setOptions(true)}
-              className={cn("rounded-[14px] px-[11px] py-[5px] text-xs text-muted-foreground", focus)}
+              aria-label={t.options}
+              title={t.options}
+              className={cn("grid size-9 shrink-0 place-items-center rounded-full text-ink2", press)}
             >
-              {t.options}
+              <SlidersHorizontal className="size-[18px]" strokeWidth={1.7} />
             </button>
             {running ? (
               <button
@@ -352,7 +361,7 @@ function Conversation({ channel }: { channel: string }) {
                 aria-label={t.stop}
                 onClick={() => void halt()}
                 className={cn(
-                  "ml-auto grid size-9 place-items-center rounded-full bg-primary text-primary-foreground active:scale-[.92]",
+                  "grid size-9 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground transition hover:opacity-85 active:scale-[.92]",
                   focus,
                 )}
               >
@@ -364,8 +373,7 @@ function Conversation({ channel }: { channel: string }) {
               aria-label={t.send}
               disabled={!can}
               className={cn(
-                "grid size-9 place-items-center rounded-full bg-primary text-primary-foreground active:scale-[.92] disabled:opacity-40",
-                !running && "ml-auto",
+                "grid size-9 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground transition enabled:hover:opacity-85 active:scale-[.92] disabled:opacity-40",
                 focus,
               )}
             >

@@ -32,7 +32,7 @@ export type Group = { id: number; size: number; name: string; color: string };
 /** The page's colours as the map needs them (sigma takes `#rrggbb` only). */
 export type Palette = { bg: string; fg: string; card: string; muted: string; ring: string };
 export const LIGHT: Palette = { bg: "#fafaf9", fg: "#292524", card: "#ffffff", muted: "#78716c", ring: "#1c1917" };
-export const DARK: Palette = { bg: "#212529", fg: "#f9fafa", card: "#2d3237", muted: "#c4cacf", ring: "#f9fafa" };
+export const DARK: Palette = { bg: "#191919", fg: "#f5f5f4", card: "#262626", muted: "#b4b4b2", ring: "#f5f5f4" };
 
 const DAY = 86_400;
 
