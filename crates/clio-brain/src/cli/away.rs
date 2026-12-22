@@ -119,6 +119,8 @@ pub enum Outcome {
     Left(usize),
     /// A bound, a flag, a failure or the person's `clio away stop` ended it.
     Stopped(String),
+    /// A turn's model failed and said nothing: its errors.
+    Failed(String),
     /// It did not run, and why (told once).
     NotRun(String),
     /// Another away run, or a chat, holds what it needs.
@@ -137,6 +139,7 @@ impl Outcome {
             Self::Done => "done".into(),
             Self::Left(n) => format!("done, {n} decisions wait for you"),
             Self::Stopped(why) => format!("stopped: {why}"),
+            Self::Failed(why) => format!("its model failed: {why}"),
             Self::NotRun(why) => format!("not run: {why}"),
             Self::Busy => "busy".into(),
             Self::Yielded => "stopped for you".into(),
@@ -717,6 +720,7 @@ fn run_with(
     }
     match &outcome {
         Outcome::Stopped(r) => text.push_str(&format!(" · she stopped: {r}")),
+        Outcome::Failed(r) => text.push_str(&format!(" · her model failed: {r}")),
         Outcome::Yielded => text.push_str(STOPPED_FOR_YOU),
         _ => {}
     }
@@ -862,6 +866,9 @@ fn go(
                 ));
             }
         };
+        if sum.text.trim().is_empty() && !sum.errors.is_empty() {
+            break Outcome::Failed(clio_brain::pi::round::cap(&sum.errors.join("; "), 300));
+        }
         if let Some(stop) = sum.stopped.filter(|s| *s != Stop::Repeats) {
             break Outcome::Stopped(format!("a limit cut her turn: {}", stop.name()));
         }
@@ -1870,22 +1877,13 @@ pub(crate) fn start_web(d: &Dirs, key: &str) -> Res<()> {
 
 /// `clio away web <key>`: what the page left for channel `key` (`web::chat`) goes as the person's
 /// words in one away run in the channel's conversation (its first session, when it has none), with
-/// its events written for the page. A conversation another holds gives the messages back.
+/// its events written for the page. A conversation another holds gives the messages back. A
+/// session the model can no longer be reached from (`local::stuck`) is renewed once, as the
+/// terminal renews it (`meta.previous`, the last turns carried), and the words go again there.
 fn web(d: &Dirs, key: &str) -> Res<Outcome> {
     use super::web::chat;
     let Some(taken) = chat::take(d, key)? else {
         return Ok(Outcome::Busy);
-    };
-    let head = super::chat::local::channel_head(d, key);
-    let (run, target) = match head {
-        Some((run, reference)) => (run, Target::Existing { reference }),
-        None => match super::chat::local::prepare_channel(d, key) {
-            Ok(id) => (id.clone(), Target::First { id }),
-            Err(e) => {
-                chat::failed(d, key, &taken, &e);
-                return Ok(Outcome::NotRun(e));
-            }
-        },
     };
     for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGHUP] {
         signal_hook::flag::register(sig, turn_mark::LEAVING_BY_SIGNAL.clone())
@@ -1893,12 +1891,6 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
     }
     let cfg = Config::load(d).map(|c| c.away).unwrap_or_default();
     let dirs = Arc::new(d.clone());
-    let open = || -> Result<Arc<dyn Session>, String> {
-        LocalSource::new(dirs.clone())
-            .web()
-            .open(&target)
-            .map(|o| o.session)
-    };
     let scrub = super::debug::scrubber(d);
     let sink = |e: &Event| {
         if let Some(v) = chat::event_of(e, &scrub) {
@@ -1921,26 +1913,74 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
             }
         }
     };
-    let o = run_with(
-        d,
-        &run,
-        &AwayWhy::Web,
-        Some(&taken.text()),
-        "",
-        &Ctx {
-            ready: ready_for(d, &run, true),
-            open: &open,
-            max_turns: cfg.max_turns,
-            max: Duration::from_secs(cfg.max_seconds),
-            elapsed: &|b: Instant| b.elapsed(),
-            grace: GRACE,
-            notify: notifier(),
-            leaving: &turn_mark::LEAVING_BY_SIGNAL,
-            chain: None,
-            sink: Some(&sink),
-            turned: Some(&turned),
-        },
-    );
+    let mut renew = false;
+    let o = loop {
+        let head = super::chat::local::channel_head(d, key);
+        let (run, target, carried) = match &head {
+            Some((_, reference)) if renew => {
+                let next =
+                    super::chat::carry::from_file(reference, super::chat::carry::Why::Cap, &[])
+                        .and_then(|lines| {
+                            let (id, _) =
+                                LocalSource::new(dirs.clone()).next_run(reference, false)?;
+                            Ok((id, lines))
+                        });
+                match next {
+                    Ok((id, lines)) => (id.clone(), Target::First { id }, Some(lines)),
+                    Err(e) => break Ok(Outcome::NotRun(e)),
+                }
+            }
+            Some((run, reference)) => (
+                run.clone(),
+                Target::Existing {
+                    reference: reference.clone(),
+                },
+                None,
+            ),
+            None => match super::chat::local::prepare_channel(d, key) {
+                Ok(id) => (id.clone(), Target::First { id }, None),
+                Err(e) => {
+                    chat::failed(d, key, &taken, &e);
+                    return Ok(Outcome::NotRun(e));
+                }
+            },
+        };
+        let open = || -> Result<Arc<dyn Session>, String> {
+            let o = LocalSource::new(dirs.clone()).web().open(&target)?;
+            if let Some(lines) = &carried {
+                o.session.carry(lines.clone(), false);
+            }
+            Ok(o.session)
+        };
+        let o = run_with(
+            d,
+            &run,
+            &AwayWhy::Web,
+            Some(&taken.text()),
+            "",
+            &Ctx {
+                ready: ready_for(d, &run, true),
+                open: &open,
+                max_turns: cfg.max_turns,
+                max: Duration::from_secs(cfg.max_seconds),
+                elapsed: &|b: Instant| b.elapsed(),
+                grace: GRACE,
+                notify: notifier(),
+                leaving: &turn_mark::LEAVING_BY_SIGNAL,
+                chain: None,
+                sink: Some(&sink),
+                turned: Some(&turned),
+            },
+        );
+        if !renew
+            && head.is_some()
+            && matches!(&o, Ok(Outcome::Failed(e)) if super::chat::local::stuck(e))
+        {
+            renew = true;
+            continue;
+        }
+        break o;
+    };
     match &o {
         Ok(o) => chat::ended(d, key, taken, o),
         Err(e) => chat::ended(d, key, taken, &Outcome::NotRun(e.clone())),

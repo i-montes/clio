@@ -206,6 +206,9 @@ pub struct Chat {
     /// Clio renews the session (host mode) once she may: tried at the end of each turn until it
     /// is done. A late flag outranks any other reason.
     pub rotate_due: Option<crate::cli::chat::carry::Why>,
+    /// The person's message went again in a session renewed because the model could no longer
+    /// be reached from the old one (`local::stuck`): not again until a turn gets through.
+    pub healing: bool,
     /// When the last turn of this chat ended (`0`: none yet): hours idle renew before a message.
     pub idle_since_ms: u64,
     /// The model's checklist (`todo_write`), pinned above the status line.
@@ -305,6 +308,7 @@ impl Chat {
             compacting: false,
             auto_compact: false,
             rotate_due: None,
+            healing: false,
             idle_since_ms: 0,
             todo: vec![],
             jobs: 0,

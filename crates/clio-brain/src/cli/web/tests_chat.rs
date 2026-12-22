@@ -502,6 +502,26 @@ fn a_turns_events_come_after_their_seq() {
     let last = events("after=4");
     assert_eq!(last["events"][1]["outcome"], "done", "{last}");
     assert_eq!(last["running"], false);
+    // A turn whose model failed: an error the page shows, short, and the turn stopped.
+    chat::queue(&d, "principal", "tres", "c3").unwrap();
+    let failed = chat::take(&d, "principal").unwrap().unwrap();
+    let why = format!("prompt-capture: no capture {}", "x".repeat(400));
+    chat::ended(
+        &d,
+        "principal",
+        failed,
+        &super::super::away::Outcome::Failed(why),
+    );
+    let last = events("after=6");
+    let ev = last["events"].as_array().unwrap();
+    assert_eq!(ev[1]["kind"], "error", "{last}");
+    assert_eq!(ev[1]["turn"], 3);
+    let text = ev[1]["text"].as_str().unwrap();
+    assert!(
+        text.contains("prompt-capture") && text.chars().count() < 200,
+        "{text}"
+    );
+    assert_eq!(ev[2]["outcome"], "stopped", "{last}");
 }
 
 // The history crosses the channel's sessions (`meta.previous`), the person's words without

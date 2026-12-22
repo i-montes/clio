@@ -1295,6 +1295,50 @@ fn a_reopened_marked_session_carries_the_notice_from_its_first_message() {
     );
 }
 
+// Clio's sections of the system prompt are the same keys in a clean turn and a marked one: none
+// appears mid-session, where Pi's replay of the saved prompt would put it after the others (and
+// the Claude bridge, comparing with a fresh build, would refuse every later turn).
+#[test]
+fn the_guards_sections_are_the_same_in_a_clean_and_a_marked_turn() {
+    let Some(node) = pi_available() else {
+        return;
+    };
+    let w = world();
+    w.put("README.md", "hola\n");
+    let model = FakeModel::scripted(vec![
+        Turn::Text("hola".into()),
+        call("read", json!({"path":"README.md"})),
+        Turn::Text("leído".into()),
+        Turn::Text("ok".into()),
+    ]);
+    let mut s = stack(&node, &w, &model, false, &Opts::default());
+    let _ = s.pi.prompt("hola");
+    let _ = s.pi.prompt("lee el README");
+    let _ = s.pi.prompt("¿y ahora?");
+    let last = model.requests().pop().unwrap();
+    assert!(system_text(&last).contains("has read content from outside"));
+    let file = PathBuf::from(s.pi.state()["sessionFile"].as_str().expect("session file"));
+    let keys: Vec<Vec<String>> = std::fs::read_to_string(&file)
+        .unwrap()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|e| e["message"]["sections"].as_object().cloned())
+        .map(|o| o.keys().cloned().collect())
+        .collect();
+    let first = &keys[0];
+    assert!(
+        first.contains(&"clio_session".to_owned()) && first.contains(&"clio_memory".to_owned()),
+        "{keys:?}"
+    );
+    assert!(keys.len() > 1, "the mark changed a section: {keys:?}");
+    for k in &keys[1..] {
+        assert!(
+            k.iter().all(|x| first.contains(x)),
+            "a new section: {keys:?}"
+        );
+    }
+}
+
 /// The guard's request for a chat's title, among the fake model's requests.
 fn title_requests(model: &FakeModel) -> Vec<Value> {
     model

@@ -55,6 +55,21 @@ pub fn carry(history: &[Value], why: Why, todo: &[String]) -> Vec<String> {
     out
 }
 
+/// Turns of the old session read for what a renewed one carries (`carry` keeps fewer).
+const READ_TURNS: usize = 12;
+
+/// `carry` of the session in Pi's `file`.
+pub fn from_file(file: &str, why: Why, todo: &[String]) -> Result<Vec<String>, String> {
+    let history: Vec<Value> =
+        clio_brain::pi::sessions::read_history(std::path::Path::new(file), None, READ_TURNS)?
+            .entries
+            .into_iter()
+            .filter(|e| e["type"] == "message")
+            .map(|mut e| e["message"].take())
+            .collect();
+    Ok(carry(&history, why, todo))
+}
+
 /// The last `turns` turns of `history` as `person: …` and `Clio: …` lines (only the person's when
 /// `late`), text only, cut as `carry` cuts them: what `channel_read` shows too.
 pub fn said(history: &[Value], turns: usize, late: bool) -> Vec<String> {

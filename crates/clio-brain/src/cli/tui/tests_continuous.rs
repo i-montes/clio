@@ -2202,6 +2202,58 @@ fn over_the_cap_a_host_session_is_renewed_and_not_compacted() {
     assert!(!a.chat.items.iter().any(|i| matches!(i, Item::Note(_))));
 }
 
+// A turn the Claude bridge refused for the session's saved prompt (`local::stuck`) renews the
+// session as at the cap, and the person's message goes again in the new one, as if typed while
+// it renewed. Once: if the new one is refused too, it is renewed, and the message waits for them.
+#[test]
+fn a_session_the_model_cannot_be_reached_from_is_renewed_and_the_message_goes_again() {
+    use crate::cli::chat::carry::Why;
+    let refused = |a: App| {
+        let Input::Bg(Bg::ChatSettled { refresh, .. }) = settled(Some(10)) else {
+            unreachable!()
+        };
+        let summary = clio_brain::pi::rpc::RunSummary {
+            errors: vec!["prompt-capture: no capture for this 67784-char system prompt".into()],
+            ..Default::default()
+        };
+        feed(
+            a,
+            vec![Input::Bg(Bg::ChatSettled {
+                result: Ok(summary),
+                refresh,
+            })],
+        )
+    };
+    let mut a = turn_running();
+    a.chat.items.push(Item::User("hola".into()));
+    a.chat.onward.person = true;
+    let (a, cmds) = refused(a);
+    assert_eq!(rotates(&cmds), [Why::Cap], "{cmds:?}");
+    assert_eq!(a.chat.queued.as_deref(), Some("hola"));
+    assert_eq!(a.chat.items.last(), Some(&Item::User("hola".into())));
+    // The new session refuses it too: renewed again, nothing sent by itself.
+    let mut a = a;
+    (a.chat.running, a.chat.opening, a.chat.queued) = (true, false, None);
+    a.chat.onward.person = true;
+    let (a, cmds) = refused(a);
+    assert_eq!(rotates(&cmds), [Why::Cap], "{cmds:?}");
+    assert_eq!(a.chat.queued, None);
+    // Any other model error renews nothing.
+    let mut a = turn_running();
+    a.chat.onward.person = true;
+    let (_, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::ChatSettled {
+            result: Ok(clio_brain::pi::rpc::RunSummary {
+                errors: vec!["429 Too Many Requests".into()],
+                ..Default::default()
+            }),
+            refresh: None,
+        })],
+    );
+    assert!(rotates(&cmds).is_empty(), "{cmds:?}");
+}
+
 // A conversation reopened over the cap (away or a wake made it grow) is renewed as it opens,
 // before the first message; under the cap, or in copy mode, it is not.
 #[test]

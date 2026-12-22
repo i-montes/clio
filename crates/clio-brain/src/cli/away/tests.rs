@@ -3059,6 +3059,30 @@ fn the_pages_turn_carries_the_persons_words_and_its_events() {
     assert_eq!(log(&d)[0].why, "web");
 }
 
+// A turn whose model failed and said nothing ends the run as a failure with the model's error
+// (the page shows it), not as done; one that said something is done.
+#[test]
+fn a_turn_whose_model_failed_ends_the_run_with_its_error() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let mut f = Fake::new(Box::new(|_, _, _| RunSummary {
+        errors: vec!["prompt-capture: no capture for this system prompt".into()],
+        ..RunSummary::default()
+    }));
+    f.person = true;
+    let o = drive_web(&d, &Arc::new(f), "hola", |_| {});
+    assert!(
+        matches!(&o, Outcome::Failed(e) if crate::cli::chat::local::stuck(e)),
+        "{o:?}"
+    );
+    let mut f = Fake::new(Box::new(|_, _, _| RunSummary {
+        errors: vec!["overloaded".into()],
+        ..said("hola")
+    }));
+    f.person = true;
+    assert_eq!(drive_web(&d, &Arc::new(f), "hola", |_| {}), Outcome::Done);
+}
+
 // The page's turn is the person's, as in her chat: a conversation the judge marked (it did not
 // answer, or it flagged) is not kept from her, and a mark in the middle of her turn does not end
 // it. What the mark holds waits for her card, as at the terminal (the 2026-12-21 Notion turn).
