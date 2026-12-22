@@ -5,6 +5,7 @@
     clippy::disallowed_methods,
     reason = "a test starts programs itself, outside Clio"
 )]
+mod claude;
 mod common;
 mod failclosed;
 mod latency;
