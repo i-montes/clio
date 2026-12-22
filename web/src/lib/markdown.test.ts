@@ -8,7 +8,7 @@ import { markdown } from "./markdown.ts";
 
 // The markup without the classes: what is tested is the structure and the text.
 const html = (md: string) =>
-  renderToStaticMarkup(createElement("div", null, ...markdown(md))).replace(/ class="[^"]*"/g, "");
+  renderToStaticMarkup(createElement("div", null, ...markdown(md))).replace(/ (class|style)="[^"]*"/g, "");
 
 test("paragraphs, and a line break inside one", () => {
   assert.equal(html("uno\ndos\n\ntres"), "<div><p>uno<br/>dos</p><p>tres</p></div>");
@@ -35,8 +35,30 @@ test("lists, bulleted and numbered", () => {
 test("headings, quotes and code blocks", () => {
   assert.equal(
     html("# Título\n> cita\n```\n<b>x</b>\n```"),
-    "<div><h3>Título</h3><blockquote>cita</blockquote><pre><code>&lt;b&gt;x&lt;/b&gt;</code></pre></div>",
+    "<div><h3>Título</h3><blockquote><p>cita</p></blockquote><pre><code>&lt;b&gt;x&lt;/b&gt;</code></pre></div>",
   );
+});
+
+test("a table, with code, a | and a line break in its cells", () => {
+  assert.equal(
+    html("Va:\n\n| Qué | Tamaño |\n|---|---:|\n| `a\\|b` | **6 GB** |\n| x<br>y | <b>z</b> |"),
+    "<div><p>Va:</p><div><table><thead><tr><th>Qué</th><th>Tamaño</th></tr></thead><tbody>" +
+      "<tr><td><code>a|b</code></td><td><strong>6 GB</strong></td></tr>" +
+      "<tr><td>x<br/>y</td><td>&lt;b&gt;z&lt;/b&gt;</td></tr></tbody></table></div></div>",
+  );
+});
+
+test("nested lists, tasks, a list that starts at 3, a rule and struck text", () => {
+  assert.equal(html("- uno\n  - hijo\n- dos"), "<div><ul><li>uno<ul><li>hijo</li></ul></li><li>dos</li></ul></div>");
+  assert.equal(html("- [x] hecha\n- [ ] falta"), "<div><ul><li>☑ hecha</li><li>☐ falta</li></ul></div>");
+  assert.equal(html("3. a\n4. b"), '<div><ol start="3"><li>a</li><li>b</li></ol></div>');
+  assert.equal(html("a\n\n---\n\n~~b~~"), "<div><p>a</p><hr/><p><del>b</del></p></div>");
+});
+
+test("an image is a link, never fetched; a bare http address is text", () => {
+  const out = html("![foto](https://example.com/a.png) http://example.com");
+  assert.ok(!out.includes("<img"), out);
+  assert.ok(out.includes('href="https://example.com/a.png"') && out.endsWith("http://example.com</p></div>"), out);
 });
 
 test("https links open apart, without the opener", () => {
