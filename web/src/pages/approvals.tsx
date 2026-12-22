@@ -125,7 +125,7 @@ function useReject() {
   };
 }
 
-/** The yes to `items`, sending back what was shown of each; with `window`, it opens the window. */
+/** The yes to `items`, sending back what was shown of each; with `window`, it opens the window. Only a failure is said. */
 function useApprove() {
   const w = useT().delicado;
   const refresh = useRefresh();
@@ -135,9 +135,7 @@ function useApprove() {
       const r = await api("/api/pending/approve", ApprovedSchema, { method: "POST", body });
       for (const d of r.done) {
         if (d.error) toast({ kind: "error", title: `${w.failed} · ${d.id}`, body: d.error });
-        else toast({ kind: "ok", title: `${w.approved} · ${d.id}`, body: d.said });
       }
-      if (r.window) toast({ kind: "ok", title: fill(w.windowOpened, { time: when(r.window.ends_ms) }) });
       return true;
     } catch (e) {
       const changed = e instanceof ApiError && e.status === 409;
