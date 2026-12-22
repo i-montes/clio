@@ -504,9 +504,17 @@ pub(crate) fn route(d: &Dirs, method: &str, path: &str, query: &str, body: &Valu
     Some(match (method, w.as_slice()) {
         ("GET", []) => (200, list(d)),
         ("POST", []) => create(d, body),
-        ("POST", [key, verb @ ("rename" | "style" | "archive" | "unarchive")]) => {
-            act(d, key, verb, body)
+        ("POST", ["principal", "order"]) => order(d, body),
+        ("POST", [key, "edit"]) => edit(d, key, body),
+        ("POST", [key, "unread"]) => {
+            // Read before anything was ever said in it.
+            match with_state(d, key, |s| s.read_ms = 0) {
+                Ok(()) => (200, json!({ "said": "ok" })),
+                Err(e) => err(500, &e),
+            }
         }
+        ("POST", [key, "delete"]) => delete(d, key, body),
+        ("POST", [key, verb @ ("rename" | "archive" | "unarchive")]) => act(d, key, verb, body),
         ("GET", [key, "messages"]) => messages(d, key, query),
         ("POST", [key, "send"]) => send(d, key, body),
         ("POST", [_, "files"]) => match str_field(body, "upload").filter(|i| valid_id(i)) {
@@ -561,6 +569,8 @@ fn list(d: &Dirs) -> Value {
                 "purpose": sanitize::line(&c.purpose),
                 "icon": if main { Some(channels::MAIN_ICON) } else { c.icon.as_deref() },
                 "color": if main { None } else { c.color.as_deref() },
+                "instructions": sanitize::multiline(&c.instructions),
+                "group": c.group.as_deref().map(sanitize::line),
                 "main": main,
                 "archived": c.archived,
                 "unread": last_ms.is_some_and(|l| l > read_ms),
@@ -578,7 +588,7 @@ fn str_field<'a>(body: &'a Value, k: &str) -> Option<&'a str> {
 }
 
 /// Field `k` of a style: absent leaves it (`None`), `null` takes it off, text is checked by
-/// `channels::restyle` against its set.
+/// `channels::edit` against its set.
 fn style_field<'a>(body: &'a Value, k: &str) -> Result<Option<Option<&'a str>>, Out> {
     match body.get(k) {
         None => Ok(None),
@@ -614,29 +624,94 @@ fn create(d: &Dirs, body: &Value) -> Out {
         Err(e) => return err(422, &e),
     };
     if (icon.is_some() || color.is_some())
-        && let Err(e) = channels::restyle(&person_channels::dir(d), &key, Some(icon), Some(color))
+        && let Err(e) = channels::edit(
+            &person_channels::dir(d),
+            &key,
+            channels::Edit {
+                icon: Some(icon),
+                color: Some(color),
+                ..channels::Edit::default()
+            },
+        )
     {
         return err(500, &e);
     }
     (200, json!({ "said": said, "key": key }))
 }
 
-/// `POST /api/channels/<key>/rename {to}`, `style {icon?, color?}`, `archive`, `unarchive`: the
-/// channel by its key, which always finds it first.
+/// `POST /api/channels/<key>/edit {name?, purpose?, instructions?, icon?, color?, group?}`: what the
+/// person changes of a channel, all of it or nothing (`null` takes the last three off).
+fn edit(d: &Dirs, key: &str, body: &Value) -> Out {
+    let text = |k: &str| match body.get(k) {
+        None => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.as_str())),
+        Some(_) => Err(err(400, &format!("{k}: text"))),
+    };
+    let e = (|| {
+        Ok(channels::Edit {
+            name: text("name")?,
+            purpose: text("purpose")?,
+            instructions: text("instructions")?,
+            icon: style_field(body, "icon")?,
+            color: style_field(body, "color")?,
+            group: style_field(body, "group")?,
+        })
+    })();
+    match e.map(|e| channels::edit(&person_channels::dir(d), key, e)) {
+        Ok(Ok(_)) => (200, json!({ "said": "ok" })),
+        Ok(Err(e)) => err(422, &e),
+        Err(out) => out,
+    }
+}
+
+/// `POST /api/channels/principal/order {keys}`: the channels in the person's order.
+fn order(d: &Dirs, body: &Value) -> Out {
+    let keys: Option<Vec<&str>> = body["keys"]
+        .as_array()
+        .and_then(|a| a.iter().map(Value::as_str).collect());
+    match keys.map(|k| channels::reorder(&person_channels::dir(d), &k)) {
+        Some(Ok(())) => (200, json!({ "said": "ok" })),
+        Some(Err(e)) => err(500, &e),
+        None => err(400, "keys: the channels' keys"),
+    }
+}
+
+/// `POST /api/channels/<key>/delete {confirm: true}`: as `clio channels delete <key> --yes` (its
+/// sessions to the trash), never while something works or waits in it.
+fn delete(d: &Dirs, key: &str, body: &Value) -> Out {
+    if body["confirm"] != true {
+        return err(409, "confirm: true");
+    }
+    let (head, running) = where_is(d, key);
+    let busy = running
+        || starting(d, key).is_some()
+        || head.is_some_and(|(run, _)| held(d, &run))
+        || with_state(d, key, |s| !s.queue.is_empty()).unwrap_or(true);
+    if busy {
+        return err(
+            409,
+            words::pick(
+                "el canal está en uso (Clio trabaja en él o está abierto en la terminal): ciérralo primero",
+                "the channel is in use (Clio works in it, or it is open in the terminal): close it first",
+            ),
+        );
+    }
+    let r = person_channels::delete(d, key);
+    if r.is_ok() {
+        // A channel made later with this key starts clean.
+        let _ = fs::remove_file(events_file(d, key));
+        let _ = fs::remove_file(dir(d).join(format!("{key}.json")));
+    }
+    said(r)
+}
+
+/// `POST /api/channels/<key>/rename {to}`, `archive`, `unarchive`: the channel by its key, which
+/// always finds it first.
 fn act(d: &Dirs, key: &str, verb: &str, body: &Value) -> Out {
     match verb {
         "rename" => match str_field(body, "to") {
             Some(to) => said(person_channels::act(d, &["rename", key, to]).map(|r| r.0)),
             None => err(400, "to: the new name"),
-        },
-        "style" => match (style_field(body, "icon"), style_field(body, "color")) {
-            (Ok(icon), Ok(color)) => {
-                match channels::restyle(&person_channels::dir(d), key, icon, color) {
-                    Ok(_) => (200, json!({ "said": "ok" })),
-                    Err(e) => err(422, &e),
-                }
-            }
-            (Err(e), _) | (_, Err(e)) => e,
         },
         _ => said(person_channels::act(d, &[verb, key]).map(|r| r.0)),
     }

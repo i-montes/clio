@@ -7,7 +7,8 @@ import { useClioState } from "../api/client";
 import { useT } from "../i18n";
 import { cn } from "../lib/utils";
 import { useUi } from "../store/ui";
-import { ChannelIcon } from "./channel-style";
+import { ChannelMenu } from "./channel-menu";
+import { ChannelIcon, colorOf } from "./channel-style";
 import { ClioPanel } from "./clio-panel";
 import { Enso, press } from "./design";
 import { barRow, Drawer } from "./drawer";
@@ -87,33 +88,36 @@ export function Frame({ onStop }: { onStop: () => void }) {
               <i className="absolute top-[9px] right-[9px] size-2 box-content rounded-full border-2 border-background bg-seal" />
             )}
           </button>
-          <button
-            type="button"
-            onClick={() => setDrawer(true)}
-            className={cn(
-              "pointer-events-auto flex h-[42px] max-w-[210px] items-center gap-[5px] rounded-[22px] px-2.5 text-[17px] font-semibold max-md:glass max-md:hover:bg-soft",
-              "md:pointer-events-none md:col-start-1 md:max-w-full md:min-w-0 md:justify-self-start md:px-1 md:text-[15px]",
-              // The others say their name in the page itself.
-              tab !== "chat" && "md:hidden",
-              press,
-            )}
-          >
-            {tab === "chat" && here && (
-              <ChannelIcon
-                icon={here.icon}
-                color={here.color}
-                className="size-[26px] rounded-lg md:bg-transparent"
-                size="size-[15px]"
-              />
-            )}
-            <span className="truncate font-display">{title}</span>
-            {tab === "chat" && here?.purpose && (
-              <span className="ml-1.5 hidden truncate text-[13px] font-normal text-muted-foreground md:block">
-                {here.purpose}
-              </span>
-            )}
-            {tab === "chat" && <ChevronDown className="size-3.5 text-muted-foreground md:hidden" strokeWidth={1.7} />}
-          </button>
+          <div className="flex min-w-0 items-center md:col-start-1 md:justify-self-start">
+            <button
+              type="button"
+              onClick={() => setDrawer(true)}
+              className={cn(
+                "pointer-events-auto flex h-[42px] max-w-[210px] items-center gap-[5px] rounded-[22px] px-2.5 text-[17px] font-semibold max-md:glass max-md:hover:bg-soft",
+                "md:pointer-events-none md:max-w-full md:min-w-0 md:px-1 md:text-[15px]",
+                // The others say their name in the page itself.
+                tab !== "chat" && "md:hidden",
+                press,
+              )}
+            >
+              {tab === "chat" && here && (
+                <ChannelIcon
+                  icon={here.icon}
+                  color={colorOf(here)}
+                  className="size-[26px] rounded-lg md:bg-transparent"
+                  size="size-[15px]"
+                />
+              )}
+              <span className="truncate font-display">{title}</span>
+              {tab === "chat" && here?.purpose && (
+                <span className="ml-1.5 hidden truncate text-[13px] font-normal text-muted-foreground md:block">
+                  {here.purpose}
+                </span>
+              )}
+              {tab === "chat" && <ChevronDown className="size-3.5 text-muted-foreground md:hidden" strokeWidth={1.7} />}
+            </button>
+            {tab === "chat" && here && <ChannelMenu c={here} className="pointer-events-auto max-md:hidden" />}
+          </div>
           <div className="pointer-events-auto flex justify-self-end rounded-3xl max-md:glass md:col-start-2 md:gap-1">
             <button
               type="button"

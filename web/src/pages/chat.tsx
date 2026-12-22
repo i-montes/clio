@@ -7,7 +7,7 @@ import { useLive } from "../api/client";
 import type { Msg } from "../api/contract";
 import { PendingSchema } from "../api/schemas";
 import { AttachedRow, SentFiles, useAttached } from "../components/attach";
-import { colorClass } from "../components/channel-style";
+import { colorClass, colorOf } from "../components/channel-style";
 import { focus, press } from "../components/design";
 import { OptionsSheet } from "../components/options";
 import { toast } from "../components/ui/toast";
@@ -110,7 +110,7 @@ function Conversation({ channel }: { channel: string }) {
   const [draft, setDraft] = useState("");
   const [far, setFar] = useState(false);
   const [options, setOptions] = useState(false);
-  const color = useChannels().data?.channels.find((c) => c.key === channel)?.color;
+  const color = colorOf(useChannels().data?.channels.find((c) => c.key === channel));
   const { files, setFiles, add, remove } = useAttached(channel);
   const [over, setOver] = useState(false);
   const picker = useRef<HTMLInputElement>(null);

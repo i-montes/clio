@@ -145,6 +145,8 @@
    it. Without one, the ink on the soft grey. In a layer, so a utility still wins over them. */
 @layer components {
   .ch-none { --ch: var(--ink2); }
+  /* The main chat has Clio's own colour. */
+  .ch-main { --ch: var(--brand); }
   .ch-pink { --ch: #e0607e; }
   .ch-rose { --ch: #ee9bb0; }
   .ch-peach { --ch: #f2a68a; }
@@ -166,16 +168,16 @@
     background: var(--ch);
   }
   /* The person's message, in the channel's colour: its hue at one lightness, so the text reads the
-     same on every one. The main chat has no colour of its own: blue. */
+     same on every one. A channel with none: a grey-blue. */
   .ch-bubble {
     background: oklch(from var(--ch) 0.92 min(c, 0.05) h);
   }
   .dark .ch-bubble {
     background: oklch(from var(--ch) 0.33 min(c, 0.1) h);
   }
-  .ch-none.ch-bubble { --ch: #4f86c6; }
+  .ch-none.ch-bubble { --ch: #7c8b9a; }
   .dark .ch-tile {
-    color: color-mix(in srgb, var(--ch) 70%, white);
+    color: color-mix(in srgb, var(--ch) 88%, white);
   }
 }
 

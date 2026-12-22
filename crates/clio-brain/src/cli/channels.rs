@@ -75,6 +75,54 @@ pub fn channel_ask(key: &str, first: bool) -> String {
     s
 }
 
+/// The person's instructions for the channel, in Clio's request: their own words (only the page
+/// writes them), so not among the data.
+fn with_instructions(mut ask: String, c: &Channel) -> String {
+    if !c.instructions.is_empty() {
+        ask.push_str(&format!(
+            " The person's own instructions for this channel, to follow here as if they said them in it: «{}»",
+            c.instructions
+        ));
+    }
+    ask
+}
+
+/// What a session was last told of its channel, in its run's folder.
+const TOLD: &str = "channel-told.json";
+
+fn told_of(c: &Channel) -> String {
+    serde_json::json!([c.name, c.purpose, c.instructions]).to_string()
+}
+
+/// Run `run`'s channel, when the person changed its name, its purpose or its instructions since the
+/// session was told (or it never was, or the conversation was compacted, `again`): what its next
+/// message says of it, as `intro`, and what to keep with `tell` once the message went.
+pub fn news(d: &Dirs, run: &str, again: bool) -> Option<(String, Vec<String>, String)> {
+    let (key, _) = of_run(d, run).filter(|(k, _)| k != MAIN)?;
+    let c = channels::get(&dir(d), &key)?;
+    let now = told_of(&c);
+    let was = std::fs::read_to_string(d.runs.join(run).join(TOLD)).unwrap_or_default();
+    if now == was && !again {
+        return None;
+    }
+    let ask = format!(
+        "this is how the person has this channel now, over what you were told of it before: its name and its purpose are above as data.{}",
+        if c.instructions.is_empty() {
+            " It has no instructions of the person's."
+        } else {
+            ""
+        }
+    );
+    let line = format!("channel «{}»: {}", c.name, c.purpose);
+    Some((with_instructions(ask, &c), vec![line], now))
+}
+
+/// The session was told `what` of its channel.
+pub fn tell(d: &Dirs, run: &str, what: &str) {
+    // Best effort: not kept, the next message says it again.
+    let _ = super::write_private(&d.runs.join(run).join(TOLD), what.as_bytes());
+}
+
 /// What a fresh session of channel `key` is told in its first message (S-90): `None` for
 /// `principal`. What waited for its first session is taken here (it goes once).
 pub fn intro(d: &Dirs, key: &str) -> Option<(String, Vec<String>)> {
@@ -85,7 +133,8 @@ pub fn intro(d: &Dirs, key: &str) -> Option<(String, Vec<String>)> {
     let notes = channels::take_notes(&dir(d), key);
     let mut lines = vec![format!("channel «{}»: {}", c.name, c.purpose)];
     lines.extend(notes.iter().map(|n| format!("left by principal: {n}")));
-    Some((channel_ask(&c.key, !notes.is_empty()), lines))
+    let ask = channel_ask(&c.key, !notes.is_empty());
+    Some((with_instructions(ask, &c), lines))
 }
 
 /// Channel `key`'s sessions as (run, Pi file), newest first, `max` at most: its chain, from its
@@ -339,6 +388,47 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
 mod tests {
     use super::*;
     use crate::cli::services::tests::dirs_in;
+
+    // A session is told again only when the person changed its channel, and after a compaction; the
+    // instructions are Clio's request, never among the data.
+    #[test]
+    fn a_session_hears_what_the_person_changed_of_its_channel_once() {
+        let t = tempfile::tempdir().unwrap();
+        let d = dirs_in(t.path());
+        channels::create(&dir(&d), "contador", "las facturas", "", 1).unwrap();
+        let run = |id: &str, channel: Option<&str>| {
+            let p = d.runs.join(id);
+            std::fs::create_dir_all(&p).unwrap();
+            let m = serde_json::json!({"id": id, "workspace": "/", "instruction": "", "created_ms": 1, "channel": channel});
+            std::fs::write(p.join("meta.json"), m.to_string()).unwrap();
+        };
+        run("r1", Some("contador"));
+        run("r2", None);
+        let edit = |i: &str| {
+            let e = channels::Edit {
+                instructions: Some(i),
+                ..channels::Edit::default()
+            };
+            channels::edit(&dir(&d), "contador", e).unwrap();
+        };
+        let (_, _, what) = news(&d, "r1", false).unwrap();
+        tell(&d, "r1", &what);
+        assert_eq!(news(&d, "r1", false), None);
+        edit("Responde corto.");
+        let (ask, lines, what) = news(&d, "r1", false).unwrap();
+        assert!(ask.contains("«Responde corto.»"), "{ask}");
+        assert_eq!(lines, ["channel «contador»: las facturas"]);
+        // Until the message went it is still owed.
+        assert!(news(&d, "r1", false).is_some());
+        tell(&d, "r1", &what);
+        assert_eq!(news(&d, "r1", false), None);
+        assert!(news(&d, "r1", true).is_some(), "compacted");
+        edit("");
+        assert!(news(&d, "r1", false).unwrap().0.contains("no instructions"));
+        assert_eq!(news(&d, "r2", true), None, "principal");
+        edit("Con citas.");
+        assert!(intro(&d, "contador").unwrap().0.contains("«Con citas.»"));
+    }
 
     // S-90: a channel's first session gets its purpose and what principal left, once; principal
     // gets nothing. Only the person deletes a channel, never principal, and only one that exists.

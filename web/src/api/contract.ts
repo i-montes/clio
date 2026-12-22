@@ -13,6 +13,10 @@ export const ChannelSchema = z.object({
   icon: z.string().nullish(),
   /** One of the server's colours; none: the ink. */
   color: z.string().nullish(),
+  /** How Clio works in it, in the person's words. */
+  instructions: z.string().nullish(),
+  /** The group it is listed under. */
+  group: z.string().nullish(),
   main: z.boolean(),
   archived: z.boolean(),
   /** Something new since the page last read its newest messages. */

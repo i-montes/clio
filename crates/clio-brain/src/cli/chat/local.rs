@@ -2990,6 +2990,17 @@ impl Session for ChatSession {
         if !images.is_empty() {
             self.pi.client.attach(images);
         }
+        // What the person changed of the channel since the session was told. A new session's first
+        // message has it already (`intro`): only noted.
+        // shortcut: a compaction right before the chat closes is not seen by the next opening; keep
+        // it in the run's folder if a channel ever loses its instructions that way.
+        let channel = crate::cli::channels::news(&self.dirs, &self.id, self.pre.took_compaction());
+        let channel = channel.map(|(ask, lines, what)| {
+            if !self.pre.channel_waits() {
+                self.pre.channel(ask, lines);
+            }
+            what
+        });
         let r = std::thread::scope(|sc| {
             let mut watch = |e: &Event| {
                 match e {
@@ -3027,6 +3038,9 @@ impl Session for ChatSession {
         turn.end_ms = crate::cli::now_ms();
         if let Ok(s) = &r {
             turn.answer.clone_from(&s.text);
+            if let Some(what) = &channel {
+                crate::cli::channels::tell(&self.dirs, &self.id, what);
+            }
         }
         let kept = {
             let mut last = locked(&self.last_stop);

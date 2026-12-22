@@ -1133,6 +1133,56 @@ fn an_image_sent_from_the_page_reaches_the_model() {
     assert_eq!(user.matches("iVBORw0KGgo").count(), 1, "{user}");
 }
 
+// S-90: the person's instructions for a channel reach the model in that channel's turn, in Clio's
+// request, and are not said again in the next session opening of the same conversation.
+#[test]
+fn a_channels_instructions_reach_the_model_once() {
+    if can_run("channel_instructions", true).is_none() {
+        return;
+    }
+    let w = World::new_with(
+        r#"[{"text":"primera respuesta"},{"text":"segunda respuesta"}]"#,
+        &["--log-body"],
+    );
+    let cfg_path = w.home().join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["mode"] = json!("host");
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+    let root = w.home().join(".local/share/clio/channels");
+    clio_toolhost::channels::create(&root, "contador", "las facturas", "", 1).unwrap();
+    let e = clio_toolhost::channels::Edit {
+        instructions: Some("Responde siempre en verso."),
+        ..Default::default()
+    };
+    clio_toolhost::channels::edit(&root, "contador", e).unwrap();
+    for (ask, answer) in [
+        ("primera pregunta", "primera respuesta"),
+        ("segunda pregunta", "segunda respuesta"),
+    ] {
+        let v = w.pty_with(
+            "one_turn",
+            json!({"ask": ask, "answer": answer, "args": ["--canal", "contador"]}),
+            &[("CLIO_JAIL", "off")],
+            &decoy(),
+        );
+        ok(&v, &["opened", "answered"]);
+    }
+    let user = |text: &str| {
+        let b = body_with(&w._provider, text);
+        messages(&b)
+            .iter()
+            .find(|m| m["role"] == "user" && m["content"].to_string().contains(text))
+            .unwrap()["content"]
+            .to_string()
+    };
+    let first = user("primera pregunta");
+    assert!(first.contains("Responde siempre en verso."), "{first}");
+    assert!(first.contains("las facturas"), "{first}");
+    let second = user("segunda pregunta");
+    assert!(!second.contains("en verso"), "{second}");
+}
+
 // The Claude bridge puts `timeout: 120` on every bash call that has none. In host mode the limit
 // is `max_seconds`; a `timeout` that arrives is nobody's and limits nothing.
 #[test]

@@ -10,6 +10,7 @@ import {
   SentSchema,
   StoppedSchema,
 } from "./contract";
+import { SaidSchema } from "./schemas";
 
 // The chat's calls (plan «Canales 6», contract of 6a). The page knows the API only through here.
 
@@ -36,6 +37,23 @@ export async function readMessages(key: string, before?: string | null) {
   }
   return r;
 }
+
+/** What the person changes of a channel: `null` takes the icon, the colour or the group off. */
+export type ChannelEdit = {
+  name?: string;
+  purpose?: string;
+  instructions?: string;
+  icon?: string | null;
+  color?: string | null;
+  group?: string | null;
+};
+export const editChannel = (key: string, body: ChannelEdit) =>
+  api(at(key, "edit"), SaidSchema, { method: "POST", body });
+/** Archived (or back), marked as not read, or deleted (its sessions go to the trash). */
+export const actOn = (key: string, verb: "archive" | "unarchive" | "unread" | "delete") =>
+  api(at(key, verb), SaidSchema, { method: "POST", body: verb === "delete" ? { confirm: true } : {} });
+export const orderChannels = (keys: string[]) =>
+  api(at("principal", "order"), SaidSchema, { method: "POST", body: { keys } });
 
 /** The person's message; `client_id` keeps a retry from sending it twice. 429: 8 already wait. */
 export const send = (key: string, text: string, client_id: string, files: string[] = []) =>

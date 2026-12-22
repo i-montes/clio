@@ -335,6 +335,21 @@ export async function mockFetch(input: RequestInfo | URL, init: RequestInit = {}
       }
       return json(200, { stopped, dropped });
     }
+    case "POST edit":
+      Object.assign(ch, body);
+      return json(200, { said: "ok" });
+    case "POST unread":
+      ch.unread = true;
+      return json(200, { said: "ok" });
+    case "POST order": {
+      const keys = body.keys as string[];
+      const place = (c: Channel) => (c.main ? -1 : keys.indexOf(c.key) + 1 || keys.length + 1);
+      channels.sort((a, b) => place(a) - place(b));
+      return json(200, { said: "ok" });
+    }
+    case "POST delete":
+      channels.splice(channels.indexOf(ch), 1);
+      return json(200, { said: "ok" });
     case "POST archive":
     case "POST unarchive":
       ch.archived = m[2] === "archive";
