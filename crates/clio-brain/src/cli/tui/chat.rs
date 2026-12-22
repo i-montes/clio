@@ -645,7 +645,8 @@ impl Chat {
             Some("turn_start") => {
                 self.following = true;
                 let t = text("text");
-                if !t.is_empty() {
+                // The history read just before may end with them already (Pi wrote them first).
+                if !t.is_empty() && self.items.last() != Some(&Item::User(t.clone())) {
                     self.items.push(Item::User(t));
                 }
             }

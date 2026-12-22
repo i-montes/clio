@@ -344,6 +344,7 @@ pub fn run(
         chat: Arc::default(),
         chat_cancel: Mutex::new(Cancel::new()),
         review_cancel: Mutex::new(Cancel::new()),
+        refused: Arc::default(),
         dirs,
         tx,
         cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
@@ -810,7 +811,13 @@ struct Ctx {
     quick: Arc<AtomicUsize>,
     /// The sign-ins (`/mcp login`) waiting for the person's answer in a secret box, by its id.
     logins: super::mcp_login::Replies,
+    /// A turn the page sees that the model refused (`local::stuck`): its channel, the turn, the
+    /// words and why. The message sent again in the renewed session goes on in it, so the page
+    /// shows it once and no error; `Cmd::PageTurnEnd` ends it when it is not sent again.
+    refused: Arc<Mutex<Option<Refused>>>,
 }
+
+type Refused = (String, super::web::chat::Taken, String, String);
 
 /// One quick answer at work, counted in `Ctx::quick` until dropped (a panic too).
 struct Quick(Arc<AtomicUsize>);
@@ -1615,7 +1622,13 @@ fn close_later(closing: &Closing, s: Arc<dyn Session>) {
 /// The page of session `file` before line `before` (`None`: its last), and, when it is the
 /// file's first, the session a renewed conversation went on from.
 fn history_page(d: &Dirs, file: String, before: Option<usize>) -> app::Page {
-    let page = read_history(Path::new(&file), before, HISTORY_TURNS);
+    let mut page = read_history(Path::new(&file), before, HISTORY_TURNS);
+    // The file's last page (`usize::MAX`: a renewed conversation's earlier session, whole).
+    if let Ok(h) = &mut page
+        && before.is_none_or(|b| b == usize::MAX)
+    {
+        super::chat::local::drop_resent(d, &file, &mut h.entries);
+    }
     let previous = page
         .as_ref()
         .is_ok_and(|h| !h.more)
@@ -1769,14 +1782,25 @@ impl Ctx {
         if let Ok(mut c) = self.chat_cancel.lock() {
             *c = cancel.clone();
         }
-        let (slot, logins) = (self.chat.clone(), self.logins.clone());
+        let (slot, logins, refused) =
+            (self.chat.clone(), self.logins.clone(), self.refused.clone());
         self.spawn(
             move |d, tx| {
                 use super::web::chat as page;
-                let web = web.or_else(|| {
-                    let key = page::channel_of(d, &id)?;
-                    page::begin(d, &key, &text).ok().map(|t| (key, t))
-                });
+                let before = refused.lock().ok().and_then(|mut r| r.take());
+                let web = match before {
+                    // The refused message, sent again: its turn goes on.
+                    Some((key, t, words, _)) if web.is_none() && words == text => Some((key, t)),
+                    before => {
+                        if let Some((key, t, _, why)) = before {
+                            page::ended(d, &key, t, &super::away::Outcome::Failed(why));
+                        }
+                        web.or_else(|| {
+                            let key = page::channel_of(d, &id)?;
+                            page::begin(d, &key, &text).ok().map(|t| (key, t))
+                        })
+                    }
+                };
                 let scrub = super::debug::scrubber(d);
                 let mut forward = |e: &clio_brain::pi::rpc::Event| {
                     let _ = tx.send(Input::Bg(Bg::ChatEvent(e.clone())));
@@ -1817,7 +1841,14 @@ impl Ctx {
                         Ok(_) => super::away::Outcome::Done,
                         Err(e) => super::away::Outcome::NotRun(e.clone()),
                     };
-                    page::ended(d, &key, t, &o);
+                    let stuck = matches!(&result, Ok(s) if s.errors.iter().any(|e| super::chat::local::stuck(e)));
+                    match (o, refused.lock()) {
+                        // Held until the chat sends it again or says it will not (`PageTurnEnd`).
+                        (super::away::Outcome::Failed(why), Ok(mut r)) if stuck => {
+                            *r = Some((key, t, text.clone(), why));
+                        }
+                        (o, _) => page::ended(d, &key, t, &o),
+                    }
                 }
                 // A wake's turn ended: fired, given back to wait, or dropped (said here).
                 if let Some(w) = wake {
@@ -2327,6 +2358,17 @@ impl Ctx {
                 |r| Bg::WebTaken(r.ok().and_then(Result::ok).flatten()),
             ),
             Cmd::WebPutBack { key, taken } => super::web::chat::put_back(&self.dirs, &key, taken),
+            Cmd::PageTurnEnd => {
+                if let Some((key, t, _, why)) = self.refused.lock().ok().and_then(|mut r| r.take())
+                {
+                    super::web::chat::ended(
+                        &self.dirs,
+                        &key,
+                        t,
+                        &super::away::Outcome::Failed(why),
+                    );
+                }
+            }
             // The runtime looks again (a few files): a turn with no words of the person, or none.
             Cmd::ChatOnward { why } => {
                 let started = self.current_chat().is_some_and(|s| s.go_on(why));
