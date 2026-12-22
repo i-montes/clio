@@ -19,7 +19,7 @@ export const focus = "outline-none focus-visible:ring-[3px] focus-visible:ring-r
 /** A button of the design: `p` the main one, `g` quiet, `d` the seal's. */
 export const btn = (kind?: "p" | "g" | "d") =>
   cn(
-    "inline-flex items-center justify-center gap-2 rounded-[11px] border px-[18px] py-2.5 text-sm font-medium text-ink2 transition-transform active:scale-[.97] disabled:opacity-50",
+    "inline-flex items-center justify-center gap-2 rounded-[11px] border border-control px-[18px] py-2.5 text-sm font-medium text-ink2 transition-transform active:scale-[.97] disabled:opacity-50",
     focus,
     kind === "p" && "border-primary bg-primary text-primary-foreground",
     kind === "g" && "border-transparent px-2 text-muted-foreground",
@@ -31,7 +31,7 @@ export const chip = (on: boolean) =>
   cn(
     "rounded-[14px] border px-[11px] py-1.5 text-xs whitespace-nowrap",
     focus,
-    on ? "border-soft bg-soft font-medium text-foreground" : "text-muted-foreground",
+    on ? "border-soft bg-soft font-medium text-foreground" : "border-control text-muted-foreground",
   );
 
 /** A page's title and the line under it. */
