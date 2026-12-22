@@ -478,6 +478,7 @@ fn up_does_not_serve_again_what_already_serves_the_page() {
 
 // `/proc/net/tcp`: the uid of the open connection from `peer` to `local`, never of one that is
 // closing (the kernel shows those as root's, whoever opened them), nor of another connection.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_opener_is_read_from_an_established_connection_only() {
     let at = |s: &str| s.parse::<std::net::SocketAddr>().unwrap();
@@ -555,6 +556,7 @@ fn the_real_proc_says_who_opened_a_connection() {
 }
 
 // `tailscaled`'s uid: one user for every process of that name, or none to trust.
+#[cfg(target_os = "linux")]
 #[test]
 fn tailscaled_is_one_user_or_none() {
     let t = tempfile::tempdir().unwrap();
