@@ -1,15 +1,4 @@
-import {
-  FileText,
-  Hash,
-  type LucideIcon,
-  MessageCircle,
-  Moon,
-  Newspaper,
-  Plus,
-  Radar,
-  SlidersHorizontal,
-  Wallet,
-} from "lucide-react";
+import { Hash, MessageCircle, Plus, SlidersHorizontal } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Link, useNavigate } from "react-router";
 import { useSWRConfig } from "swr";
@@ -25,15 +14,6 @@ import { Dialog } from "./ui/dialog";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { toast } from "./ui/toast";
-
-const icons: Record<string, LucideIcon> = {
-  chat: MessageCircle,
-  file: FileText,
-  moon: Moon,
-  news: Newspaper,
-  radar: Radar,
-  wallet: Wallet,
-};
 
 const wide = window.matchMedia("(min-width: 768px)");
 /** Whether the drawer is fixed at the left (a wide screen) or slides over the page. */
@@ -59,13 +39,12 @@ function NewChannel({ open, onClose, onMade }: { open: boolean; onClose: () => v
     setBusy(true);
     try {
       const r = await createChannel(name.trim(), purpose.trim());
-      const list = (await mutate(CHANNELS)) as { channels: Channel[] } | undefined;
-      const key = r.key ?? list?.channels.find((c) => c.name === name.trim())?.key;
-      toast({ kind: "ok", title: w.created, body: name.trim() });
+      await mutate(CHANNELS);
+      toast({ kind: "ok", title: w.created, body: r.said });
       setName("");
       setPurpose("");
       onClose();
-      if (key) onMade(key);
+      onMade(r.key);
     } catch (err) {
       toast({ kind: "error", title: t.delicado.failed, body: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -91,8 +70,16 @@ function NewChannel({ open, onClose, onMade }: { open: boolean; onClose: () => v
   );
 }
 
+/** Whether something new waits in the channel, or Clio works in it now. */
+function Mark({ c }: { c: Channel }) {
+  const w = useT().web;
+  if (c.unread) return <span className="size-2 shrink-0 rounded-full bg-seal" role="img" aria-label={w.unread} />;
+  if (c.running || c.queued > 0)
+    return <span className="size-2 shrink-0 animate-pulse rounded-full bg-muted-foreground" role="img" aria-label={w.working} />;
+  return null;
+}
+
 function Row({ c, on, pick }: { c: Channel; on: boolean; pick: (k: string) => void }) {
-  const Icon = icons[c.icon ?? ""] ?? Hash;
   return (
     <button
       type="button"
@@ -106,17 +93,13 @@ function Row({ c, on, pick }: { c: Channel; on: boolean; pick: (k: string) => vo
       )}
     >
       <span className="grid size-[34px] shrink-0 place-items-center rounded-[10px] bg-soft text-ink2">
-        <Icon className="size-[17px]" strokeWidth={1.7} />
+        <Hash className="size-[17px]" strokeWidth={1.7} />
       </span>
       <span className="min-w-0 flex-1">
         <b className="block text-[14.5px] font-medium">{c.name}</b>
         {c.purpose && <span className="block truncate text-xs text-muted-foreground">{c.purpose}</span>}
       </span>
-      {c.unread > 0 && (
-        <span className="grid h-[18px] min-w-[18px] place-items-center rounded-full bg-seal px-[5px] text-[11px] font-semibold text-background">
-          {c.unread}
-        </span>
-      )}
+      <Mark c={c} />
     </button>
   );
 }
@@ -133,10 +116,21 @@ export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }
   const ref = useRef<HTMLElement>(null);
   // Before the server has channels (or without them) the main chat is still there.
   const all: Channel[] = data?.channels ?? [
-    { key: MAIN, name: "Principal", purpose: w.main, archived: false, unread: 0, open_elsewhere: false },
+    {
+      key: MAIN,
+      name: "Principal",
+      purpose: "",
+      main: true,
+      archived: false,
+      unread: false,
+      last_ms: null,
+      open_elsewhere: false,
+      running: false,
+      queued: 0,
+    },
   ];
-  const main = all.find((c) => c.key === MAIN);
-  const rest = all.filter((c) => c.key !== MAIN && !c.archived);
+  const main = all.find((c) => c.main);
+  const rest = all.filter((c) => !c.main && !c.archived);
   const archived = all.filter((c) => c.archived);
   const pick = (k: string) => {
     setChannel(k);
@@ -167,21 +161,22 @@ export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }
         {main && (
           <button
             type="button"
-            aria-current={channel === MAIN ? "page" : undefined}
-            onClick={() => pick(MAIN)}
+            aria-current={channel === main.key ? "page" : undefined}
+            onClick={() => pick(main.key)}
             className={cn(
               "mb-1.5 flex w-full items-center gap-3 rounded-2xl border px-3.5 py-[13px] text-left",
-              channel === MAIN ? "bg-background" : "border-transparent",
+              channel === main.key ? "bg-background" : "border-transparent",
               focus,
             )}
           >
             <span className="grid size-[34px] shrink-0 place-items-center rounded-[10px] bg-soft">
               <MessageCircle className="size-[18px]" strokeWidth={1.7} />
             </span>
-            <span>
+            <span className="flex-1">
               <b className="block font-semibold">{main.name}</b>
-              <span className="text-xs text-muted-foreground">{w.main}</span>
+              <span className="text-xs text-muted-foreground">{main.purpose || w.main}</span>
             </span>
+            <Mark c={main} />
           </button>
         )}
         <div className="ml-5 flex flex-col">

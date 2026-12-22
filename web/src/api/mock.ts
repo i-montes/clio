@@ -7,57 +7,26 @@ import type { Channel, ChatEvent, Msg } from "./contract";
 const now = Date.now();
 const min = 60_000;
 
+const channel = (key: string, name: string, purpose: string, ago: number, extra: Partial<Channel> = {}): Channel => ({
+  key,
+  name,
+  purpose,
+  main: false,
+  archived: false,
+  unread: false,
+  last_ms: now - ago * min,
+  open_elsewhere: false,
+  running: false,
+  queued: 0,
+  ...extra,
+});
+
 const channels: Channel[] = [
-  {
-    key: "principal",
-    name: "Principal",
-    purpose: "Tu chat principal",
-    icon: null,
-    archived: false,
-    unread: 0,
-    last_ms: now - 2 * min,
-    open_elsewhere: false,
-  },
-  {
-    key: "lecturas",
-    name: "Lecturas",
-    purpose: "Artículos y notas para leer",
-    icon: "news",
-    archived: false,
-    unread: 2,
-    last_ms: now - 40 * min,
-    open_elsewhere: false,
-  },
-  {
-    key: "informe",
-    name: "Informe",
-    purpose: "El borrador del informe del mes",
-    icon: "file",
-    archived: false,
-    unread: 0,
-    last_ms: now - 3 * 60 * min,
-    open_elsewhere: true,
-  },
-  {
-    key: "rondas",
-    name: "Rondas",
-    purpose: "Lo que Clio revisa cada mañana",
-    icon: "radar",
-    archived: false,
-    unread: 0,
-    last_ms: now - 9 * 60 * min,
-    open_elsewhere: false,
-  },
-  {
-    key: "viejo",
-    name: "Viejo",
-    purpose: "Un canal archivado",
-    icon: null,
-    archived: true,
-    unread: 0,
-    last_ms: now - 90 * 24 * 60 * min,
-    open_elsewhere: false,
-  },
+  channel("principal", "Principal", "", 2, { main: true }),
+  channel("lecturas", "Lecturas", "Artículos y notas para leer", 40, { unread: true }),
+  channel("informe", "Informe", "El borrador del informe del mes", 180, { open_elsewhere: true }),
+  channel("rondas", "Rondas", "Lo que Clio revisa cada mañana", 540),
+  channel("viejo", "Viejo", "Un canal archivado", 90 * 24 * 60, { archived: true }),
 ];
 
 const msg = (id: string, role: Msg["role"], text: string | null, ago: number, extra: Partial<Msg> = {}): Msg => ({
@@ -82,35 +51,43 @@ const messages: Record<string, Msg[]> = {
   ],
   lecturas: [msg("l1", "clio", "Tengo **2 notas** nuevas. Ninguna se mueve sin tu visto bueno.", 40)],
   informe: [msg("i1", "clio", "El borrador va por la mitad. Sigo en la terminal.", 180)],
-  rondas: [msg("r1", "note", "Ronda de las 06:00 · sin avisos", 540)],
+  rondas: [],
   viejo: [],
 };
 
-type Turn = { key: string; words: string[]; events: ChatEvent[]; running: boolean };
-const turns: Record<string, Turn> = {};
-let seq = 0;
-const sent = new Set<string>();
+/** A channel's events (`seq` per channel) and the turn working in it, if one is. */
+type Live = { events: ChatEvent[]; seq: number; turn: number; queue: { id: string; text: string }[]; words: string[] };
+const live: Record<string, Live> = {};
+const liveOf = (key: string) => (live[key] ??= { events: [], seq: 0, turn: 0, queue: [], words: [] });
+const push = (l: Live, e: Omit<ChatEvent, "seq" | "at_ms">) => l.events.push({ ...e, seq: ++l.seq, at_ms: Date.now() });
 
 const reply = (text: string) =>
-  `Entendido. Esta es una **respuesta de prueba** del mock:\n\n- recibí «${text.slice(0, 60)}»\n- el chat de verdad llega con el servidor de la fase 6a`.split(
+  `Entendido. Esta es una **respuesta de prueba** del mock:\n\n- recibí «${text.slice(0, 60)}»\n- \`clio web\` contesta de verdad`.split(
     " ",
   );
 
-/** One more piece of the running turn, as the server would write it while the model talks. */
-function step(t: Turn) {
-  if (!t.running) return;
-  const words = t.words.splice(0, 3);
-  if (words.length) {
-    t.events.push({ seq: ++seq, kind: "text_delta", text: words.join(" ") + (t.words.length ? " " : "") });
+/** One more piece of the channel's turn, as the server would write it while the model talks. */
+function step(key: string, l: Live) {
+  if (!l.words.length && l.queue.length) {
+    const q = l.queue.splice(0);
+    l.turn++;
+    push(l, { kind: "turn_start", turn: l.turn, client_ids: q.map((x) => x.id) });
+    for (const x of q) messages[key]?.push(msg(`u-${x.id}`, "person", x.text, 0));
+    l.words = reply(q.map((x) => x.text).join(" "));
+    push(l, { kind: "tool", name: "memory_search", state: "start" });
+    push(l, { kind: "tool", name: "memory_search", state: "end" });
     return;
   }
-  const text = t.events
-    .filter((e) => e.kind === "text_delta")
+  if (!l.words.length) return;
+  const words = l.words.splice(0, 3);
+  push(l, { kind: "text_delta", text: words.join(" ") + (l.words.length ? " " : "") });
+  if (l.words.length) return;
+  const text = l.events
+    .filter((e) => e.kind === "text_delta" && e.seq > (l.events.findLast((x) => x.kind === "turn_start")?.seq ?? 0))
     .map((e) => e.text)
     .join("");
-  messages[t.key]?.push(msg(`c${seq}`, "clio", text, 0));
-  t.events.push({ seq: ++seq, kind: "turn_end" });
-  t.running = false;
+  messages[key]?.push(msg(`c${l.seq}`, "clio", text, 0));
+  push(l, { kind: "turn_end", turn: l.turn, outcome: "done" });
 }
 
 const json = (status: number, body: unknown) =>
@@ -136,6 +113,7 @@ const pending = {
       created_ms: now - 29 * min,
       expires_ms: now + 60 * min,
       digest: "d1",
+      channel: "principal",
     },
   ],
   interrupted: [{ id: "x1", line: "x1 · Corrida r-demo-2 · cortada a mitad" }],
@@ -177,6 +155,7 @@ const tasks = {
     task("t2", "Leer las notas nuevas", "trabajando", "lecturas"),
     task("t3", "Ronda de la tarde", "detenida", "rondas", { due_ms: now + 4 * 60 * min }),
     task("t4", "Ordenar la carpeta de descargas", "resuelta", "principal"),
+    task("t5", "Revisar los enlaces rotos", "cerrada", "lecturas"),
   ],
   suggestions: [],
 };
@@ -288,68 +267,63 @@ export async function mockFetch(input: RequestInfo | URL, init: RequestInit = {}
   if (path === "/api/channels") {
     if (method === "GET") return json(200, { channels });
     const name = String(body.name ?? "").trim();
-    if (!name) return json(400, { error: "name: el nombre del canal" });
     const key =
       name
         .toLowerCase()
         .normalize("NFD")
         .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-|-$/g, "") || `canal-${channels.length}`;
-    if (channels.some((c) => c.key === key)) return json(409, { error: `ya hay un canal ${key}` });
-    channels.push({
-      key,
-      name,
-      purpose: String(body.purpose ?? ""),
-      icon: null,
-      archived: false,
-      unread: 0,
-      last_ms: Date.now(),
-      open_elsewhere: false,
-    });
+        .replace(/^-|-$/g, "") || "";
+    if (!key) return json(422, { error: "el nombre no vale" });
+    if (channels.some((c) => c.key === key)) return json(422, { error: `ya hay un canal ${key}` });
+    channels.push(channel(key, name, String(body.purpose ?? ""), 0));
     messages[key] = [];
-    return json(200, { said: `canal ${key} creado`, key });
+    return json(200, { said: `canal ${name} creado`, key });
   }
   const m = path.match(/^\/api\/channels\/([^/]+)\/([a-z]+)$/);
   const ch = m && channels.find((c) => c.key === decodeURIComponent(m[1] ?? ""));
   if (!m || !ch) return json(404, { error: "no existe" });
-  const turn = turns[ch.key];
+  const l = liveOf(ch.key);
+  const state = () => ({ running: l.words.length > 0 || l.queue.length > 0, open_elsewhere: ch.open_elsewhere });
   switch (`${method} ${m[2]}`) {
     case "GET messages": {
       const all = messages[ch.key] ?? [];
-      const limit = Number(url.searchParams.get("limit") ?? 40);
-      const end = url.searchParams.has("before") ? Number(url.searchParams.get("before")) : all.length;
+      const limit = Number(url.searchParams.get("limit") ?? 20);
+      const before = url.searchParams.get("before");
+      const end = before === null ? all.length : Number(before);
       const start = Math.max(0, end - limit);
-      ch.unread = 0;
+      if (before === null) ch.unread = false;
       return json(200, { items: all.slice(start, end), before: start > 0 ? String(start) : null });
     }
     case "POST send": {
       const text = String(body.text ?? "").trim();
-      if (!text) return json(400, { error: "text: el mensaje" });
+      if (!text) return json(400, { error: "el mensaje va de 1 a 16384 bytes" });
       const id = String(body.client_id ?? "");
-      if (!sent.has(id)) {
-        sent.add(id);
-        messages[ch.key]?.push(msg(`u${++seq}`, "person", text, 0));
-        turns[ch.key] = { key: ch.key, words: reply(text), events: turn?.events ?? [], running: true };
+      if (!l.queue.some((q) => q.id === id) && !l.events.some((e) => e.client_ids?.includes(id))) {
+        if (l.queue.length >= 8) return json(429, { error: "ya esperan 8 mensajes en este canal" });
+        l.queue.push({ id, text });
       }
-      return json(200, { turn: `turn-${seq}`, seq });
+      return json(200, { turn: l.turn + 1, seq: l.seq, ...state() });
     }
     case "GET events": {
-      if (turn) step(turn);
+      if (!ch.open_elsewhere) step(ch.key, l);
       const after = Number(url.searchParams.get("after") ?? 0);
-      return json(200, { events: (turn?.events ?? []).filter((e) => e.seq > after), running: !!turn?.running });
+      return json(200, { events: l.events.filter((e) => e.seq > after), gap: false, queued: l.queue.length, ...state() });
     }
-    case "POST stop":
-      if (turn?.running) {
-        turn.words = [];
-        step(turn);
+    case "POST stop": {
+      const dropped = l.queue.splice(0).length;
+      const stopped = l.words.length > 0;
+      if (stopped) {
+        l.words = [];
+        push(l, { kind: "turn_end", turn: l.turn, outcome: "stopped" });
       }
-      return json(200, { said: "cortado" });
+      return json(200, { stopped, dropped });
+    }
     case "POST archive":
     case "POST unarchive":
       ch.archived = m[2] === "archive";
       return json(200, { said: "hecho" });
     case "POST rename":
-      ch.name = String(body.name ?? ch.name);
+      ch.name = String(body.to ?? ch.name);
       return json(200, { said: "hecho" });
   }
   return json(404, { error: "no existe" });

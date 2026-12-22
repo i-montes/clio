@@ -1,27 +1,66 @@
 import type { ChatEvent, Msg } from "../api/contract";
 
-/** A line the page draws before the server has it: the person's while it goes, a turn's text. */
-export type Item = Msg & { failed?: boolean };
+/**
+ * A line the page draws before the history has it: the person's message while it goes (its
+ * `client_id`, and the `turn` that took it once a `turn_start` says so), and the running turn's
+ * text, tools, cards and notes.
+ */
+export type Item = Omit<Msg, "role"> & {
+  role: Msg["role"] | "note" | "tool";
+  failed?: boolean;
+  client_id?: string;
+  turn?: number;
+};
+
+const has = (ids: ChatEvent["client_ids"], m: Item) => !!m.client_id && !!ids?.includes(m.client_id);
 
 /**
- * The turn's events on top of what is drawn: each `text_delta` joins the last Clio line of this
- * turn (a new one after anything else), the rest are lines of their own. `turn_end` adds nothing:
- * the caller reads the messages again then.
+ * The channel's events on top of what is drawn. `text_delta` joins the turn's last Clio line;
+ * `error` marks the messages it carried as not sent. On `turn_end` the caller has read the
+ * history again, so the turn's lines go, and so do its messages, unless they failed or wait again.
  */
 export function apply(items: Item[], events: ChatEvent[]): Item[] {
-  const out = [...items];
+  let out = [...items];
   for (const e of events) {
+    const id = `live:${e.seq}`;
+    const ts = e.at_ms ?? Date.now();
     const last = out[out.length - 1];
-    if (e.kind === "text_delta") {
-      if (last?.role === "clio" && last.id.startsWith("live:")) {
-        out[out.length - 1] = { ...last, text: (last.text ?? "") + (e.text ?? "") };
-      } else {
-        out.push({ id: `live:${e.seq}`, role: "clio", text: e.text ?? "", ts: Date.now() });
-      }
-    } else if (e.kind === "card" && e.card) {
-      out.push({ id: `live:${e.seq}`, role: "card", card: e.card, ts: Date.now() });
-    } else if (e.kind === "tool" || e.kind === "note" || e.kind === "error") {
-      out.push({ id: `live:${e.seq}`, role: "note", text: e.text ?? "", ts: Date.now(), failed: e.kind === "error" });
+    switch (e.kind) {
+      case "turn_start":
+        // A new turn: what the last one said went wrong is done with.
+        out = out
+          .filter((m) => m.role !== "note" && !(m.role === "person" && m.failed))
+          .map((m) => (has(e.client_ids, m) ? { ...m, turn: e.turn ?? undefined } : m));
+        break;
+      case "text_delta":
+        if (last?.role === "clio" && last.id.startsWith("live:")) {
+          out[out.length - 1] = { ...last, text: (last.text ?? "") + (e.text ?? "") };
+        } else out.push({ id, role: "clio", text: e.text ?? "", ts });
+        break;
+      case "tool":
+        if (e.state !== "end") out.push({ id, role: "tool", text: e.name ?? "", ts });
+        else if (e.error) {
+          const n = out.findLastIndex((m) => m.role === "tool" && m.text === e.name);
+          const hit = out[n];
+          if (hit) out[n] = { ...hit, failed: true };
+        }
+        break;
+      case "card":
+        if (e.pending_id) out.push({ id, role: "card", card: { pending_id: e.pending_id }, ts });
+        break;
+      case "note":
+        out.push({ id, role: "note", text: e.text ?? "", ts });
+        break;
+      case "error":
+        out = out.map((m) => (has(e.client_ids, m) ? { ...m, failed: true } : m));
+        out.push({ id, role: "note", text: e.text ?? "", ts, failed: true });
+        break;
+      case "turn_end":
+        out =
+          e.outcome === "waiting"
+            ? out.map((m) => (m.turn === e.turn ? { ...m, turn: undefined } : m))
+            : out.filter((m) => m.role === "note" || (m.role === "person" && (m.failed || m.turn !== e.turn)));
+        break;
     }
   }
   return out;

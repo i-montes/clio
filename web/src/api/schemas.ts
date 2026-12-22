@@ -152,6 +152,8 @@ export const PendingItemSchema = z.object({
   expires_ms: Ms,
   /** What the page showed, bound: a yes sends it back, and runs nothing if the item changed. */
   digest: z.string(),
+  /** The channel whose session waits for it; none for a run outside every channel. */
+  channel: z.string().nullish(),
 });
 
 export const PendingSchema = z.object({

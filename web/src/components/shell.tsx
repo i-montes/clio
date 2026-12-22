@@ -42,7 +42,7 @@ export function Frame({ onStop }: { onStop: () => void }) {
   const waiting = useClioState().data?.waiting ?? 0;
   const tab = tabs.find((x) => x.to !== "/" && path.startsWith(x.to))?.key ?? "chat";
   const title = tab === "chat" ? (channels?.find((c) => c.key === channel)?.name ?? "Principal") : t.tabs[tab];
-  const unread = channels?.some((c) => c.key !== channel && !c.archived && c.unread > 0);
+  const unread = channels?.some((c) => c.key !== channel && !c.archived && c.unread);
   return (
     <div className="flex h-svh overflow-hidden bg-background">
       <Drawer open={drawer} onClose={() => setDrawer(false)} />

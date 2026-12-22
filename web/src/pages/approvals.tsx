@@ -97,12 +97,15 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export const headOf = (item: PendingItem) =>
   item.secret ? item.secret.name : (item.rows?.find((r) => r.kind === "head")?.text ?? item.what);
 
+/** The board with the closed tasks too (Resueltas). */
+const TASKS = "/api/tasks?all=1";
+
 function useRefresh() {
   const { mutate } = useSWRConfig();
   return () => {
     void mutate("/api/pending");
     void mutate("/api/state");
-    void mutate("/api/tasks");
+    void mutate(TASKS);
   };
 }
 
@@ -407,7 +410,8 @@ function TaskRow({ task, name }: { task: Task; name: (k: string) => string }) {
   const { busy, run } = useAct();
   const navigate = useNavigate();
   const setChannel = useUi((s) => s.setChannel);
-  const refresh = ["/api/tasks"];
+  const refresh = [TASKS];
+  const open = task.state !== "cerrada";
   const at = (verb: string) => `/api/tasks/${encodeURIComponent(task.id)}/${verb}`;
   const sub = [task.due_ms ? fill(w.due, { time: when(task.due_ms) }) : task.said, task.channel && name(task.channel)]
     .filter(Boolean)
@@ -450,15 +454,17 @@ function TaskRow({ task, name }: { task: Task; name: (k: string) => string }) {
               {w.goChannel}
             </button>
           )}
-          <button
-            type="button"
-            className={btn(task.state === "resuelta" ? "p" : undefined)}
-            disabled={busy !== null}
-            onClick={() => void run(at("done"), {}, refresh)}
-          >
-            {task.state === "resuelta" ? w.closeTask : w.done}
-          </button>
-          {task.state !== "resuelta" && (
+          {open && (
+            <button
+              type="button"
+              className={btn(task.state === "resuelta" ? "p" : undefined)}
+              disabled={busy !== null}
+              onClick={() => void run(at("done"), {}, refresh)}
+            >
+              {task.state === "resuelta" ? w.closeTask : w.done}
+            </button>
+          )}
+          {open && task.state !== "resuelta" && (
             <button
               type="button"
               className={btn("g")}
@@ -534,7 +540,7 @@ export function Approvals() {
   const t = useT();
   const w = t.web.ap;
   const pending = useLive("/api/pending", PendingSchema);
-  const board = useLive("/api/tasks", TasksSchema);
+  const board = useLive(TASKS, TasksSchema);
   const channels = useChannels().data?.channels;
   const [only, setOnly] = useState<string | null>(null);
   const [asking, setAsking] = useState<PendingItem[] | null>(null);
@@ -548,9 +554,16 @@ export function Approvals() {
   const shown = tasks.filter((x) => !only || x.channel === only);
   const of = (...s: Task["state"][]) => shown.filter((x) => s.includes(x.state));
   const ready = of("listo_para_ti");
-  const askable = p.items.filter((i) => !i.secret);
-  const waiting = p.items.length + ready.length;
-  const used = [...new Set(tasks.map((x) => x.channel).filter(Boolean))];
+  const items = p.items.filter((i) => !only || i.channel === only);
+  const askable = items.filter((i) => !i.secret);
+  const waiting = items.length + ready.length;
+  const used = [...new Set([...p.items.map((i) => i.channel), ...tasks.map((x) => x.channel)])].filter(
+    (k): k is string => !!k,
+  );
+  // shortcut: the last 10 closed tasks only; a page of its own if people want the whole history.
+  const resolved = of("resuelta", "cerrada")
+    .sort((a, b) => b.updated_ms - a.updated_ms)
+    .slice(0, 10);
   const list = (title: string, ts: Task[]) =>
     ts.length > 0 && (
       <>
@@ -599,7 +612,7 @@ export function Approvals() {
               {fill(w.approveAll, { n: String(askable.length) })}
             </button>
           )}
-          {p.items.map((i) => (
+          {items.map((i) => (
             <Fold
               key={i.id}
               ring="wait"
@@ -631,7 +644,7 @@ export function Approvals() {
           ))}
         </>
       )}
-      {list(w.resolved, of("resuelta"))}
+      {list(w.resolved, resolved)}
       {asking && <ApproveDialog items={asking} data={p} onClose={() => setAsking(null)} />}
     </>
   );

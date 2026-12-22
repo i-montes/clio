@@ -1,15 +1,15 @@
-import { ArrowDown, ArrowUp, FileText, Square } from "lucide-react";
+import { ArrowDown, ArrowUp, Square, Wrench } from "lucide-react";
 import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import useSWR from "swr";
 
-import { events, messagesPath, readMessages, send, stop, useChannels } from "../api/channels";
-import { ApiError, useLive } from "../api/client";
+import { events, readMessages, send, stop, useChannels } from "../api/channels";
+import { useLive } from "../api/client";
 import type { Msg } from "../api/contract";
 import { PendingSchema } from "../api/schemas";
-import { Empty, focus } from "../components/design";
+import { focus } from "../components/design";
 import { OptionsSheet } from "../components/options";
 import { toast } from "../components/ui/toast";
-import { fill, useT } from "../i18n";
+import { useT } from "../i18n";
 import { apply, current, type Item, lastSeq } from "../lib/chat";
 import { when } from "../lib/format";
 import { markdown } from "../lib/markdown";
@@ -46,46 +46,56 @@ function Card({ id }: { id: string }) {
 function Line({ m }: { m: Item }) {
   const t = useT().web;
   if (m.role === "separator")
-    return <p className="mt-0.5 mb-[18px] text-center text-xs text-muted-foreground">{m.text || when(m.ts)}</p>;
+    return <p className="mt-0.5 mb-[18px] text-center text-xs text-muted-foreground">{m.text || (m.ts ? when(m.ts) : "")}</p>;
   if (m.role === "note")
-    return <p className={cn("mb-4 text-center text-xs", m.failed ? "text-seal" : "text-muted-foreground")}>{m.text}</p>;
+    return (
+      <p
+        role={m.failed ? "alert" : undefined}
+        className={cn("mb-4 text-center text-xs", m.failed ? "font-medium text-seal" : "text-muted-foreground")}
+      >
+        {m.text}
+      </p>
+    );
+  if (m.role === "tool")
+    return (
+      <p className={cn("mb-3 flex items-center gap-1.5 font-mono text-xs", m.failed ? "text-seal" : "text-muted-foreground")}>
+        <Wrench className="size-3" strokeWidth={1.7} aria-hidden="true" />
+        {m.text}
+      </p>
+    );
   if (m.role === "card") return <div className="mb-5">{m.card && <Card id={m.card.pending_id} />}</div>;
   if (m.role === "person")
     return (
-      <div className="mb-5 flex justify-end">
-        <div className="max-w-[90%] rounded-[20px_20px_6px_20px] bg-soft px-4 py-[11px] break-words whitespace-pre-wrap">
+      <div className="mb-5 flex flex-col items-end">
+        <div
+          className={cn(
+            "max-w-[90%] rounded-[20px_20px_6px_20px] bg-soft px-4 py-[11px] break-words whitespace-pre-wrap",
+            m.failed && "opacity-60",
+          )}
+        >
           {m.text}
         </div>
+        {m.client_id && (m.failed || m.turn === undefined) && (
+          <span className={cn("mt-1 px-1 text-[11px]", m.failed ? "text-seal" : "text-muted-foreground")}>
+            {m.failed ? t.notSent : t.queued}
+          </span>
+        )}
       </div>
     );
-  return (
-    <div className="mb-5 break-words">
-      {markdown(m.text ?? "")}
-      {m.artifact && (
-        <div className="mt-1.5 flex w-full items-center gap-3 rounded-[14px] border border-foreground p-[13px]">
-          <span className="grid size-[38px] shrink-0 place-items-center rounded-[10px] bg-soft">
-            <FileText className="size-[18px]" strokeWidth={1.7} />
-          </span>
-          <span className="min-w-0">
-            <b className="block text-sm font-semibold">{m.artifact.title}</b>
-            <span className="text-xs text-muted-foreground">
-              {fill(t.artifact, { kind: m.artifact.kind, n: String(m.artifact.version) })}
-            </span>
-          </span>
-        </div>
-      )}
-    </div>
-  );
+  return <div className="mb-5 break-words">{markdown(m.text ?? "")}</div>;
 }
 
 /** One channel's conversation: its messages, the running turn as it comes, and the composer. */
-function Conversation({ channel, elsewhere }: { channel: string; elsewhere: boolean }) {
+function Conversation({ channel, elsewhere: atFirst }: { channel: string; elsewhere: boolean }) {
   const words = useT();
   const t = words.web;
-  const { data, error, mutate } = useSWR(messagesPath(channel), readMessages, { revalidateOnFocus: false });
-  const [older, setOlder] = useState<{ items: Msg[]; before?: string | null }>({ items: [] });
+  const { data, error, mutate } = useSWR(["messages", channel], () => readMessages(channel), {
+    revalidateOnFocus: false,
+  });
+  const [older, setOlder] = useState<{ items: Msg[]; before: string | null }>({ items: [], before: null });
   const [extra, setExtra] = useState<Item[]>([]);
   const [running, setRunning] = useState(false);
+  const [elsewhere, setElsewhere] = useState<boolean | null>(null);
   const [draft, setDraft] = useState("");
   const [far, setFar] = useState(false);
   const [options, setOptions] = useState(false);
@@ -95,7 +105,8 @@ function Conversation({ channel, elsewhere }: { channel: string; elsewhere: bool
   const poke = useRef(() => {});
   const ready = !!data && !error;
 
-  // The turn's events: every second while one runs (or was just asked for), every 5 s if not.
+  // The channel's events: every second while a turn runs or messages wait (or one was just
+  // sent), every 5 s if not.
   useEffect(() => {
     if (!ready) return;
     let alive = true;
@@ -109,15 +120,20 @@ function Conversation({ channel, elsewhere }: { channel: string; elsewhere: bool
       try {
         const r = await events(channel, l.after ?? 0);
         if (!alive) return;
-        // The first read only picks up a turn already running: the rest is in the messages.
-        const batch = l.after === null ? (r.running ? current(r.events) : []) : r.events;
+        const first = l.after === null;
         l.after = lastSeq(r.events, l.after ?? 0);
-        if (batch.some((e) => e.kind === "turn_end")) {
-          await mutate();
-          setExtra(apply([], current(batch)));
-        } else if (batch.length) setExtra((x) => apply(x, batch));
+        if (r.gap || first) {
+          // Old events were cut, or this is the first read: the history has what ended, and
+          // only a turn still running is drawn from its events.
+          if (r.gap) await mutate();
+          setExtra((x) => apply(x.filter((m) => m.role === "person"), r.running ? current(r.events) : []));
+        } else if (r.events.length) {
+          if (r.events.some((e) => e.kind === "turn_end")) await mutate();
+          setExtra((x) => apply(x, r.events));
+        }
         l.running = r.running;
         setRunning(r.running);
+        setElsewhere(r.open_elsewhere);
       } catch {
         // The next tick tries again.
       } finally {
@@ -150,11 +166,11 @@ function Conversation({ channel, elsewhere }: { channel: string; elsewhere: bool
     setFar(gap > 180);
   };
 
+  const before = older.items.length ? older.before : (data?.before ?? null);
   const earlier = async () => {
-    const before = older.items.length ? older.before : data?.before;
     if (!before) return;
     try {
-      const r = await readMessages(messagesPath(channel, before));
+      const r = await readMessages(channel, before);
       stick.current = false;
       setOlder((o) => ({ items: [...r.items, ...o.items], before: r.before }));
     } catch (e) {
@@ -169,10 +185,11 @@ function Conversation({ channel, elsewhere }: { channel: string; elsewhere: bool
     const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     setDraft("");
     stick.current = true;
-    setExtra((x) => [...x, { id: `local:${id}`, role: "person", text, ts: Date.now() }]);
+    setExtra((x) => [...x, { id: `local:${id}`, role: "person", text, ts: Date.now(), client_id: id }]);
     live.current.sent = Date.now();
     try {
-      await send(channel, text, id);
+      const r = await send(channel, text, id);
+      setElsewhere(r.open_elsewhere);
       poke.current();
     } catch (err) {
       setExtra((x) => x.filter((m) => m.id !== `local:${id}`));
@@ -181,14 +198,17 @@ function Conversation({ channel, elsewhere }: { channel: string; elsewhere: bool
     }
   };
 
-  if (error instanceof ApiError && error.status === 404)
-    return (
-      <div className="h-full overflow-y-auto px-[18px] pt-[62px] pb-[110px]">
-        <Empty title={t.tabs.chat}>
-          <span className="max-w-sm">{t.notYet}</span>
-        </Empty>
-      </div>
-    );
+  const halt = async () => {
+    try {
+      await stop(channel);
+      // What waited is dropped: its messages will not go.
+      setExtra((x) => x.filter((m) => !(m.role === "person" && m.turn === undefined)));
+    } catch (e) {
+      toast({ kind: "error", title: words.error.title, body: e instanceof Error ? e.message : String(e) });
+    }
+    poke.current();
+  };
+
   if (error)
     return (
       <div className="mx-auto max-w-2xl px-[18px] pt-[62px]">
@@ -196,7 +216,6 @@ function Conversation({ channel, elsewhere }: { channel: string; elsewhere: bool
       </div>
     );
 
-  const hasEarlier = older.items.length ? !!older.before : !!data?.before;
   return (
     <div className="relative h-full">
       <div
@@ -205,7 +224,7 @@ function Conversation({ channel, elsewhere }: { channel: string; elsewhere: bool
         className="fade-top h-full overflow-y-auto px-3.5 pt-16 pb-[210px] [scrollbar-width:none]"
       >
         <div className="mx-auto max-w-2xl text-[15px]">
-          {hasEarlier && (
+          {before && (
             <div className="mb-4 flex justify-center">
               <button
                 type="button"
@@ -243,7 +262,7 @@ function Conversation({ channel, elsewhere }: { channel: string; elsewhere: bool
         </button>
       )}
       <form onSubmit={(e) => void submit(e)} className="absolute inset-x-2.5 bottom-[82px] z-10 mx-auto max-w-2xl">
-        {elsewhere && <p className="mb-1.5 px-3 text-center text-xs text-muted-foreground">{t.elsewhere}</p>}
+        {(elsewhere ?? atFirst) && <p className="mb-1.5 px-3 text-center text-xs text-muted-foreground">{t.elsewhere}</p>}
         <div className="rounded-[22px] border bg-background px-3.5 pt-3 pb-2.5 shadow-[0_8px_28px_var(--shade)]">
           <textarea
             aria-label={t.write}
@@ -268,7 +287,7 @@ function Conversation({ channel, elsewhere }: { channel: string; elsewhere: bool
               <button
                 type="button"
                 aria-label={t.stop}
-                onClick={() => void stop(channel).then(() => poke.current())}
+                onClick={() => void halt()}
                 className={cn(
                   "ml-auto grid size-9 place-items-center rounded-full bg-primary text-primary-foreground active:scale-[.92]",
                   focus,
