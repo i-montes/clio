@@ -11,7 +11,7 @@ The host is one machine (ADR 0006): the person's PC at first, the owner's VPS no
 - **Tailnet Lock** is not on; it is optional and yours to decide (095).
 
 ### 2. Pi as the harness (decided by you on 2026-10-31, ADR 0007)
-Pi 1.4.0 (published 2026-10-21, active) is the harness: loop, providers, sessions and compaction; Clio is the service, the guard and the interface around it. Smaller things were taken by default: the daily model of the opencode connector (`mimo-v2.6-flash` since 2026-12-09, after `beam-free` was withdrawn; it uses your Go plan's quota). Pi already runs inside `bwrap`, with its own network and the provider as its only destination (ADR 0009, done on 2026-11-03).
+Pi 1.11.0 (published 2026-12-21, active) is the harness: loop, providers, sessions and compaction; Clio is the service, the guard and the interface around it. Smaller things were taken by default: the daily model of the opencode connector (`mimo-v2.6-flash` since 2026-12-09, after `beam-free` was withdrawn; it uses your Go plan's quota). Pi already runs inside `bwrap`, with its own network and the provider as its only destination (ADR 0009, done on 2026-11-03).
 
 ### 3. Spending caps in each provider's dashboard · task 281 (S-45)
 Set in the provider's web dashboard, not in code. Only the free model is used today, so the risk is nil; do it before using a paid model.

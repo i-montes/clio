@@ -54,6 +54,7 @@ import {
 import { isWrapped, wrapBlocks, wrapUntrusted } from "./data.ts";
 import { callHost, type HostResponse } from "./host.ts";
 import { loadPrompt } from "./prompt.ts";
+import { foldModelIntoCwd } from "./sections.ts";
 import { completeSimple } from "@earendil-works/pi-ai/compat";
 import { cleanTitle, personWords, TITLE_SYSTEM, textOf, titleRequest } from "./title.ts";
 
@@ -1763,4 +1764,9 @@ export default function clioGuard(pi: ExtensionAPI) {
 			}),
 		};
 	});
+
+	// The Claude bridge replays Pi's `model` section out of place (see sections.ts).
+	pi.on("context_with_system", (event, ctx) =>
+		ctx.model?.provider === "claude-bridge" ? { messages: foldModelIntoCwd(event.messages) } : undefined,
+	);
 }
