@@ -3059,6 +3059,91 @@ fn the_pages_turn_carries_the_persons_words_and_its_events() {
     assert_eq!(log(&d)[0].why, "web");
 }
 
+// The page's turn is the person's, as in her chat: a conversation the judge marked (it did not
+// answer, or it flagged) is not kept from her, and a mark in the middle of her turn does not end
+// it. What the mark holds waits for her card, as at the terminal (the 2026-12-21 Notion turn).
+#[test]
+fn the_pages_turn_goes_on_in_a_marked_conversation() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let taint = d.runs.join("r1/toolhost/tainted.json");
+    let unjudged = format!(r#"{{"s":["{}"]}}"#, clio_toolhost::UNJUDGED);
+    std::fs::write(&taint, &unjudged).unwrap();
+    let mut f = Fake::new(Box::new(move |n, _, w| {
+        w(&Event::TurnStart);
+        std::fs::write(&taint, r#"{"s":["suspect"]}"#).unwrap();
+        w(&Event::TurnEnd);
+        said(&format!("t{n}"))
+    }));
+    f.person = true;
+    let fake = Arc::new(f);
+    let o = drive_web(&d, &fake, "qué tareas tengo en Notion", |_| {});
+    assert_eq!(o, Outcome::Done);
+    assert_eq!(fake.turns(), 1);
+    // Clio's own turns, with nobody there, are still kept from a marked conversation, and a
+    // judge that goes silent in the middle of one still ends it.
+    let taint = d.runs.join("r1/toolhost/tainted.json");
+    std::fs::write(&taint, &unjudged).unwrap();
+    assert!(ready(&d, "r1").is_err());
+    std::fs::remove_file(&taint).unwrap();
+    let own = Arc::new(Fake::new(Box::new(move |_, c, w| {
+        w(&list(true));
+        std::fs::write(&taint, &unjudged).unwrap();
+        w(&Event::TurnEnd);
+        until_cancelled(c)
+    })));
+    let o = drive(&d, &own, |_| {});
+    assert!(
+        matches!(&o, Outcome::Stopped(r) if r.contains("the judge did not answer")),
+        "{o:?}"
+    );
+}
+
+// 2026-12-22: the page's turn started principal's first session (`20261222-015053-ae4a`) and a
+// terminal opened 5 s later, before Pi wrote its file with the first reply: it saw no session
+// and started a second one. A chat that opens the channel now waits while the page's turn
+// starts its session, and then goes on in it; one a terminal holds is not waited for.
+#[test]
+fn a_chat_waits_for_the_session_the_pages_turn_is_starting() {
+    use crate::cli::chat::local::{channel_head, starting, wait_starting};
+    use clio_toolhost::channels::MAIN;
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    let id = "20261222-015053-ae4a";
+    host_run(&d, id);
+    let lock = d.runs.join(id).join("session.lock");
+    fs::write(&lock, "").unwrap();
+    let held = fs::File::open(&lock).unwrap();
+    assert!(crate::cli::lock_now(&held));
+    assert_eq!(starting(&d, MAIN).as_deref(), Some(id));
+    assert_eq!(starting(&d, "casa"), None);
+    // A terminal holds it: not waited for.
+    assert!(!wait_starting(&d, MAIN, Duration::from_secs(5)));
+    // The page's turn holds it: waited for until Pi writes its file.
+    mkdir_private(&root(&d)).unwrap();
+    let pid = std::process::id();
+    let r = json!({"run": id, "why": "web", "pid": pid,
+        "pid_start": turn_mark::pid_start(pid).unwrap(), "started_ms": 1});
+    fs::write(root(&d).join(RUNNING), r.to_string()).unwrap();
+    let sessions = super::super::pi::paths(&d).sessions_dir();
+    fs::create_dir_all(&sessions).unwrap();
+    let file = sessions.join(format!("2026-12-22T01-50-55-190Z_{id}.jsonl"));
+    let (f, home) = (file.clone(), d.home.clone());
+    let pi = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(600));
+        let head = json!({"type": "session", "version": 3, "id": id,
+            "timestamp": "2026-12-22T01:50:55.190Z", "cwd": home});
+        fs::write(&f, format!("{head}\n")).unwrap();
+    });
+    assert!(wait_starting(&d, MAIN, Duration::from_secs(10)));
+    pi.join().unwrap();
+    assert_eq!(starting(&d, MAIN), None);
+    assert_eq!(
+        channel_head(&d, MAIN),
+        Some((id.to_owned(), file.display().to_string()))
+    );
+}
+
 // The page's stop cuts the turn at once, not after the grace a chat's ask gets; with nothing
 // working there it writes nothing.
 #[test]

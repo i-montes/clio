@@ -2114,9 +2114,37 @@ impl Ctx {
                 let closing = self.closing.clone();
                 self.spawn(
                     move |d, tx| -> Result<Box<ChatInfo>, String> {
+                        use crate::cli::chat::local::{channel_head, starting, wait_starting};
+                        // The page's turn may be starting the channel's session, listed only with
+                        // her first reply: waited for, so this chat goes on in it instead of
+                        // starting a second one beside it (2026-12-22).
+                        let key = match &target {
+                            OpenTarget::Last { .. } => Some(clio_toolhost::channels::MAIN.into()),
+                            OpenTarget::Channel { key } | OpenTarget::Fresh { key } => {
+                                super::channels::key_of(d, key).ok()
+                            }
+                            _ => None,
+                        };
+                        let waited = key.as_deref().is_some_and(|k| {
+                            if starting(d, k)
+                                .is_some_and(|r| super::away::working_in(d, &r).is_some())
+                            {
+                                let note = super::away::FINISHING.to_owned();
+                                let _ = tx.send(Input::Bg(Bg::OpenNote { seq, note }));
+                            }
+                            // Her first reply comes well within it; past it, as before.
+                            wait_starting(d, k, std::time::Duration::from_secs(120))
+                        });
                         // `clio` alone: the conversation the drawer would list first, opened as
                         // the drawer opens it.
                         let target = match target {
+                            // The session the page just started is new: it is gone on in.
+                            OpenTarget::Fresh { key: k } if waited => {
+                                match key.as_deref().and_then(|k| channel_head(d, k)) {
+                                    Some((_, reference)) => OpenTarget::Existing { reference },
+                                    None => OpenTarget::Fresh { key: k },
+                                }
+                            }
                             OpenTarget::Last { project } => OpenTarget::Existing {
                                 reference: sources
                                     .first()
@@ -2127,7 +2155,7 @@ impl Ctx {
                             // first (S-90).
                             OpenTarget::Channel { key } => {
                                 let key = super::channels::key_of(d, &key)?;
-                                match crate::cli::chat::local::channel_head(d, &key) {
+                                match channel_head(d, &key) {
                                     Some((_, reference)) => OpenTarget::Existing { reference },
                                     None => OpenTarget::Channel { key },
                                 }
@@ -2145,7 +2173,8 @@ impl Ctx {
                             }));
                         }
                         // Away works in it and will give it up: said while the chat waits (S-81).
-                        if let OpenTarget::Existing { reference } = &target
+                        if !waited
+                            && let OpenTarget::Existing { reference } = &target
                             && super::away::working_on_file(d, reference)
                         {
                             let note = super::away::FINISHING.to_owned();
