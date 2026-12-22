@@ -419,6 +419,31 @@ fn only_the_owner_comes_in_through_the_socket_and_never_by_the_header_on_tcp() {
     assert_eq!(stopped(r), Stop::Signal);
 }
 
+// The page tells its tailnet address, to open it on another device, on 127.0.0.1 too: the
+// address alone, never a code.
+#[test]
+fn the_state_gives_the_tailnet_address_to_share_and_no_code() {
+    let _one = ONE.lock().unwrap();
+    let d = dirs();
+    let stop = Arc::new(AtomicBool::new(false));
+    let r = start_on(&d, Some(free), stop.clone());
+    assert!(on_tailnet(&d));
+    let (cookie, csrf) = super::login(&r);
+    let local = super::get(&r, "/api/state", &cookie, &csrf);
+    let ask = [("Origin", ORIGIN), JSON];
+    let (cookie, csrf) = session_of(&via(&d, "POST", "/api/login", Some(OWNER), &ask, "{}"));
+    let with = [("Cookie", cookie.as_str()), (auth::HEADER, csrf.as_str())];
+    let remote = via(&d, "GET", "/api/state", Some(OWNER), &with, "");
+    for got in [local, remote] {
+        assert_eq!(got.status, 200, "{}", got.body);
+        let v: Value = serde_json::from_str(&got.body).unwrap();
+        assert_eq!(v["tailnet"], ORIGIN, "{v}");
+        assert!(!got.body.contains(&r.code) && !got.body.contains("login#"));
+    }
+    stop.store(true, Ordering::SeqCst);
+    assert_eq!(stopped(r), Stop::Signal);
+}
+
 // S-88: the code is never taken through the socket: it neither opens a session there nor sets
 // its alarm off.
 #[test]

@@ -38,6 +38,8 @@ export const StateSchema = z.object({
   window: z.object({ ends_ms: z.number() }).nullable(),
   waiting: z.number().int().nonnegative(),
   doctor: DoctorSchema.nullable(),
+  /** The page's tailnet address, to open it on another device (never with a code). */
+  tailnet: z.string().nullable().default(null),
 });
 
 export type State = z.infer<typeof StateSchema>;

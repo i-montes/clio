@@ -730,7 +730,10 @@ impl Server {
             (Method::Get, "/api/session") => (Reply::json(200, &json!({"ok": true})), None),
             (Method::Get, "/api/state") => {
                 let doctor = api::doctor(&self.doctor, &self.dirs, self.collect);
-                (Reply::json(200, &api::state(&self.dirs, doctor)), None)
+                let mut v = api::state(&self.dirs, doctor);
+                // The tailnet's address alone, to open the page on another device: never a code.
+                v["tailnet"] = self.tailnet.as_deref().map(tailnet::origin).into();
+                (Reply::json(200, &v), None)
             }
             (Method::Get, "/api/doctor") => {
                 let v = api::doctor_report(&self.doctor, &self.dirs, self.collect);

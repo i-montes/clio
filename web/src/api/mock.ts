@@ -185,6 +185,7 @@ const fixed: Record<string, unknown> = {
     window: { ends_ms: now + 38 * min },
     waiting: 1,
     doctor: { ok: 20, warn: 1, fail: 0, issues: [{ level: "warn", msg: "Un aviso de prueba", hint: null }] },
+    tailnet: "https://vps.tail1234.ts.net:8443",
   },
   "/api/pending": pending,
   "/api/tasks": tasks,
