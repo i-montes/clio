@@ -35,10 +35,13 @@ pub struct Channel {
     pub name: String,
     #[serde(default)]
     pub purpose: String,
-    /// How Clio works in the channel, in the person's own words: only the person writes them (the
-    /// page), never a tool of the model.
+    /// How Clio works in the channel: the person's own words (the page), or `drafted`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub instructions: String,
+    /// Clio wrote the instructions when she made the channel, and the person has not saved them
+    /// as theirs: a session gets them as data, not as the person's words.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drafted: bool,
     /// What waits for the channel's first session, as data: its brief and the notes sent before it
     /// had one.
     #[serde(default)]
@@ -356,13 +359,15 @@ pub struct Edit<'a> {
     pub name: Option<&'a str>,
     pub purpose: Option<&'a str>,
     pub instructions: Option<&'a str>,
+    /// The instructions given are Clio's draft (`Channel::drafted`).
+    pub drafted: bool,
     pub icon: Option<Option<&'a str>>,
     pub color: Option<Option<&'a str>>,
     pub group: Option<Option<&'a str>>,
 }
 
-/// Channel `name` changed by the person as `e` says, all of it or nothing; its key stays.
-pub fn edit(root: &Path, name: &str, e: Edit) -> Result<Channel, String> {
+/// What costs nothing to check of an edit: all but its name and purpose (`check_text`).
+pub fn check_edit(e: &Edit) -> Result<(), String> {
     let ok = |v: Option<Option<&str>>, set: &[&str]| v.flatten().is_none_or(|x| set.contains(&x));
     if !ok(e.icon, ICONS) {
         return Err(format!("an icon is one of: {}", ICONS.join(", ")));
@@ -370,12 +375,10 @@ pub fn edit(root: &Path, name: &str, e: Edit) -> Result<Channel, String> {
     if !ok(e.color, COLORS) {
         return Err(format!("a colour is one of: {}", COLORS.join(", ")));
     }
-    let group = e.group.map(|g| g.map(str::trim));
-    if group.flatten().is_some_and(|g| !valid_display(g)) {
+    if e.group.flatten().is_some_and(|g| !valid_display(g.trim())) {
         return Err(BAD_NAME.replace("channel's", "group's"));
     }
-    let instructions = e.instructions.map(str::trim);
-    if let Some(i) = instructions {
+    if let Some(i) = e.instructions.map(str::trim) {
         if i.chars().count() > MAX_INSTRUCTIONS {
             return Err(format!(
                 "the instructions are over {MAX_INSTRUCTIONS} characters"
@@ -387,6 +390,12 @@ pub fn edit(root: &Path, name: &str, e: Edit) -> Result<Channel, String> {
             return Err("the instructions have hidden characters".into());
         }
     }
+    Ok(())
+}
+
+/// Channel `name` changed as `e` says, all of it or nothing; its key stays.
+pub fn edit(root: &Path, name: &str, e: Edit) -> Result<Channel, String> {
+    check_edit(&e)?;
     change(root, name, |c, all| {
         let to = e.name.unwrap_or(&c.name).trim().to_owned();
         let purpose = e.purpose.unwrap_or(&c.purpose).trim().to_owned();
@@ -395,8 +404,9 @@ pub fn edit(root: &Path, name: &str, e: Edit) -> Result<Channel, String> {
             return Err(format!("there is already a channel «{to}»"));
         }
         (c.name, c.purpose) = (to, purpose);
-        if let Some(i) = instructions {
-            c.instructions = i.to_owned();
+        if let Some(i) = e.instructions {
+            c.instructions = i.trim().to_owned();
+            c.drafted = e.drafted && !c.instructions.is_empty();
         }
         if let Some(i) = e.icon {
             c.icon = i.map(str::to_owned);
@@ -404,11 +414,21 @@ pub fn edit(root: &Path, name: &str, e: Edit) -> Result<Channel, String> {
         if let Some(k) = e.color {
             c.color = k.map(str::to_owned);
         }
-        if let Some(g) = group {
-            c.group = g.map(str::to_owned);
+        if let Some(g) = e.group {
+            c.group = g.map(|g| g.trim().to_owned());
         }
         Ok(())
     })
+}
+
+/// A colour for a new channel: the first no open channel has.
+pub fn free_color(root: &Path) -> &'static str {
+    let all = list(root);
+    let used = |k: &str| {
+        all.iter()
+            .any(|c| !c.archived && c.color.as_deref() == Some(k))
+    };
+    COLORS.iter().find(|k| !used(k)).unwrap_or(&COLORS[0])
 }
 
 /// The channel is called `to` from now on; its key stays.

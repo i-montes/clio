@@ -652,6 +652,7 @@ fn edit(d: &Dirs, key: &str, body: &Value) -> Out {
             name: text("name")?,
             purpose: text("purpose")?,
             instructions: text("instructions")?,
+            drafted: false,
             icon: style_field(body, "icon")?,
             color: style_field(body, "color")?,
             group: style_field(body, "group")?,

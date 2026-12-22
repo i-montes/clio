@@ -105,8 +105,8 @@ pub fn scrub_json(key: &str) -> String {
     json!({ crate::connector::MODEL_KEY_NAME: key }).to_string()
 }
 
-pub const HOST_PROMPT_NAME: &str = "clio-host@33";
-pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@33.md");
+pub const HOST_PROMPT_NAME: &str = "clio-host@34";
+pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@34.md");
 /// The prompt of a subagent (S-73), reader or writer.
 pub const SUBAGENT_PROMPT_NAME: &str = "clio-subagent@2";
 pub const SUBAGENT_PROMPT: &str = include_str!("../../../../prompts/system/clio-subagent@2.md");
@@ -1052,7 +1052,7 @@ mod tests {
         // The model once took "Jev" (the judge) for the person's name: the judge is not named to it.
         assert!(!PROMPT.contains("Jev"));
         assert!(PROMPT.starts_with("version: 32\n"));
-        assert!(HOST_PROMPT.starts_with("version: 33\n"));
+        assert!(HOST_PROMPT.starts_with("version: 34\n"));
         for t in ["skill_write", "skill_report"] {
             assert!(PROMPT.contains(&format!("`{t}`")) && HOST_PROMPT.contains(&format!("`{t}`")));
         }
@@ -1990,17 +1990,40 @@ mod tests {
         );
     }
 
+    // S-90: `clio-host@34` is `@33` with how a channel is made: ask first when the request is too
+    // generic to write its instructions (under bypass too, in plain text), a short name, an icon.
+    #[test]
+    fn the_host_prompt_34_asks_before_it_makes_a_generic_channel() {
+        assert_eq!(HOST_PROMPT_NAME, "clio-host@34");
+        assert_eq!(HOST_PROMPT, file("clio-host@34.md"));
+        let new: String = HOST_PROMPT
+            .replacen("version: 34", "version: 33", 1)
+            .split_inclusive('\n')
+            .filter(|l| {
+                !l.starts_with("- Before you make a channel, know how the person wants you to work")
+                    && !l.starts_with(
+                        "- Name a channel with one word when one is enough, two at most",
+                    )
+            })
+            .collect();
+        assert_eq!(new, file("clio-host@33.md"));
+        for t in [
+            "ask first: 1 to 3 questions",
+            "This holds under their bypass too",
+        ] {
+            assert!(HOST_PROMPT.contains(t), "{t}");
+        }
+    }
+
     // S-90 (plan 2026-12-20, fase 5): `clio-host@33` is `@32` with the channels rule (principal
     // and a channel per lasting topic; make one when the person asks, or recommend it once at a
     // task's close; a note only when the person asks; its answer stays in that channel).
     #[test]
     fn the_host_prompt_33_has_the_channels_rule() {
-        assert_eq!(HOST_PROMPT_NAME, "clio-host@33");
-        assert_eq!(HOST_PROMPT, file("clio-host@33.md"));
+        let new = file("clio-host@33.md");
         let channels = "Channels\n- The person has one main conversation, principal, and channels for topics that last (their invoices, a project), each a conversation of its own with its own memories and tasks; `channel_list` lists them. From principal: make one with `channel_create` only when the person asks for it, or recommend one in the last line when you close a task and several tasks turn on one live topic no channel covers (once per topic; if they say no, let it rest; if a channel already covers it, offer to move the work there); under bypass make it yourself and note it as a task. Its brief is what the person told you of the topic and what they gave for it, never the whole conversation.\n- Send a channel a note with `channel_send` only when the person asks you to; quote their words exactly. Its answer stays in that channel: tell the person to go there (/canal <name>).\n- In a channel other than principal: stay on its purpose; read another channel with `channel_read` only when you need it. Only principal makes, sends to or changes channels; deleting one is the person's alone.\n\n";
         assert_eq!(
-            HOST_PROMPT
-                .replacen("version: 33", "version: 32", 1)
+            new.replacen("version: 33", "version: 32", 1)
                 .replacen(channels, "", 1),
             file("clio-host@32.md")
         );
@@ -2010,7 +2033,7 @@ mod tests {
             "channel_send",
             "channel_read",
         ] {
-            assert!(HOST_PROMPT.contains(&format!("`{t}`")), "{t}");
+            assert!(new.contains(&format!("`{t}`")), "{t}");
         }
     }
 
@@ -2208,7 +2231,7 @@ mod tests {
     fn a_prompt_without_blocks_loses_its_placeholder() {
         assert_eq!(
             (HOST_PROMPT_NAME, PROMPT_NAME),
-            ("clio-host@33", "clio-agent@32")
+            ("clio-host@34", "clio-agent@32")
         );
         for p in [HOST_PROMPT, PROMPT] {
             assert_eq!(p.matches(PERSON_BLOCKS).count(), 1);

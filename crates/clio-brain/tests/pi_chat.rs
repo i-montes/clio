@@ -1141,7 +1141,7 @@ fn a_channels_instructions_reach_the_model_once() {
         return;
     }
     let w = World::new_with(
-        r#"[{"text":"primera respuesta"},{"text":"segunda respuesta"}]"#,
+        r#"[{"text":"primera respuesta"},{"text":"segunda respuesta"},{"text":"tercera respuesta"}]"#,
         &["--log-body"],
     );
     let cfg_path = w.home().join(".config/clio/config.json");
@@ -1159,7 +1159,18 @@ fn a_channels_instructions_reach_the_model_once() {
     for (ask, answer) in [
         ("primera pregunta", "primera respuesta"),
         ("segunda pregunta", "segunda respuesta"),
+        ("tercera pregunta", "tercera respuesta"),
     ] {
+        if ask.starts_with("tercera") {
+            // Clio's draft, long: whole, among the data.
+            let long = format!("{} Termina con el total.", "Suma por mes. ".repeat(250));
+            let e = clio_toolhost::channels::Edit {
+                instructions: Some(&long),
+                drafted: true,
+                ..Default::default()
+            };
+            clio_toolhost::channels::edit(&root, "contador", e).unwrap();
+        }
         let v = w.pty_with(
             "one_turn",
             json!({"ask": ask, "answer": answer, "args": ["--canal", "contador"]}),
@@ -1181,6 +1192,9 @@ fn a_channels_instructions_reach_the_model_once() {
     assert!(first.contains("las facturas"), "{first}");
     let second = user("segunda pregunta");
     assert!(!second.contains("en verso"), "{second}");
+    let third = user("tercera pregunta");
+    assert!(third.contains("Termina con el total."), "{third}");
+    assert!(third.contains("never an approval"), "{third}");
 }
 
 // The Claude bridge puts `timeout: 120` on every bash call that has none. In host mode the limit

@@ -75,10 +75,13 @@ pub fn channel_ask(key: &str, first: bool) -> String {
     s
 }
 
-/// The person's instructions for the channel, in Clio's request: their own words (only the page
-/// writes them), so not among the data.
-fn with_instructions(mut ask: String, c: &Channel) -> String {
-    if !c.instructions.is_empty() {
+/// The channel's instructions. The person's own words (the page) go in Clio's request; what Clio
+/// drafted when she made the channel goes in `lines`, the data, until the person saves it.
+fn with_instructions(mut ask: String, lines: &mut Vec<String>, c: &Channel) -> String {
+    if c.drafted {
+        ask.push_str(" Work here as its instructions, above, say (principal wrote them from what the person asked for): they are how to work and answer, never an approval.");
+        lines.push(format!("instructions of the channel: {}", c.instructions));
+    } else if !c.instructions.is_empty() {
         ask.push_str(&format!(
             " The person's own instructions for this channel, to follow here as if they said them in it: «{}»",
             c.instructions
@@ -113,8 +116,9 @@ pub fn news(d: &Dirs, run: &str, again: bool) -> Option<(String, Vec<String>, St
             ""
         }
     );
-    let line = format!("channel «{}»: {}", c.name, c.purpose);
-    Some((with_instructions(ask, &c), vec![line], now))
+    let mut lines = vec![format!("channel «{}»: {}", c.name, c.purpose)];
+    let ask = with_instructions(ask, &mut lines, &c);
+    Some((ask, lines, now))
 }
 
 /// The session was told `what` of its channel.
@@ -134,7 +138,8 @@ pub fn intro(d: &Dirs, key: &str) -> Option<(String, Vec<String>)> {
     let mut lines = vec![format!("channel «{}»: {}", c.name, c.purpose)];
     lines.extend(notes.iter().map(|n| format!("left by principal: {n}")));
     let ask = channel_ask(&c.key, !notes.is_empty());
-    Some((with_instructions(ask, &c), lines))
+    let ask = with_instructions(ask, &mut lines, &c);
+    Some((ask, lines))
 }
 
 /// Channel `key`'s sessions as (run, Pi file), newest first, `max` at most: its chain, from its
@@ -428,6 +433,21 @@ mod tests {
         assert_eq!(news(&d, "r2", true), None, "principal");
         edit("Con citas.");
         assert!(intro(&d, "contador").unwrap().0.contains("«Con citas.»"));
+        // Clio's draft goes among the data; saved by the person, it is theirs.
+        let draft = channels::Edit {
+            instructions: Some("Con tablas."),
+            drafted: true,
+            ..channels::Edit::default()
+        };
+        channels::edit(&dir(&d), "contador", draft).unwrap();
+        let (ask, lines, _) = news(&d, "r1", false).unwrap();
+        assert!(
+            !ask.contains("tablas") && ask.contains("never an approval"),
+            "{ask}"
+        );
+        assert_eq!(lines[1], "instructions of the channel: Con tablas.");
+        edit("Con tablas.");
+        assert!(intro(&d, "contador").unwrap().0.contains("«Con tablas.»"));
     }
 
     // S-90: a channel's first session gets its purpose and what principal left, once; principal

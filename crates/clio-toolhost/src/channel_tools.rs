@@ -172,14 +172,29 @@ impl ToolHost {
                 if purpose.is_empty() {
                     return no("channels/limit", "say what the channel is for (purpose)");
                 }
-                if let Err(why) = channels::check_text(name, purpose, brief) {
+                let instructions = arg("instructions").unwrap_or("");
+                let color = channels::free_color(&root);
+                let look = channels::Edit {
+                    instructions: Some(instructions),
+                    drafted: true,
+                    icon: Some(arg("icon")),
+                    color: Some(Some(color)),
+                    ..channels::Edit::default()
+                };
+                if let Err(why) = channels::check_text(name, purpose, brief)
+                    .and_then(|()| channels::check_edit(&look))
+                {
                     return no("channels/limit", &why);
                 }
                 // The name is free text too: the same cleaner and judge as its purpose (S-90).
-                if let Err(r) = self.channel_texts(req, h, &[name, purpose, brief], name) {
+                if let Err(r) =
+                    self.channel_texts(req, h, &[name, purpose, brief, instructions], name)
+                {
                     return *r;
                 }
-                let c = match channels::create(&root, name, purpose, brief, now) {
+                let made = channels::create(&root, name, purpose, brief, now)
+                    .and_then(|c| channels::edit(&root, &c.key, look));
+                let c = match made {
                     Ok(c) => c,
                     Err(why) => return no("channels/limit", &why),
                 };
