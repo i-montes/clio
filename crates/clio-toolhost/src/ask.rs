@@ -480,7 +480,7 @@ fn text_only(text: &str) -> bool {
     {
         return false;
     }
-    let text = joined(text).replace("2>&1", " ");
+    let text = joined(text);
     let lifted = runs_what_it_prints(&text);
     split(&text).iter().all(|raw| match raw.as_slice() {
         [] => true,
@@ -520,10 +520,11 @@ fn only_reads_or_stores(raw: &[String], lifted: bool) -> bool {
         .iter()
         .skip_while(|a| KEYWORDS.contains(&a.as_str()))
         .collect();
-    let Some(p) = w.first().filter(|p| !p.contains('=')).map(|p| base(p)) else {
+    // Nor a redirection (`</bin/ls sudo id` runs `sudo`).
+    let Some(p) = w.first().filter(|p| !p.contains(['=', '<', '>'])) else {
         return false;
     };
-    match p {
+    match base(p) {
         "grep" | "egrep" | "fgrep" => true,
         "ag" => !w.iter().any(|a| a.starts_with("--pager")),
         "rg" => !w
@@ -583,6 +584,9 @@ fn only_reads_or_stores(raw: &[String], lifted: bool) -> bool {
 fn own_in_command(raw: &[String], lifted: bool) -> bool {
     if raw.is_empty() || only_reads_or_stores(raw, lifted) {
         return false;
+    }
+    if past_redirections(unwrap(raw)).is_some_and(|r| own_in_command(r, lifted)) {
+        return true;
     }
     // A shell's script is a line of its own.
     if script(&with_base(unwrap(raw))).is_some_and(persons_own) {
@@ -2428,10 +2432,15 @@ pub(crate) fn split(line: &str) -> Vec<Vec<String>> {
     let mut chars = line.chars();
     // Whether a `#` here would start a comment (`comment_can_follow`), and the `${` open.
     let (mut start, mut braces) = (true, 0usize);
+    // The character before, outside quotes: `2>&1` and `>|f` are a redirection, not two commands.
+    let mut before = ' ';
     while let Some(c) = chars.next() {
         let was_start = start;
         start = comment_can_follow(c);
+        let redirects = matches!((before, c), ('<' | '>', '&') | ('>', '|'));
+        before = c;
         match c {
+            _ if redirects => word.get_or_insert_default().push(c),
             '\'' => word
                 .get_or_insert_default()
                 .extend(chars.by_ref().take_while(|&c| c != '\'')),
@@ -2557,8 +2566,27 @@ pub(crate) fn unquoted(line: &str) -> String {
     out
 }
 
+/// The command after the redirections it starts with (`2>&1 docker run x`), each with its file in the
+/// same word or in the next. `None`: it starts with none, or has nothing else.
+fn past_redirections(w: &[String]) -> Option<&[String]> {
+    let mut rest = w;
+    while let Some(first) = rest.first() {
+        let to = first.trim_start_matches(|c: char| c.is_ascii_digit());
+        if !to.starts_with(['<', '>']) {
+            break;
+        }
+        let alone = to.trim_start_matches(['<', '>', '&', '|']).is_empty();
+        rest = rest.get(1 + usize::from(alone)..).unwrap_or(&[]);
+    }
+    (rest.len() < w.len() && !rest.is_empty()).then_some(rest)
+}
+
 fn normalize(words: &[String], out: &mut Vec<Vec<String>>) {
     let mut w = unwrap(words).to_vec();
+    // Both are read: the file it writes (`>backup.tar x`), and the program.
+    if let Some(rest) = past_redirections(&w) {
+        normalize(rest, out);
+    }
     let Some(p) = w.first_mut() else { return };
     if !p.contains(['<', '>']) {
         *p = p.rsplit('/').next().unwrap_or(p).to_owned();
@@ -4601,9 +4629,38 @@ mod tests {
             "ls | xargs sudo rm",
             "find . -exec sudo rm {} +",
             "env sudo id",
+            "</bin/ls sudo -n id",
+            "2>/tmp/ls sudo -n id",
+            "< /bin/ls sudo -n id",
+            "2>&1 sudo -n id",
+            ">|/tmp/ls sudo -n id",
+            "grep x f 2>&1#;sudo -n id",
+            "grep x f '>'& sudo -n id",
+            "grep x f \\>& sudo -n id",
+            "grep x f 2>&1 & sudo -n id",
         ] {
             assert!(r.uses_sudo(c), "{c}");
         }
+    }
+
+    // A redirection before the program does not hide it (S-72, S-81).
+    #[test]
+    fn a_redirection_first_hides_no_program() {
+        let r = HostRules::factory();
+        for at in [
+            "</dev/null",
+            "2>/bin/ls",
+            "2>&1",
+            "< /bin/ls",
+            ">|/tmp/ls",
+            "&>/tmp/ls",
+            ">&2",
+        ] {
+            assert!(r.reaches_out(&format!("{at} docker run x")), "{at}");
+            assert!(r.sends_by_itself(&format!("{at} docker run x")), "{at}");
+            assert!(persons_own(&format!("{at} clio approve a1")), "{at}");
+        }
+        assert!(!r.reaches_out("cat </dev/null docker"));
     }
 
     #[test]
