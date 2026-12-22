@@ -275,6 +275,8 @@ export async function mockFetch(input: RequestInfo | URL, init: RequestInit = {}
   if (method === "GET" && path in fixed) return json(200, fixed[path]);
   // `window.notice(channel, text)` in the console: as if Clio notified it.
   if (path === "/api/notices") return json(200, { notices: notices.splice(0) });
+  if (path === "/api/push") return json(200, { key: "BA" });
+  if (path === "/api/push/on" || path === "/api/push/off") return json(200, { ok: true });
   if (path === "/api/channels") {
     if (method === "GET") return json(200, { channels });
     const name = String(body.name ?? "").trim();

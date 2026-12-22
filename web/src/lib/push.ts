@@ -8,8 +8,11 @@ import { OkSchema } from "../api/schemas";
 /** `none`: this browser takes no push (on an iPhone, until the page is on the home screen). */
 export type PushState = "none" | "blocked" | "off" | "on";
 
-/** The page's service worker; none in development. */
-const worker = async () => ("serviceWorker" in navigator ? navigator.serviceWorker.getRegistration() : undefined);
+/** The page's service worker, once it is ready (the first visit installs it); none in development. */
+const worker = async () => {
+  if (!("serviceWorker" in navigator)) return undefined;
+  return import.meta.env.PROD ? navigator.serviceWorker.ready : navigator.serviceWorker.getRegistration();
+};
 
 const current = async () => (await worker())?.pushManager?.getSubscription() ?? null;
 
@@ -17,6 +20,9 @@ const tell = (s: PushSubscription, quiet: boolean) => {
   const { p256dh, auth } = s.toJSON().keys ?? {};
   return api("/api/push/on", OkSchema, { method: "POST", body: { endpoint: s.endpoint, p256dh, auth, quiet } });
 };
+
+/** An iPhone's browser takes them only from the home screen. */
+export const needsHome = () => /iPhone|iPad/.test(navigator.userAgent) && !("PushManager" in window);
 
 export async function pushState(): Promise<PushState> {
   if (!("PushManager" in window) || !("Notification" in window) || !(await worker())) return "none";

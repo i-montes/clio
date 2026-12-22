@@ -10,6 +10,9 @@ type Ui = {
   /** The channel the chat shows. */
   channel: string;
   setChannel: (c: string) => void;
+  /** This browser was offered Clio's notifications, and the person chose. */
+  pushAsked: boolean;
+  setPushAsked: () => void;
   setTheme: (t: Theme) => void;
   setLang: (l: Lang) => void;
 };
@@ -25,6 +28,8 @@ export const useUi = create<Ui>()(
       lang: browserLang,
       channel: "principal",
       setChannel: (channel) => set({ channel }),
+      pushAsked: false,
+      setPushAsked: () => set({ pushAsked: true }),
       setTheme: (theme) => set({ theme }),
       setLang: (lang) => set({ lang }),
     }),

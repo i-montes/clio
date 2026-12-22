@@ -1,4 +1,5 @@
 import { Bell, CircleAlert, CircleCheck, X } from "lucide-react";
+import type { ReactNode } from "react";
 import { create } from "zustand";
 
 import { cn } from "../../lib/utils";
@@ -48,13 +49,15 @@ function Body({ t, drop }: { t: Toast; drop: (id: number) => void }) {
   );
 }
 
-export function Toaster({ closeLabel }: { closeLabel: string }) {
+/** `children`: what stays above the toasts until the person answers it. */
+export function Toaster({ closeLabel, children }: { closeLabel: string; children?: ReactNode }) {
   const { list, drop } = useToasts();
   return (
     <div
       aria-live="polite"
       className="pointer-events-none fixed inset-x-4 top-4 z-50 flex flex-col items-stretch gap-2 sm:left-auto sm:w-96"
     >
+      {children}
       {list.map((t) => (
         <div
           key={t.id}
