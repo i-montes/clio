@@ -3016,7 +3016,7 @@ fn drive_web(d: &Dirs, fake: &Arc<Fake>, words: &str, tweak: impl FnOnce(&mut Ct
 
 // The page's turn (plan 2026-12-21, fase 6a): the person's words are the first turn's prompt,
 // never judged as outside text, and Clio's own turns after it carry none; each event goes to the
-// page and each turn's end to its look; the turn is told to the tool host as one nobody is at,
+// page and each turn's end to its look; the turn is told to the tool host as the person's own,
 // and no notice is left for the chat (the page says it).
 #[test]
 fn the_pages_turn_carries_the_persons_words_and_its_events() {
@@ -3050,7 +3050,11 @@ fn the_pages_turn_carries_the_persons_words_and_its_events() {
         "{said:?}"
     );
     assert!(said.contains(&"words hola".to_owned()), "{said:?}");
-    assert!(said.contains(&"own_turn true".to_owned()), "{said:?}");
+    assert_eq!(said[0], "own_turn false", "{said:?}");
+    assert!(
+        !said.iter().any(|s| s.starts_with("own_turn true")),
+        "{said:?}"
+    );
     assert!(!said.iter().any(|s| s.starts_with("judged")), "{said:?}");
     assert_eq!(fake.turns(), 2, "her list was open after the first");
     assert_eq!(events.load(Ordering::SeqCst), 4);
