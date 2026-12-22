@@ -1,5 +1,5 @@
-import { Ellipsis } from "lucide-react";
-import { type FormEvent, type ReactNode, type RefObject, useId, useRef, useState } from "react";
+import { Check, ChevronRight, Ellipsis } from "lucide-react";
+import { type FormEvent, Fragment, type ReactNode, type RefObject, useId, useRef, useState } from "react";
 import { useSWRConfig } from "swr";
 
 import { actOn, CHANNELS, createChannel, editChannel, useChannels } from "../api/channels";
@@ -236,14 +236,13 @@ function InstructionsSheet({ channel, onClose }: { channel: Channel; onClose: ()
   );
 }
 
-/** The group the channel is listed under: one there is, a new one, or none. */
+/** The name of a new group, and the channel goes to it. */
 function GroupSheet({ channel, onClose }: { channel: Channel; onClose: () => void }) {
   const w = useT().web.menu;
   const { busy, run } = useChannelAct();
   const [name, setName] = useState("");
-  const groups = [...new Set((useChannels().data?.channels ?? []).flatMap((c) => c.group ?? []))];
-  const move = async (group: string | null) => {
-    if (await run(() => editChannel(channel.key, { group }))) onClose();
+  const move = async () => {
+    if (await run(() => editChannel(channel.key, { group: name.trim() }))) onClose();
   };
   return (
     <Sheet
@@ -251,30 +250,10 @@ function GroupSheet({ channel, onClose }: { channel: Channel; onClose: () => voi
       yes={w.groupMake}
       disabled={busy || !name.trim()}
       onClose={onClose}
-      onYes={() => void move(name.trim())}
+      onYes={() => void move()}
     >
-      {(groups.length > 0 || channel.group) && (
-        <div className="-mx-2 flex flex-col">
-          {[null, ...groups].map((g) => (
-            <button
-              key={g ?? ""}
-              type="button"
-              disabled={busy}
-              aria-pressed={(channel.group ?? null) === g}
-              onClick={() => void move(g)}
-              className={cn(
-                "rounded-lg px-2.5 py-2.5 text-left text-[14.5px]",
-                press,
-                (channel.group ?? null) === g && "bg-chosen font-medium",
-              )}
-            >
-              {g ?? w.noGroup}
-            </button>
-          ))}
-        </div>
-      )}
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor="channel-group">{w.groupNew}</Label>
+        <Label htmlFor="channel-group">{w.groupName}</Label>
         <Input
           id="channel-group"
           value={name}
@@ -288,9 +267,184 @@ function GroupSheet({ channel, onClose }: { channel: Channel; onClose: () => voi
   );
 }
 
+/** A line of a menu; null: a rule. With `sub` it opens those; `on`: the one chosen now, or not. */
+type Item = { label: string; danger?: boolean; on?: boolean; go?: () => void; sub?: (Item | null)[] } | null;
+
+/** The menu of `button`, under it or, a submenu (`side`), beside it: a native popover. */
+function Panel({
+  id,
+  label,
+  items,
+  button,
+  panel,
+  side,
+  disabled,
+  onOpen,
+  onPick,
+}: {
+  id: string;
+  label: string;
+  items: Item[];
+  button: () => HTMLElement | null | undefined;
+  panel: RefObject<HTMLDivElement | null>;
+  side?: boolean;
+  disabled?: boolean;
+  onOpen?: (open: boolean) => void;
+  onPick: () => void;
+}) {
+  const [at, setAt] = useState<{ left: number; top: number } | null>(null);
+  const sub = useRef<HTMLDivElement>(null);
+  const place = () => {
+    const b = button()?.getBoundingClientRect();
+    const m = panel.current?.getBoundingClientRect();
+    if (!b || !m) return;
+    const room = (v: number, size: number, all: number) => Math.max(8, Math.min(v, all - size - 8));
+    setAt({
+      left: room(side ? b.right + 4 : b.left, m.width, window.innerWidth),
+      top: room(side ? b.top - 7 : b.bottom + 4, m.height, window.innerHeight),
+    });
+    panel.current?.querySelector("button")?.focus();
+  };
+  const step = (by: number) => {
+    const all = [...(panel.current?.querySelectorAll<HTMLButtonElement>(":scope > button") ?? [])];
+    const n = all.indexOf(document.activeElement as HTMLButtonElement);
+    all[(n + by + all.length) % all.length]?.focus();
+  };
+  return (
+    <div
+      ref={panel}
+      id={id}
+      popover="auto"
+      role="menu"
+      aria-label={label}
+      style={at ?? undefined}
+      onToggle={(e) => {
+        // React hands a menu its submenu's too.
+        if (e.target !== e.currentTarget) return;
+        if (e.newState === "open") place();
+        else setAt(null);
+        onOpen?.(e.newState === "open");
+      }}
+      onKeyDown={(e) => {
+        // A submenu is inside its menu: each takes only its own keys.
+        e.stopPropagation();
+        if (e.key === "ArrowDown") step(1);
+        else if (e.key === "ArrowUp") step(-1);
+        else if (e.key === "ArrowLeft" && side) {
+          panel.current?.hidePopover();
+          button()?.focus();
+        } else if (e.key === "ArrowRight" && document.activeElement?.hasAttribute("popovertarget"))
+          sub.current?.togglePopover(true);
+        else return;
+        e.preventDefault();
+      }}
+      className={cn(
+        "fixed inset-auto m-0 max-h-[calc(100dvh-16px)] max-w-72 min-w-52 overflow-y-auto rounded-2xl border bg-bubble p-1.5 text-foreground shadow-[0_10px_34px_var(--shade)]",
+        !at && "opacity-0",
+      )}
+    >
+      {items.map((it, n) =>
+        it ? (
+          <Fragment key={n}>
+            <button
+              type="button"
+              role={it.on === undefined ? "menuitem" : "menuitemradio"}
+              aria-checked={it.on}
+              aria-haspopup={it.sub && "menu"}
+              disabled={disabled}
+              popoverTarget={it.sub && `${id}-sub`}
+              popoverTargetAction="show"
+              // The mouse opens a submenu by passing over it, and closes it over another line.
+              onPointerEnter={(e) => {
+                if (e.pointerType !== "mouse") return;
+                sub.current?.togglePopover(!!it.sub);
+                e.currentTarget.focus();
+              }}
+              onClick={() => {
+                if (it.sub) return;
+                onPick();
+                it.go?.();
+              }}
+              className={cn(
+                "flex w-full items-center gap-3 rounded-lg px-2.5 py-2.5 text-left text-[14.5px] md:py-1.5",
+                press,
+                it.danger && "text-seal hover:bg-seal/12",
+              )}
+            >
+              <span className="min-w-0 flex-1 truncate">{it.label}</span>
+              {it.on && <Check className="size-4 shrink-0" strokeWidth={2} aria-hidden="true" />}
+              {it.sub && <ChevronRight className="size-4 shrink-0 text-ink2" strokeWidth={1.7} aria-hidden="true" />}
+            </button>
+            {it.sub && (
+              <Panel
+                id={`${id}-sub`}
+                label={it.label}
+                items={it.sub}
+                button={() => panel.current?.querySelector<HTMLElement>(":scope > [popovertarget]")}
+                panel={sub}
+                side
+                disabled={disabled}
+                onPick={onPick}
+              />
+            )}
+          </Fragment>
+        ) : (
+          <hr key={n} className="mx-2.5 my-1.5" />
+        ),
+      )}
+    </div>
+  );
+}
+
+/** A «⋯» and its menu, of one submenu at most. */
+export function Menu({
+  label,
+  items,
+  disabled,
+  panel,
+  className,
+}: {
+  label: string;
+  items: Item[];
+  disabled?: boolean;
+  panel?: RefObject<HTMLDivElement | null>;
+  className?: string;
+}) {
+  const id = useId();
+  const own = useRef<HTMLDivElement>(null);
+  const ref = panel ?? own;
+  const button = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button
+        ref={button}
+        type="button"
+        popoverTarget={id}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={label}
+        className={cn("grid size-9 shrink-0 place-items-center rounded-lg text-ink2 md:size-7", press, className)}
+      >
+        <Ellipsis className="size-[18px]" strokeWidth={1.7} />
+      </button>
+      <Panel
+        id={id}
+        label={label}
+        items={items}
+        button={() => button.current}
+        panel={ref}
+        disabled={disabled}
+        onOpen={setOpen}
+        onPick={() => ref.current?.hidePopover()}
+      />
+    </>
+  );
+}
+
 /**
- * What the person does to a channel, from its «⋯» (or the right button on its row, with `menu`): a
- * native popover, so a click outside or Escape closes it. The main chat is only marked as not read.
+ * What the person does to a channel, from its «⋯» (or the right button on its row, with `menu`).
+ * The main chat is only marked as not read.
  */
 export function ChannelMenu({
   c,
@@ -304,25 +458,36 @@ export function ChannelMenu({
   className?: string;
 }) {
   const w = useT().web.menu;
-  const id = useId();
   const { busy, run } = useChannelAct();
   const { channel, setChannel } = useUi();
-  const own = useRef<HTMLDivElement>(null);
-  const ref = menu ?? own;
-  const button = useRef<HTMLButtonElement>(null);
-  const [at, setAt] = useState<{ left: number; top: number } | null>(null);
   const [sheetOf, setSheet] = useState<"edit" | "instructions" | "group" | "delete" | null>(null);
   const done = () => setSheet(null);
   const leave = () => channel === c.key && setChannel(MAIN);
 
-  const items: ({ label: string; go: () => void; danger?: boolean } | null)[] = [
+  // A group of only archived channels is not listed, so it is not offered either.
+  const near = (useChannels().data?.channels ?? []).filter((x) => !x.archived || x.key === c.key);
+  const groups = [...new Set(near.flatMap((x) => x.group ?? []))];
+  const move = (group: string | null) => void run(() => editChannel(c.key, { group }));
+  const toNew = () => setSheet("group");
+
+  const items: Item[] = [
     ...(c.unread || c.last_ms === null ? [] : [{ label: w.unread, go: () => void run(() => actOn(c.key, "unread")) }]),
     ...(c.main
       ? []
       : [
           { label: w.edit, go: () => setSheet("edit") },
           { label: w.instructions, go: () => setSheet("instructions") },
-          { label: w.group, go: () => setSheet("group") },
+          groups.length
+            ? {
+                label: w.group,
+                sub: [
+                  ...groups.map((g) => ({ label: g, on: c.group === g, go: () => move(g) })),
+                  null,
+                  { label: w.groupNew, go: toNew },
+                  ...(c.group ? [{ label: w.groupOut, go: () => move(null) }] : []),
+                ],
+              }
+            : { label: w.group, go: toNew },
           ...(onReorder && !c.archived ? [{ label: w.reorder, go: onReorder }] : []),
           null,
           {
@@ -338,78 +503,9 @@ export function ChannelMenu({
   ];
   if (!items.length) return null;
 
-  const place = () => {
-    const b = button.current?.getBoundingClientRect();
-    const m = ref.current?.getBoundingClientRect();
-    if (!b || !m) return;
-    const room = (v: number, size: number, all: number) => Math.max(8, Math.min(v, all - size - 8));
-    setAt({
-      left: room(b.left, m.width, window.innerWidth),
-      top: room(b.bottom + 4, m.height, window.innerHeight),
-    });
-    ref.current?.querySelector("button")?.focus();
-  };
-  const step = (by: number) => {
-    const all = [...(ref.current?.querySelectorAll("button") ?? [])];
-    const n = all.indexOf(document.activeElement as HTMLButtonElement);
-    all[(n + by + all.length) % all.length]?.focus();
-  };
-
   return (
     <>
-      <button
-        ref={button}
-        type="button"
-        popoverTarget={id}
-        aria-haspopup="menu"
-        aria-expanded={!!at}
-        aria-label={fill(w.of, { name: c.name })}
-        className={cn("grid size-9 shrink-0 place-items-center rounded-lg text-ink2 md:size-7", press, className)}
-      >
-        <Ellipsis className="size-[18px]" strokeWidth={1.7} />
-      </button>
-      <div
-        ref={ref}
-        id={id}
-        popover="auto"
-        role="menu"
-        aria-label={fill(w.of, { name: c.name })}
-        style={at ?? undefined}
-        onToggle={(e) => (e.newState === "open" ? place() : setAt(null))}
-        onKeyDown={(e) => {
-          if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-          e.preventDefault();
-          step(e.key === "ArrowDown" ? 1 : -1);
-        }}
-        className={cn(
-          "fixed inset-auto m-0 min-w-52 rounded-2xl border bg-bubble p-1.5 text-foreground shadow-[0_10px_34px_var(--shade)]",
-          !at && "opacity-0",
-        )}
-      >
-        {items.map((it, n) =>
-          it ? (
-            <button
-              key={it.label}
-              type="button"
-              role="menuitem"
-              disabled={busy}
-              onClick={() => {
-                ref.current?.hidePopover();
-                it.go();
-              }}
-              className={cn(
-                "flex w-full items-center rounded-lg px-2.5 py-2.5 text-left text-[14.5px] md:py-1.5",
-                press,
-                it.danger && "text-seal hover:bg-seal/12",
-              )}
-            >
-              {it.label}
-            </button>
-          ) : (
-            <hr key={n} className="mx-2.5 my-1.5" />
-          ),
-        )}
-      </div>
+      <Menu label={fill(w.of, { name: c.name })} items={items} disabled={busy} panel={menu} className={className} />
       {sheetOf === "edit" && <ChannelSheet channel={c} onClose={done} />}
       {sheetOf === "instructions" && <InstructionsSheet channel={c} onClose={done} />}
       {sheetOf === "group" && <GroupSheet channel={c} onClose={done} />}

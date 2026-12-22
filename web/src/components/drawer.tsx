@@ -3,12 +3,12 @@ import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } fro
 import { Link, useLocation, useNavigate } from "react-router";
 import { useSWRConfig } from "swr";
 
-import { CHANNELS, orderChannels, useChannels } from "../api/channels";
+import { CHANNELS, editChannel, orderChannels, useChannels } from "../api/channels";
 import { type Channel, MAIN } from "../api/contract";
 import { fill, useT } from "../i18n";
 import { cn } from "../lib/utils";
 import { useUi } from "../store/ui";
-import { ChannelMenu, ChannelSheet, useChannelAct } from "./channel-menu";
+import { ChannelMenu, ChannelSheet, Menu, useChannelAct } from "./channel-menu";
 import { ChannelIcon, colorOf } from "./channel-style";
 import { Enso, press } from "./design";
 
@@ -131,7 +131,7 @@ export function Drawer({ open, onClose, children }: { open: boolean; onClose: ()
   const [making, setMaking] = useState(false);
   const [ordering, setOrdering] = useState(false);
   const { mutate } = useSWRConfig();
-  const { run } = useChannelAct();
+  const { busy, run } = useChannelAct();
   const ref = useRef<HTMLElement>(null);
   // Before the server has channels (or without them) the main chat is still there.
   const all: Channel[] = data?.channels ?? [
@@ -164,6 +164,11 @@ export function Drawer({ open, onClose, children }: { open: boolean; onClose: ()
       const next = all.map((x) => (x.key === c.key ? to : x.key === to.key ? c : x));
       void mutate(CHANNELS, { channels: next }, { revalidate: false });
       void run(() => orderChannels(next.filter((x) => !x.main).map((x) => x.key)));
+    });
+  /** The group goes, its channels stay: they are listed without one, the archived too. */
+  const ungroup = (g: string) =>
+    void run(async () => {
+      for (const c of all) if (c.group === g) await editChannel(c.key, { group: null });
     });
   const rows = (of: Channel[]) =>
     of.map((c, n) => (
@@ -233,12 +238,26 @@ export function Drawer({ open, onClose, children }: { open: boolean; onClose: ()
             const of = listed.filter((c) => (c.group ?? null) === g);
             if (g === null) return <div key="" className="flex flex-col gap-0.5">{rows(of)}</div>;
             return (
-              <details key={g} open className="mt-3">
-                <summary className={cn("mb-0.5 truncate rounded-lg px-2.5 py-1.5 text-[13px] text-muted-foreground", press)}>
-                  {g}
-                </summary>
-                <div className="flex flex-col gap-0.5">{rows(of)}</div>
-              </details>
+              <div key={g} className="relative mt-3">
+                <details open>
+                  <summary
+                    className={cn(
+                      "mb-0.5 truncate rounded-lg py-2 pr-12 pl-2.5 text-[13px] text-muted-foreground md:py-1.5",
+                      press,
+                    )}
+                  >
+                    {g}
+                  </summary>
+                  <div className="flex flex-col gap-0.5">{rows(of)}</div>
+                </details>
+                <div className="absolute top-0 right-1.5">
+                  <Menu
+                    label={fill(w.menu.of, { name: g })}
+                    items={[{ label: w.menu.ungroup, go: () => ungroup(g) }]}
+                    disabled={busy}
+                  />
+                </div>
+              </div>
             );
           })}
           {archived.length > 0 && (
