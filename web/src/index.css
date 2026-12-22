@@ -1,4 +1,6 @@
 @import "tailwindcss";
+/* The last build is not read for class names: its old ones would come back in the next. */
+@source not "../dist";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
