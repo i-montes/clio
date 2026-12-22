@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use clio_brain::pi::PiPaths;
 use clio_brain::pi::install::{NodeInfo, PiInstall};
 use clio_brain::pi::jail::PiJail;
-use clio_brain::pi::launch::{Built, Launch, Secret, SessionTarget, build};
+use clio_brain::pi::launch::{Built, Launch, Provider, Secret, SessionTarget, build};
 use clio_brain::pi::session::{GUARD_TOOLS, PROMPT_NAME, ensure_guard, write_prompt};
 use clio_canaries::Canaries;
 use fake_model::FakeModel;
@@ -279,6 +279,8 @@ pub struct Opts {
     pub person: bool,
     /// Clio's skills folder (`<root>/live` is what Pi loads): the chat's (S-68).
     pub skills: Option<PathBuf>,
+    /// A real provider and its key instead of the fake model (the manual Claude test).
+    pub provider: Option<(Provider, Secret)>,
 }
 
 impl Default for Opts {
@@ -289,6 +291,7 @@ impl Default for Opts {
             prompt_file: None,
             person: false,
             skills: None,
+            provider: None,
         }
     }
 }
@@ -314,6 +317,11 @@ fn launch_of(
     provider.base_url = format!("http://{}/v1", model.addr);
     provider.context_window = 32_000;
     provider.reasoning = false;
+    let mut api_key = Secret::new("not-a-real-key");
+    if let Some((p, k)) = &o.provider {
+        provider = p.clone();
+        api_key = k.clone();
+    }
     let mut extra_env = vec![
         (
             "CLIO_GUARD_PROMPT_VERSION".to_owned(),
@@ -344,7 +352,7 @@ fn launch_of(
         },
         paths: w.paths.clone(),
         provider,
-        api_key: Some(Secret::new("not-a-real-key")),
+        api_key: Some(api_key),
         cwd: w.work.clone(),
         session: match &o.session {
             Some(f) => SessionTarget::Open(f.display().to_string()),

@@ -463,6 +463,20 @@ fn pi_starts_with_the_claude_bridge_inside_the_jail() {
         ("claude-bridge", "claude-sonnet-5-5")
     );
     assert!(!p.state.raw.to_string().contains(decoy));
+    // What `/model` offers the connector (the chat keeps it with `usage::save_pi_models`): Pi's
+    // catalog through the bridge, Claude Opus 5.6 included (Pi 1.11).
+    let offered = p
+        .client
+        .request("get_available_models", serde_json::json!({}))
+        .unwrap();
+    let ids: Vec<&str> = offered["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["provider"] == "claude-bridge")
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    assert!(ids.contains(&"claude-opus-5-6"), "{ids:?}");
     // Starting asks nothing of the network: the jail's proxy refused nothing.
     assert!(p.jail.as_ref().unwrap().egress_denied().is_empty());
 }

@@ -499,26 +499,40 @@ fn claude_subscription_answers() {
     );
     assert!(r.output_tokens > 0);
 
-    // 2. A Pi session with the bridge (own temporary home, the real jail), same connector and key.
+    // 2. A Pi session with the bridge (own temporary home, the real jail), same connector and key,
+    // and the guard with Clio's prompt, as the product starts it: the bridge must match the prompt
+    // the guard builds (no tool host: the message needs no tool).
+    use clio_brain::pi::session::{GUARD_TOOLS, PROMPT_NAME, ensure_guard, write_prompt};
     let rig = Rig::new(node);
     let mut launch = rig.launch("", None);
     launch.provider = c.pi_launch_provider(&model);
     launch.api_key = Some(key.clone());
+    launch.guard = Some(ensure_guard(&launch.install).unwrap());
+    launch.guard_tools = GUARD_TOOLS.map(String::from).to_vec();
+    launch.extra_env = vec![
+        ("CLIO_GUARD_PROMPT_VERSION".into(), PROMPT_NAME.into()),
+        (
+            "CLIO_GUARD_PROMPT_FILE".into(),
+            write_prompt(&rig.paths).unwrap().display().to_string(),
+        ),
+    ];
     let mut p =
         start(&launch).unwrap_or_else(|e| panic!("Pi did not start: {}", hide(e.to_string())));
     // A short answer: a stuck turn fails in two minutes instead of the default hour.
     p.client.timeouts.run = std::time::Duration::from_secs(120);
     p.client.timeouts.silence = std::time::Duration::from_secs(60);
-    let (r, _) = run(&p, "Responde solo: ok");
+    let (r, evs) = run(&p, "Responde solo: ok");
     let r = r.unwrap_or_else(|e| panic!("the Pi turn failed: {}", hide(e.to_string())));
     println!(
         "pi: {:?} ({} in, {} out)",
         r.text, r.usage.input, r.usage.output
     );
+    // A turn the bridge refuses ends "done" with no text: its error is only in the events.
     assert!(
         r.text.to_lowercase().contains("ok"),
-        "unexpected answer: {:?}",
-        r.text
+        "unexpected answer: {:?}; events: {}",
+        r.text,
+        hide(format!("{evs:?}"))
     );
     assert!(r.usage.output > 0);
 }

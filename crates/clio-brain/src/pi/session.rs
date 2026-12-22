@@ -122,7 +122,7 @@ pub const AGENT_SERVICE_PROMPT: &str =
     include_str!("../../../../prompts/system/clio-agent-service@1.md");
 /// The guard travels inside the binary so an installed `clio` needs no repository; a checkout
 /// that already has `extensions/clio-guard` next to Pi's `node_modules` uses its own.
-pub const GUARD_FILES: [(&str, &str); 5] = [
+pub const GUARD_FILES: [(&str, &str); 6] = [
     (
         "index.ts",
         include_str!("../../../../adapters/pi/extensions/clio-guard/index.ts"),
@@ -138,6 +138,10 @@ pub const GUARD_FILES: [(&str, &str); 5] = [
     (
         "prompt.ts",
         include_str!("../../../../adapters/pi/extensions/clio-guard/prompt.ts"),
+    ),
+    (
+        "sections.ts",
+        include_str!("../../../../adapters/pi/extensions/clio-guard/sections.ts"),
     ),
     (
         "title.ts",
