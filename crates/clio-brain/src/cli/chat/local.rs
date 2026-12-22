@@ -86,6 +86,45 @@ pub fn channel_head(d: &Dirs, key: &str) -> Option<(String, String)> {
         .map(|s| (s.id, s.path.display().to_string()))
 }
 
+/// The instruction of a person's conversation's run (a chat's, an away turn's, the page's).
+const SESSION_RUN: &str = "Pi session";
+
+/// Channel `key`'s session being started now: a run of a conversation of the channel that is
+/// held (a chat or an away turn has it) and has no Pi file yet. Pi writes its file only with
+/// the first reply, so until then `channel_head` cannot see it, yet it is the channel's.
+pub fn starting(d: &Dirs, key: &str) -> Option<String> {
+    let listed = list_sessions(&crate::cli::pi::paths(d).sessions_dir()).sessions;
+    let home = d.home.canonicalize().ok()?;
+    runs::run_ids(d).ok()?.into_iter().find(|id| {
+        let dir = d.runs.join(id);
+        valid_id(id)
+            && runs::read_json::<runs::Meta>(&dir.join("meta.json")).is_ok_and(|m| {
+                m.host
+                    && m.instruction == SESSION_RUN
+                    && m.channel() == key
+                    && Path::new(&m.workspace).canonicalize().ok().as_ref() == Some(&home)
+            })
+            && !listed.iter().any(|s| s.id == *id)
+            && std::fs::File::open(dir.join("session.lock"))
+                .is_ok_and(|f| !crate::cli::lock_now(&f))
+    })
+}
+
+/// Waits, `max` at most, while an away turn (the page's) starts channel `key`'s session, so a
+/// chat opening the channel goes on in that session once it is listed instead of starting a
+/// second one beside it. Whether it waited.
+pub fn wait_starting(d: &Dirs, key: &str, max: std::time::Duration) -> bool {
+    let t = std::time::Instant::now();
+    let mut waited = false;
+    while t.elapsed() < max
+        && starting(d, key).is_some_and(|run| crate::cli::away::working_in(d, &run).is_some())
+    {
+        waited = true;
+        std::thread::sleep(YIELD_STEP);
+    }
+    waited
+}
+
 /// A new session of channel `key` that the person asked for (`/new`, S-90): the next of its
 /// chain, clean (it carries nothing, so no marks); its first when it has none.
 pub fn fresh(d: &Dirs, key: &str) -> Target {
@@ -105,7 +144,7 @@ pub fn prepare_channel(d: &Dirs, key: &str) -> Res<String> {
         return Err("a channel's session is the person's conversation".into());
     }
     clean_old_runs(d);
-    let id = runs::prepare_host(d, "Pi session")?;
+    let id = runs::prepare_host(d, SESSION_RUN)?;
     let meta = d.runs.join(&id).join("meta.json");
     let mut m: runs::Meta = runs::read_json(&meta)?;
     m.channel = (key != MAIN).then(|| key.to_owned());
@@ -156,6 +195,9 @@ pub struct LocalSource {
     /// A turn nobody is at the chat for (`away.rs`, S-81): the person's conversation, host mode,
     /// with `clio toolhost --away`.
     away: bool,
+    /// The page's turn (`clio away web`): an away turn the person is at the page for, with her
+    /// skills as in her chat.
+    web: bool,
     /// `clio close-session`: it opens a conversation only to save its summary, so it takes no
     /// notices, asks away for nothing and touches no turn mark.
     closing: bool,
@@ -179,6 +221,7 @@ impl LocalSource {
             round: false,
             agent: None,
             away: false,
+            web: false,
             closing: false,
         }
     }
@@ -205,6 +248,19 @@ impl LocalSource {
         self.mode = Some(Mode::Host);
         self.away = true;
         self
+    }
+
+    /// The page's turn: `away`, with the skills of the person's chat (S-68, S-74).
+    #[must_use]
+    pub fn web(self) -> Self {
+        let mut s = self.away();
+        s.web = true;
+        s
+    }
+
+    /// Skills (S-68): a chat's, the page's turn's and a round's.
+    fn has_skills(&self) -> bool {
+        self.presentation || self.web || self.round
     }
 
     /// A round: host mode with nobody there, the prompt `clio-round@2`, the `round.*` caps and
@@ -314,10 +370,10 @@ impl LocalSource {
         self
     }
 
-    /// Only a person's chat looks at `~/.agents/skills` (S-74): never a `clio run` or a round
-    /// (a review and a subagent do not open through here).
+    /// Only a person's chat (and the page's turn) looks at `~/.agents/skills` (S-74): never a
+    /// `clio run` or a round (a review and a subagent do not open through here).
     fn looks_at_shared(&self) -> bool {
-        self.presentation && !self.round
+        (self.presentation || self.web) && !self.round
     }
 
     /// The only folder a session of Clio may work in: the copy of its run.
@@ -439,7 +495,7 @@ impl LocalSource {
             return Err("only a host-mode conversation is renewed".into());
         }
         clean_old_runs(d);
-        let id = runs::prepare_host(d, "Pi session")?;
+        let id = runs::prepare_host(d, SESSION_RUN)?;
         let run = d.runs.join(&id);
         let meta = run.join("meta.json");
         let mut m: runs::Meta = runs::read_json(&meta)?;
@@ -584,7 +640,7 @@ impl SessionSource for LocalSource {
                     &match &self.agent {
                         Some(a) => crate::cli::agent_service::instruction_of(&a.name),
                         None if self.round => crate::cli::round::INSTRUCTION.to_owned(),
-                        None => "Pi session".to_owned(),
+                        None => SESSION_RUN.to_owned(),
                     },
                 )?;
                 (id.clone(), SessionTarget::New { id: Some(id) }, true)
@@ -680,7 +736,7 @@ impl SessionSource for LocalSource {
         }
         let person = crate::cli::vault::person_socket(d)?;
         // Skills (S-68): a chat's, with the shipped one installed when it never was there.
-        let skills = if self.presentation || self.round {
+        let skills = if self.has_skills() {
             crate::cli::skills::ensure(d)?;
             Some(crate::cli::skills::root(d))
         } else {
@@ -4471,6 +4527,12 @@ pub(crate) mod tests {
             assert!(!a.iter().any(|x| x == no), "{no} in {a:?}");
         }
         assert!(!src.presentation && !src.round && src.mode == Some(Mode::Host));
+        // Clio's own away turns carry no skills; the page's turn is the person's and has hers,
+        // as her chat does, and the same tool host (no secrets, nobody answering the guard).
+        assert!(!src.has_skills() && !src.looks_at_shared());
+        let web = LocalSource::new(d.clone()).web();
+        assert!(web.has_skills() && web.looks_at_shared() && !web.person_answers());
+        assert_eq!(args(&web), a);
         // Nobody answers the guard (no `CLIO_GUARD_PERSON`, `ask_person` says so at once), and
         // it still has `subagent` (`CLIO_GUARD_SUBAGENTS`, the tool in its list).
         assert!(!src.person_answers() && src.has_subagents());

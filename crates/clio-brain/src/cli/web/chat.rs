@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::super::chat::carry::person_words;
-use super::super::chat::local::channel_head;
+use super::super::chat::local::{channel_head, starting};
 use super::super::home::Dirs;
 use super::super::tui::chat::content_text;
 use super::super::tui::sanitize;
@@ -336,6 +336,8 @@ pub(crate) fn tick(d: &Dirs, kicked: &mut HashMap<String, Instant>, start: Start
         if !waits
             || kicked.get(&key).is_some_and(|t| t.elapsed() < KICK_AGAIN)
             || channel_head(d, &key).is_some_and(|(run, _)| held(d, &run))
+            // A session of the channel that the terminal is starting, not listed yet.
+            || starting(d, &key).is_some()
         {
             continue;
         }

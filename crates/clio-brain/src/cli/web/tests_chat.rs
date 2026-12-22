@@ -361,6 +361,39 @@ fn a_turn_waits_for_the_terminal_and_a_failed_start_says_why() {
     assert_eq!(ev["queued"], 0);
 }
 
+// A channel's first session has its run, held, from the start, but Pi writes its file only with
+// the first reply: until then the page's turn waits for the terminal starting it, instead of
+// starting a second first session beside it (2026-12-22, run `20261222-015102-4635`). A round's
+// run is no channel's session.
+#[test]
+fn a_turn_waits_for_a_session_the_terminal_is_starting() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    let run = |id: &str, instruction: &str| {
+        let dir = d.runs.join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let meta = json!({"id": id, "workspace": d.home, "instruction": instruction,
+            "created_ms": 0, "host": true});
+        std::fs::write(dir.join("meta.json"), meta.to_string()).unwrap();
+        std::fs::write(dir.join("session.lock"), "").unwrap();
+        let f = std::fs::File::open(dir.join("session.lock")).unwrap();
+        assert!(lock_now(&f));
+        f
+    };
+    let _round = run("20261222-015000-0000", "Clio's round");
+    let terminal = run("20261222-015102-4635", "Pi session");
+    chat::queue(&d, "principal", "hola", "c1").unwrap();
+    let mut kicked = HashMap::new();
+    chat::tick(&d, &mut kicked, record);
+    assert!(
+        started(&d).is_empty(),
+        "the terminal is starting principal's session"
+    );
+    drop(terminal);
+    chat::tick(&d, &mut kicked, record);
+    assert_eq!(started(&d), ["principal"]);
+}
+
 // A turn takes what waits (said in `turn_start`), its events come after their `seq`, a turn
 // that found the conversation held gives its messages back first, and a turn's event is Clio's
 // text or a tool by its name, scrubbed of keys.

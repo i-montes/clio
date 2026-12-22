@@ -379,6 +379,32 @@ fn a_reviewer_or_a_round_keeps_no_text() {
     }
 }
 
+// S-72: the page's turn (`clio away web`, an `--away` host) is the person's conversation, as
+// the terminal's chat: with a silent judge the text is read marked as data and kept for the
+// late reading, never withheld. A round (`--unattended`) still reads only judged text.
+#[test]
+fn the_pages_turn_reads_like_a_chat_and_a_round_does_not() {
+    let e = env();
+    let h = host_with(&e, |c| c.away = true);
+    let r = read_outside(&e, &h, "c1", LETTER);
+    let read = r.data["items"][0].as_str().unwrap_or_default();
+    assert!(
+        read.contains("Disk full") && !read.contains("withheld"),
+        "{read}"
+    );
+    assert!(has(&e, "unjudged"));
+    assert_eq!(kept(&e, "unjudged").len(), 1);
+    let e = env();
+    let h = host_with(&e, |c| c.unattended = true);
+    let r = read_outside(&e, &h, "c1", LETTER);
+    let read = r.data["items"][0].as_str().unwrap_or_default();
+    assert!(
+        read.contains("withheld") && !read.contains("Disk full"),
+        "{read}"
+    );
+    assert!(has(&e, "unjudged"), "the mark ends the round");
+}
+
 // S-71 S-78: a run nobody watches is kept waiting by no one, so a judge on a CPU that answers
 // past a chat's limit (several windows asked at once queue behind each other) is still waited
 // for: the text is read judged, not withheld, and the run goes on.

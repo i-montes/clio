@@ -114,7 +114,7 @@ pub fn resolve(dirs: &Dirs, id: &str) -> Res<Run> {
 }
 
 /// Newest first.
-fn run_ids(dirs: &Dirs) -> Res<Vec<String>> {
+pub(crate) fn run_ids(dirs: &Dirs) -> Res<Vec<String>> {
     let mut v: Vec<String> = match std::fs::read_dir(&dirs.runs) {
         Ok(rd) => rd
             .filter_map(Result::ok)

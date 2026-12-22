@@ -271,8 +271,8 @@ pub fn ready(d: &Dirs, run: &str) -> Result<(), String> {
     ready_for(d, run, false)
 }
 
-/// `ready`, for the page's turn (`web`): the person's own words, so neither her `clio away off`
-/// nor a limit's stop (which waits for her next message, this one) holds it back.
+/// `ready`, for the page's turn (`web`): the person's own words, so neither her `clio away off`,
+/// a limit's stop (which waits for her next message, this one) nor the judge's marks hold it back.
 fn ready_for(d: &Dirs, run: &str, web: bool) -> Result<(), String> {
     if !web && is_off(d) {
         return Err("you turned it off (clio away on turns it back on)".into());
@@ -288,11 +288,13 @@ fn ready_for(d: &Dirs, run: &str, web: bool) -> Result<(), String> {
     if !super::runs::read_json::<super::runs::Meta>(&dir.join("meta.json")).is_ok_and(|m| m.host) {
         return Err("the conversation is not one in host mode".into());
     }
+    // The page's turn is the person's, as her chat is: a mark holds its items for her card
+    // (S-72), not her conversation.
     let m = super::pending::marks_of(d, run);
-    if m.late || m.suspect {
+    if !web && (m.late || m.suspect) {
         return Err("the judge flagged this conversation".into());
     }
-    if m.silent {
+    if !web && m.silent {
         return Err("the judge did not answer for text this conversation read".into());
     }
     if !web && dir.join(STOPPED).exists() {
@@ -676,7 +678,7 @@ fn run_with(
     }
     let _ = with_json::<BTreeMap<String, String>, _>(&root, BLOCKED, |b| b.remove(run));
     let words = data.filter(|_| web).unwrap_or("");
-    let (outcome, turns, last) = go(d, run, &*s, c, began, words);
+    let (outcome, turns, last) = go(d, run, &*s, c, began, words, web);
     // Its first turn failed before any prompt: nothing ran, so nothing of it is settled as run.
     if let Outcome::NotRun(reason) = &outcome {
         s.shutdown();
@@ -771,6 +773,7 @@ fn go(
     c: &Ctx<'_>,
     began: Instant,
     words: &str,
+    web: bool,
 ) -> (Outcome, u8, String) {
     let dir = d.runs.join(run);
     let (mut turns, mut last, mut list) = (0u8, String::new(), Vec::new());
@@ -814,6 +817,7 @@ fn go(
             began,
             &mut list,
             if turns == 1 { words } else { "" },
+            web,
         );
         if let Some(f) = c.turned {
             f(s);
@@ -899,9 +903,10 @@ fn act(d: &Dirs, s: &dyn Session) -> bool {
     granted || !notes.is_empty() || !runs.is_empty()
 }
 
-/// One turn: Clio's own (no words) or the page's (the person's `words`), watched for a judge
-/// flag (`round::ender`), her checklist, the person wanting the conversation or cutting it from
-/// the page, and the run's time.
+/// One turn: Clio's own (no words) or the page's (the person's `words`, `web`), watched for a
+/// judge flag (`round::ender`, not in the page's run: she is there), her checklist, the person
+/// wanting the conversation or cutting it from the page, and the run's time.
+#[allow(clippy::too_many_arguments)]
 fn turn(
     d: &Dirs,
     run: &str,
@@ -910,6 +915,7 @@ fn turn(
     began: Instant,
     list: &mut Vec<todo::Item>,
     words: &str,
+    web: bool,
 ) -> Ended {
     let dir = d.runs.join(run);
     let cancel = Cancel::new();
@@ -949,7 +955,10 @@ fn turn(
         let mut ender = round::ender(d, run, &flagged, &cancel);
         let mut watch = |e: &Event| {
             seen.store(true, Ordering::SeqCst);
-            ender(e);
+            // The person is at the page: a mark goes on as in her chat (S-72).
+            if !web {
+                ender(e);
+            }
             if let Some(l) = todo::parse(e) {
                 *list = l;
             }
@@ -1886,7 +1895,7 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
     let dirs = Arc::new(d.clone());
     let open = || -> Result<Arc<dyn Session>, String> {
         LocalSource::new(dirs.clone())
-            .away()
+            .web()
             .open(&target)
             .map(|o| o.session)
     };
