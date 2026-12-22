@@ -94,7 +94,8 @@ fn with_instructions(mut ask: String, lines: &mut Vec<String>, c: &Channel) -> S
 const TOLD: &str = "channel-told.json";
 
 fn told_of(c: &Channel) -> String {
-    serde_json::json!([c.name, c.purpose, c.instructions]).to_string()
+    // Clio's draft saved by the person as it was is theirs now: told again.
+    serde_json::json!([c.name, c.purpose, c.instructions, c.drafted]).to_string()
 }
 
 /// Run `run`'s channel, when the person changed its name, its purpose or its instructions since the
@@ -440,13 +441,16 @@ mod tests {
             ..channels::Edit::default()
         };
         channels::edit(&dir(&d), "contador", draft).unwrap();
-        let (ask, lines, _) = news(&d, "r1", false).unwrap();
+        let (ask, lines, what) = news(&d, "r1", false).unwrap();
         assert!(
             !ask.contains("tablas") && ask.contains("never an approval"),
             "{ask}"
         );
         assert_eq!(lines[1], "instructions of the channel: Con tablas.");
+        tell(&d, "r1", &what);
         edit("Con tablas.");
+        let (ask, ..) = news(&d, "r1", false).expect("saved as it was: told again");
+        assert!(ask.contains("«Con tablas.»"), "{ask}");
         assert!(intro(&d, "contador").unwrap().0.contains("«Con tablas.»"));
     }
 

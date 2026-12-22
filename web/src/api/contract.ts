@@ -15,6 +15,8 @@ export const ChannelSchema = z.object({
   color: z.string().nullish(),
   /** How Clio works in it, in the person's words. */
   instructions: z.string().nullish(),
+  /** Clio wrote the instructions, and the person has not saved them yet. */
+  drafted: z.boolean().nullish(),
   /** The group it is listed under. */
   group: z.string().nullish(),
   main: z.boolean(),

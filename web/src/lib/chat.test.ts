@@ -175,8 +175,10 @@ test("the files a message carries are told from its words", () => {
   const f = (n: string) => `[File: /home/x/Adjuntos/${n}]`;
   assert.deepEqual(filesOf(`mira\n\n${f("a b.png")}\n${f("c.pdf")}`), { text: "mira", files: ["a b.png", "c.pdf"] });
   assert.deepEqual(filesOf(f("a.png")), { text: "", files: ["a.png"] });
-  // Only at the end, and only the folder's own.
-  for (const t of [`${f("a.png")}\nmira`, "[File: /etc/passwd]", "hola\n"]) assert.deepEqual(filesOf(t), { text: t, files: [] });
+  // Two messages in one turn: the files of the first are in the middle.
+  assert.deepEqual(filesOf(`mira\n\n${f("a.png")}\n\n¿qué ves?`), { text: "mira\n\n¿qué ves?", files: ["a.png"] });
+  // Only the folder's own, on a line of its own.
+  for (const t of [`mira ${f("a.png")}`, "[File: /etc/passwd]", "hola\n"]) assert.deepEqual(filesOf(t), { text: t, files: [] });
 });
 
 test("the fake server takes files as the real one does", async () => {

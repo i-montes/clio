@@ -576,6 +576,7 @@ fn list(d: &Dirs) -> Value {
                 "icon": if main { Some(channels::MAIN_ICON) } else { c.icon.as_deref() },
                 "color": if main { None } else { c.color.as_deref() },
                 "instructions": sanitize::multiline(&c.instructions),
+                "drafted": c.drafted,
                 "group": c.group.as_deref().map(sanitize::line),
                 "main": main,
                 "archived": c.archived,

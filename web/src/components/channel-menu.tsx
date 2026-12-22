@@ -217,7 +217,7 @@ function InstructionsSheet({ channel, onClose }: { channel: Channel; onClose: ()
   return (
     <Sheet
       title={fill(w.instructionsOf, { name: channel.name })}
-      sub={w.instructionsSub}
+      sub={channel.drafted ? w.instructionsDraft : w.instructionsSub}
       yes={w.save}
       disabled={busy}
       onClose={onClose}
