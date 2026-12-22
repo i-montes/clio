@@ -144,6 +144,7 @@ fn start_with(d: &Dirs, ttl: Duration) -> Running {
         log: |l| LOG.lock().unwrap().push(l.to_owned()),
         model: |_| EmbedModel::none(),
         tailnet: None,
+        proc: super::tailnet::PROC,
         stop: Arc::default(),
         turn: |_, _| Ok(()),
     };

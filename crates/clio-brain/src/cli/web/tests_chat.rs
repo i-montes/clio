@@ -54,6 +54,7 @@ fn serve_with(d: &Dirs, turn: chat::Start) -> Running {
         log: |_| {},
         model: |_| EmbedModel::none(),
         tailnet: None,
+        proc: tailnet::PROC,
         stop: Arc::default(),
         turn,
     };

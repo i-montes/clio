@@ -677,6 +677,7 @@ fn near_edges_come_with_a_model() {
         log: |_| {},
         model: |_| EmbedModel::from_embedder(std::sync::Arc::new(Words)),
         tailnet: None,
+        proc: super::super::tailnet::PROC,
         stop: Arc::default(),
         turn: |_, _| Ok(()),
     };

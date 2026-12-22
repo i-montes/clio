@@ -270,7 +270,7 @@ fn seen(port: u16, tailnet: bool, dns: &str) -> String {
 }
 
 /// `clio doctor`'s line on the page: whether its service runs, where, and how one comes in there,
-/// never its code; the `bool` is whether it is a warning (none is now).
+/// never its code; the `bool` is whether it is a warning (Tailscale refused the page).
 pub(crate) fn doctor_line(dirs: &Dirs) -> (bool, String) {
     let cfg = Config::load(dirs).map(|c| c.web).unwrap_or_default();
     if super::timer::web_on(&dirs.home, tool().as_deref()) {
@@ -279,6 +279,20 @@ pub(crate) fn doctor_line(dirs: &Dirs) -> (bool, String) {
             .tailnet
             .then(|| tailnet::served_to(tailnet::tailscale, cfg.port, &sock(dirs)))
             .flatten();
+        let refused = cfg.tailnet && dns.is_none();
+        if let Some(why) = refused
+            .then(|| std::fs::read_to_string(tailnet_off(dirs)).ok())
+            .flatten()
+        {
+            return (
+                true,
+                tr!(
+                    "la página corre como servicio en {at} (entras con el código de /web), pero no en tu tailnet: {}",
+                    "the page runs as a service at {at} (you come in with the code of /web), but not on your tailnet: {}",
+                    sanitize::line(why.trim())
+                ),
+            );
+        }
         let also = dns.map_or_else(String::new, |d| {
             tr!(
                 " y en tu tailnet, {} (entras con tu cuenta de Tailscale)",
@@ -335,6 +349,12 @@ pub(crate) fn sock(dirs: &Dirs) -> std::path::PathBuf {
     dirs.data.join("web/tailnet.sock")
 }
 
+/// `<data>/web/tailnet-off`: why Tailscale did not take the page (its words, never the owner's
+/// login), while it does not, for `clio doctor`.
+fn tailnet_off(dirs: &Dirs) -> std::path::PathBuf {
+    dirs.data.join("web/tailnet-off")
+}
+
 /// The page's notices (the code's alarm) no chat has shown yet, now marked seen.
 pub fn take_notices(dirs: &Dirs) -> Vec<String> {
     super::services::take_from(&dirs.data.join("web"), "notices.json", |n| {
@@ -374,6 +394,7 @@ fn service(dirs: &Dirs) -> Res<i32> {
         log: |l| eprintln!("{l}"),
         model: |d| memory_daemon::shared(&d.data, EmbedModel::of_home(&d.home)),
         tailnet: cfg.tailnet.then_some(tailnet::tailscale as tailnet::Run),
+        proc: tailnet::PROC,
         stop,
         turn: super::away::start_web,
     };
@@ -430,10 +451,23 @@ pub(crate) struct Opts {
     pub model: fn(&Dirs) -> Arc<EmbedModel>,
     /// `tailscale`, when the page goes on the tailnet too (`web.tailnet`; a test's own).
     pub tailnet: Option<tailnet::Run>,
+    /// `/proc`, for the tailnet's fallback port (a test's own).
+    pub proc: tailnet::Proc,
     /// Set by a signal: the server stops at its next turn.
     pub stop: Arc<AtomicBool>,
     /// Starts a channel's turn apart, for the messages the page left (`chat::tick`).
     pub turn: chat::Start,
+}
+
+/// Which of the page's listeners a request came through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Via {
+    /// 127.0.0.1 and the page's port: the person's browser, with the code.
+    Local,
+    /// The tailnet's socket.
+    Sock,
+    /// The tailnet's fallback port, on 127.0.0.1: any program may connect there.
+    Tcp,
 }
 
 /// Why the server stopped.
@@ -517,6 +551,14 @@ struct Server {
     /// The login of the machine's owner on the tailnet, while the page is served there: the one
     /// person the tailnet lets in. Kept in memory only, never written or logged.
     owner: Option<String>,
+    /// How the tailnet reaches the page, while it does.
+    through: Option<tailnet::Through>,
+    /// This node's own tailnet addresses, read with the owner: from them Tailscale's word on who
+    /// sent a request counts for nothing (a program of this machine).
+    own_ips: Vec<std::net::IpAddr>,
+    /// The fallback port's address, or why the page holds none.
+    fallback: Result<std::net::SocketAddr, String>,
+    proc: tailnet::Proc,
     log: fn(&str),
     doctor: Arc<Mutex<api::Doctor>>,
     collect: fn(&Dirs) -> Report,
@@ -539,6 +581,30 @@ pub(crate) fn serve(listener: TcpListener, dirs: Dirs, opts: &Opts) -> Res<Stop>
         }
         None => None,
     };
+    // The fallback port, held while the page may go on the tailnet: what 8443 points at is
+    // never left for another program to take.
+    let fallback = match try_tailnet.map(|_| tailnet::fallback_port(opts.port)) {
+        None => Err(String::new()),
+        Some(None) => Err(tr!(
+            "no hay puerto tras el {}",
+            "no port after {}",
+            opts.port
+        )),
+        Some(Some(p)) => TcpListener::bind((Ipv4Addr::LOCALHOST, p)).map_err(|e| {
+            tr!(
+                "el puerto {p} de 127.0.0.1 no está libre ({e})",
+                "port {p} of 127.0.0.1 is not free ({e})"
+            )
+        }),
+    };
+    let fallback_at = fallback
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|l| l.local_addr().map_err(|e| e.to_string()));
+    let tcp = match fallback {
+        Ok(l) => Some(tiny_http::Server::from_listener(l, None).map_err(|e| e.to_string())?),
+        Err(_) => None,
+    };
     let model = (opts.model)(&dirs);
     let mut s = Server {
         dirs,
@@ -546,25 +612,34 @@ pub(crate) fn serve(listener: TcpListener, dirs: Dirs, opts: &Opts) -> Res<Stop>
         tailnet: None,
         tailnet_on: opts.tailnet.is_some(),
         owner: None,
+        through: None,
+        own_ips: Vec::new(),
+        fallback: fallback_at,
+        proc: opts.proc,
         log: opts.log,
         doctor: Arc::default(),
         collect: opts.doctor,
         memory: memory::Explorer::new(model),
         parts: parts::Live::default(),
     };
-    // Each listener hands its requests over, marked with whether they came through the tailnet's
-    // socket, until this ends.
+    // Each listener hands its requests over, marked with the one they came through, until this
+    // ends.
     let (tx, rx) = std::sync::mpsc::channel();
     let done = AtomicBool::new(false);
     std::thread::scope(|scope| {
-        for (srv, via_tailnet) in [(Some(&http), false), (unix.as_ref(), true)] {
+        let all = [
+            (Some(&http), Via::Local),
+            (unix.as_ref(), Via::Sock),
+            (tcp.as_ref(), Via::Tcp),
+        ];
+        for (srv, via) in all {
             let (Some(srv), tx, done) = (srv, tx.clone(), &done) else {
                 continue;
             };
             scope.spawn(move || {
                 while !done.load(Ordering::SeqCst) {
                     if let Ok(Some(rq)) = srv.recv_timeout(Duration::from_millis(200)) {
-                        let _ = tx.send((rq, via_tailnet));
+                        let _ = tx.send((rq, via));
                     }
                 }
             });
@@ -585,7 +660,7 @@ fn header<'a>(rq: &'a Request, name: &'static str) -> Option<&'a str> {
 impl Server {
     fn run(
         &mut self,
-        rx: &std::sync::mpsc::Receiver<(Request, bool)>,
+        rx: &std::sync::mpsc::Receiver<(Request, Via)>,
         opts: &Opts,
         mut try_tailnet: Option<tailnet::Run>,
     ) -> Stop {
@@ -593,6 +668,8 @@ impl Server {
         let (mut next_try, mut next_owner) = (now(), now());
         let mut down: Option<Down> = None;
         let mut kicked = std::collections::HashMap::new();
+        // Why the page is not on the tailnet, as last said: said again only when it changes.
+        let mut said: Option<tailnet::Off> = None;
         loop {
             // The page's messages: a turn started for a channel where they wait and nothing
             // holds it.
@@ -600,27 +677,23 @@ impl Server {
             if let Some(run) = try_tailnet
                 && now() >= next_try
             {
-                match tailnet::up(run, opts.port, &sock(&self.dirs)) {
-                    Ok(Some((dns, owner))) => {
-                        down = Some(Down(run));
-                        self.tailnet = Some(dns);
-                        self.owner = Some(owner);
-                        next_owner = now() + OWNER_AGAIN;
-                        try_tailnet = None;
-                    }
-                    Ok(None) => next_try = now() + TAILNET_RETRY,
-                    Err(why) => {
-                        (opts.log)(&why);
-                        try_tailnet = None;
-                    }
+                self.try_tailnet(run, opts, &mut said, &mut down);
+                if down.is_some() {
+                    next_owner = now() + OWNER_AGAIN;
+                    try_tailnet = None;
+                } else if matches!(said, Some(tailnet::Off::Left(_))) {
+                    try_tailnet = None;
+                } else {
+                    next_try = now() + TAILNET_RETRY;
                 }
             }
             // Who owns the machine, again: when Tailscale answers, its word replaces the last.
             if let Some(Down(run)) = down
                 && now() >= next_owner
             {
-                if let Some(st) = tailnet::status(run) {
+                if let Ok(st) = tailnet::status(run) {
                     self.owner = tailnet::owner(&st);
+                    self.own_ips = tailnet::own_ips(&st);
                 }
                 next_owner = now() + OWNER_AGAIN;
             }
@@ -628,11 +701,11 @@ impl Server {
                 return Stop::Signal;
             }
             // A failed connection is that connection's: the server goes on.
-            let Ok((mut rq, via_tailnet)) = rx.recv_timeout(Duration::from_secs(1)) else {
+            let Ok((mut rq, via)) = rx.recv_timeout(Duration::from_secs(1)) else {
                 continue;
             };
             let path = rq.url().split(['?', '#']).next().unwrap_or("").to_owned();
-            let (reply, stop) = self.answer(&mut rq, &path, via_tailnet);
+            let (reply, stop) = self.answer(&mut rq, &path, via);
             // The path is whatever the request said: no escape of it reaches the terminal.
             (opts.log)(&format!(
                 "{} {} {}",
@@ -647,27 +720,96 @@ impl Server {
         }
     }
 
+    /// Puts the page on the tailnet (`down` then takes it off), or says why not: in the log, and
+    /// for `clio doctor` when Tailscale refused it, once for each new reason.
+    fn try_tailnet(
+        &mut self,
+        run: tailnet::Run,
+        opts: &Opts,
+        said: &mut Option<tailnet::Off>,
+        down: &mut Option<Down>,
+    ) {
+        let fallback = self.fallback.as_ref().map(std::net::SocketAddr::port);
+        let off = tailnet_off(&self.dirs);
+        match tailnet::up(
+            run,
+            self.proc,
+            self.port,
+            &sock(&self.dirs),
+            fallback.map_err(String::as_str),
+        ) {
+            Ok(on) => {
+                (opts.log)(&match on.through {
+                    tailnet::Through::Socket => {
+                        "clio web: on the tailnet, through its socket".to_owned()
+                    }
+                    tailnet::Through::Tcp(_) => format!(
+                        "clio web: on the tailnet, through 127.0.0.1:{} (Tailscale serves no socket without root): only tailscaled's connections count there",
+                        fallback.unwrap_or_default()
+                    ),
+                });
+                let _ = remove(&off);
+                *down = Some(Down(run));
+                self.tailnet = Some(on.dns);
+                self.owner = Some(on.owner);
+                self.through = Some(on.through);
+                self.own_ips = on.ips;
+            }
+            Err(why) if said.as_ref() != Some(&why) => {
+                let text = sanitize::line(&why.said());
+                (opts.log)(&format!("clio web: {text}"));
+                let _ = match why {
+                    tailnet::Off::Absent(_) => remove(&off),
+                    _ => write_private(&off, text.as_bytes()),
+                };
+                *said = Some(why);
+            }
+            Err(_) => {}
+        }
+    }
+
     /// Where the request is from, as the page's own `Origin`, when it may come in at all: on
-    /// 127.0.0.1, with exactly its `Host`; through the tailnet's socket, with exactly the tailnet's
-    /// name (`tailscale serve` sends `localhost` as `Host` to a socket, and the browser's own as
-    /// `X-Forwarded-Host`), and only from the machine's owner. Tailscale's word on who sent it is
-    /// taken there alone: on 127.0.0.1 any program could write it.
-    fn site(&self, rq: &Request, via_tailnet: bool) -> Option<String> {
-        if !via_tailnet {
-            let host = format!("127.0.0.1:{}", self.port);
-            return (header(rq, "Host") == Some(host.as_str())).then(|| auth::origin(self.port));
+    /// 127.0.0.1, with exactly its `Host`; through the way the tailnet reaches the page, with
+    /// exactly the tailnet's name (`tailscale serve` sends `localhost` as `Host` to a socket, and
+    /// the browser's own as `X-Forwarded-Host`), and only from the machine's owner on another
+    /// device of the tailnet. Tailscale's word on who sent it is taken there alone: through its
+    /// socket, or through the fallback port on a connection that `tailscaled` opened; on 127.0.0.1
+    /// any program could write it, and from this node's own tailnet address any program of this
+    /// machine gets it.
+    fn site(&self, rq: &Request, via: Via) -> Option<String> {
+        match (via, self.through) {
+            (Via::Local, _) => {
+                let host = format!("127.0.0.1:{}", self.port);
+                return (header(rq, "Host") == Some(host.as_str()))
+                    .then(|| auth::origin(self.port));
+            }
+            (Via::Sock, Some(tailnet::Through::Socket)) => {}
+            (Via::Tcp, Some(tailnet::Through::Tcp(uid))) => {
+                let (peer, at) = (rq.remote_addr()?, self.fallback.as_ref().ok()?);
+                if (self.proc.opener)(*peer, *at) != Some(uid) {
+                    return None;
+                }
+            }
+            _ => return None,
         }
         let dns = self.tailnet.as_deref()?;
         let name = format!("{dns}:{}", tailnet::PORT);
+        let forwarded = rq
+            .headers()
+            .iter()
+            .filter(|h| h.field.equiv("X-Forwarded-For"))
+            .map(|h| h.value.as_str());
         (header(rq, "X-Forwarded-Host") == Some(name.as_str())
+            && tailnet::from_another_device(forwarded, &self.own_ips)
             && tailnet::is_owner(header(rq, tailnet::LOGIN), self.owner.as_deref()))
         .then(|| tailnet::origin(dns))
     }
 
-    fn answer(&mut self, rq: &mut Request, path: &str, via_tailnet: bool) -> (Reply, Option<Stop>) {
-        let Some(site) = self.site(rq, via_tailnet) else {
+    fn answer(&mut self, rq: &mut Request, path: &str, via: Via) -> (Reply, Option<Stop>) {
+        let Some(site) = self.site(rq, via) else {
             return (Reply::error(403, "forbidden"), None);
         };
+        let via_tailnet = via != Via::Local;
         let read = matches!(rq.method(), Method::Get | Method::Head);
         if path != "/api" && !path.starts_with("/api/") {
             if !read {

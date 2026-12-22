@@ -7,15 +7,15 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
 
 use super::super::super::home::Dirs;
 use super::super::super::services::tests::dirs_in;
-use super::super::tailnet::{self, Serve, dns, owner, serve_state};
-use super::super::{CODE_TTL, Opts, Stop, auth, open, serve, sock};
+use super::super::tailnet::{self, Off, On, Serve, Through, dns, owner, serve_state};
+use super::super::{CODE_TTL, Opts, Stop, auth, open, serve, sock, tailnet_off};
 use super::{Got, Running, call, call_sock, doctor_says, stopped};
 use clio_brain::memory_link::EmbedModel;
 
@@ -23,14 +23,21 @@ const DNS: &str = "vps.tail1234.ts.net";
 const OWNER: &str = "owner@example.com";
 const ORIGIN: &str = "https://vps.tail1234.ts.net:8443";
 const NAME: &str = "vps.tail1234.ts.net:8443";
+/// This node's own tailnet addresses (`status`'s `Self.TailscaleIPs`).
+const SELF_V4: &str = "100.79.0.1";
+const SELF_V6: &str = "fd7a:115c:a1e0::1";
+/// Another device of the tailnet (the owner's phone), as `tailscale serve` names the client.
+const PEER_IP: &str = "100.64.0.2";
 
 /// What every stand-in was asked, in order (the tests share it: each takes it under `ONE`).
 static CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// The log of the page `start_on` started last.
+static TLOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static ONE: Mutex<()> = Mutex::new(());
 
 /// Tailscale running, the machine owned by `OWNER` (another person shares the tailnet).
 fn status() -> String {
-    r#"{"BackendState":"Running","Self":{"DNSName":"vps.tail1234.ts.net.","UserID":123},"User":{"123":{"LoginName":"owner@example.com"},"456":{"LoginName":"guest@example.com"}}}"#.into()
+    r#"{"BackendState":"Running","Self":{"DNSName":"vps.tail1234.ts.net.","TailscaleIPs":["100.79.0.1","fd7a:115c:a1e0::1"],"UserID":123},"User":{"123":{"LoginName":"owner@example.com"},"456":{"LoginName":"guest@example.com"}}}"#.into()
 }
 
 /// The VPS's own: a Funnel on 443 that belongs to something else.
@@ -42,35 +49,87 @@ fn record(args: &[&str]) -> String {
     line
 }
 
+type Out = Result<String, String>;
+
 /// Tailscale running, its 443 funnelled to something else and 8443 free.
-fn free(args: &[&str]) -> Option<String> {
+fn free(args: &[&str]) -> Out {
     match record(args).as_str() {
-        "status --json --peers=false" => Some(status()),
-        "serve status --json" => Some(FUNNEL_443.into()),
-        _ => Some(String::new()),
+        "status --json --peers=false" => Ok(status()),
+        "serve status --json" => Ok(FUNNEL_443.into()),
+        _ => Ok(String::new()),
+    }
+}
+
+/// What the real `tailscale` 1.104 says to a user that is not root serving a socket.
+const NO_ROOT: &str = "sending serve config: 401 Unauthorized: must be root, or be an operator and able to run 'sudo tailscale' to serve a path or Unix socket";
+
+/// `free`, as a user that is not root: no socket served.
+fn no_root(args: &[&str]) -> Out {
+    match args {
+        ["serve", "--bg", _, to] if to.starts_with("unix:") => {
+            record(args);
+            Err(NO_ROOT.into())
+        }
+        _ => free(args),
     }
 }
 
 /// A tagged machine: no person owns it.
-fn tagged(args: &[&str]) -> Option<String> {
+fn tagged(args: &[&str]) -> Out {
     match record(args).as_str() {
         "status --json --peers=false" => {
-            Some(status().replace(r#""UserID":123"#, r#""UserID":123,"Tags":["tag:server"]"#))
+            Ok(status().replace(r#""UserID":123"#, r#""UserID":123,"Tags":["tag:server"]"#))
         }
-        "serve status --json" => Some("{}".into()),
-        _ => Some(String::new()),
+        "serve status --json" => Ok("{}".into()),
+        _ => Ok(String::new()),
     }
 }
 
 /// Port 8443 serves another program.
-fn theirs(args: &[&str]) -> Option<String> {
+fn theirs(args: &[&str]) -> Out {
     match record(args).as_str() {
-        "status --json --peers=false" => Some(status()),
-        "serve status --json" => Some(
+        "status --json --peers=false" => Ok(status()),
+        "serve status --json" => Ok(
             r#"{"TCP":{"8443":{"HTTPS":true}},"Web":{"vps.tail1234.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:9999"}}}}}"#
                 .into(),
         ),
-        _ => Some(String::new()),
+        _ => Ok(String::new()),
+    }
+}
+
+/// `tailscaled`'s uid for the stand-in `/proc` (never a test's own).
+const TS_UID: u32 = 4_000_000_001;
+/// The uid the stand-in `/proc` says opened every connection to the fallback port.
+static PEER: AtomicU32 = AtomicU32::new(0);
+
+fn me() -> u32 {
+    rustix::process::getuid().as_raw()
+}
+
+/// `/proc` with `tailscaled` running as `TS_UID`, and every connection opened by `PEER`.
+const FAKE_PROC: tailnet::Proc = tailnet::Proc {
+    opener: |_, _| Some(PEER.load(Ordering::SeqCst)),
+    tailscaled: || Ok(TS_UID),
+};
+
+/// `tailscaled` running as the test's own user.
+const SAME_USER: tailnet::Proc = tailnet::Proc {
+    opener: |_, _| None,
+    tailscaled: || Ok(me()),
+};
+
+/// No `tailscaled` (or not Linux).
+const NO_TAILSCALED: tailnet::Proc = tailnet::Proc {
+    opener: |_, _| None,
+    tailscaled: || Err("no tailscaled process found".into()),
+};
+
+fn on(through: Through) -> On {
+    On {
+        dns: DNS.into(),
+        owner: OWNER.into(),
+        through,
+        ips: vec![SELF_V4.parse().unwrap(), SELF_V6.parse().unwrap()],
     }
 }
 
@@ -84,35 +143,59 @@ fn serving(to: &str) -> String {
 }
 
 /// Port 8443 serves 127.0.0.1:`PAGE`, as a `clio` before the socket left it.
-fn before(args: &[&str]) -> Option<String> {
+fn before(args: &[&str]) -> Out {
     let p = PAGE.load(Ordering::SeqCst);
     match record(args).as_str() {
-        "status --json --peers=false" => Some(status()),
-        "serve status --json" => Some(serving(&format!("http://127.0.0.1:{p}"))),
-        _ => Some(String::new()),
+        "status --json --peers=false" => Ok(status()),
+        "serve status --json" => Ok(serving(&format!("http://127.0.0.1:{p}"))),
+        _ => Ok(String::new()),
     }
 }
 
 /// `before`, on a tagged machine.
-fn before_tagged(args: &[&str]) -> Option<String> {
+fn before_tagged(args: &[&str]) -> Out {
     match args.join(" ").as_str() {
         "status --json --peers=false" => tagged(args),
         _ => before(args),
     }
 }
 
-/// Running, but `serve` fails (no operator rights, HTTPS off in the tailnet, a hang killed).
-fn serve_fails(args: &[&str]) -> Option<String> {
+/// Port 8443 serves the page's socket already.
+fn on_sock(args: &[&str]) -> Out {
     match record(args).as_str() {
-        "status --json --peers=false" => Some(status()),
-        "serve status --json" => Some("{}".into()),
-        _ => None,
+        "status --json --peers=false" => Ok(status()),
+        "serve status --json" => Ok(serving(&format!("unix:{SOCK}"))),
+        _ => Ok(String::new()),
     }
 }
 
-fn none(args: &[&str]) -> Option<String> {
+/// Port 8443 serves the page's fallback (127.0.0.1:`PAGE` + 1) already, and no socket for
+/// this user.
+fn on_fallback(args: &[&str]) -> Out {
+    let p = PAGE.load(Ordering::SeqCst) + 1;
+    match args.join(" ").as_str() {
+        "serve status --json" => {
+            record(args);
+            Ok(serving(&format!("http://127.0.0.1:{p}")))
+        }
+        _ => no_root(args),
+    }
+}
+
+const HTTPS_OFF: &str = "serve config denied: HTTPS is not enabled for this tailnet";
+
+/// Running, but `serve` fails for another reason (HTTPS off in the tailnet).
+fn serve_fails(args: &[&str]) -> Out {
+    match record(args).as_str() {
+        "status --json --peers=false" => Ok(status()),
+        "serve status --json" => Ok("{}".into()),
+        _ => Err(HTTPS_OFF.into()),
+    }
+}
+
+fn none(args: &[&str]) -> Out {
     record(args);
-    None
+    Err("tailscale: No such file or directory (os error 2)".into())
 }
 
 fn calls() -> Vec<String> {
@@ -137,6 +220,39 @@ fn the_tailnet_name_comes_only_from_a_running_tailscale() {
     ] {
         assert_eq!(dns(s), None, "{s}");
     }
+}
+
+// S-88: Tailscale's identity counts only for a request from another device of the tailnet. The
+// client is the last `X-Forwarded-For` value (`tailscaled` sets it; any before it the client may
+// have written), and none of this node's own addresses, v4, v6 or v4 mapped into v6. No client,
+// one that does not read, or no own addresses to compare with: no.
+#[test]
+fn tailscales_identity_counts_only_from_another_device() {
+    let own = tailnet::own_ips(&status());
+    assert_eq!(own.len(), 2);
+    let ok = |xff: &[&str]| tailnet::from_another_device(xff.iter().copied(), &own);
+    assert!(ok(&[PEER_IP]));
+    assert!(ok(&["fd7a:115c:a1e0::2"]));
+    // A program of this machine, as `tailscaled` names it.
+    for me in [SELF_V4, SELF_V6, "::ffff:100.79.0.1"] {
+        assert!(!ok(&[me]), "{me}");
+        // Whatever the client wrote before it changes nothing.
+        assert!(!ok(&[&format!("{PEER_IP}, {me}")]), "{me}");
+        assert!(!ok(&[PEER_IP, me]), "{me}: two headers");
+    }
+    for bad in [
+        &[][..],
+        &[""],
+        &["not an ip"],
+        &["100.64.0.2:443"],
+        &["100.64.0.2,"],
+    ] {
+        assert!(!ok(bad), "{bad:?}");
+    }
+    assert!(
+        !tailnet::from_another_device([PEER_IP], &[]),
+        "nothing to compare with"
+    );
 }
 
 // The one person the tailnet lets in is who owns this machine there (`User[Self.UserID]`), never
@@ -180,10 +296,12 @@ fn only_port_8443_counts_and_only_exactly_ours_is_ours() {
     assert_eq!(s(&ours), Some(Serve::Ours));
     let old = serving("http://127.0.0.1:4321");
     assert_eq!(s(&old), Some(Serve::Before));
+    assert_eq!(s(&old.replace("4321", "4322")), Some(Serve::Fallback));
     for other in [
         // Another socket, another port of 127.0.0.1.
         ours.replace("tailnet.sock", "other.sock"),
-        old.replace("4321", "4322"),
+        old.replace("4321", "4323"),
+        old.replace("4321", "4320"),
         // Funnel on 8443.
         ours.replace(
             r#"}}}}}"#,
@@ -235,9 +353,9 @@ fn the_tailnet_origin_is_taken_exactly() {
 fn up_serves_8443_alone_to_the_socket_and_never_funnels() {
     let _one = ONE.lock().unwrap();
     let sock = Path::new(SOCK);
+    let up = |run: tailnet::Run| tailnet::up(run, NO_TAILSCALED, 4321, sock, Ok(4322));
     calls();
-    let up = tailnet::up(free, 4321, sock).unwrap().unwrap();
-    assert_eq!(up, (DNS.to_owned(), OWNER.to_owned()));
+    assert_eq!(up(free), Ok(on(Through::Socket)));
     assert_eq!(
         calls(),
         [
@@ -249,7 +367,9 @@ fn up_serves_8443_alone_to_the_socket_and_never_funnels() {
     tailnet::down(free);
     assert_eq!(calls(), ["serve --https=8443 off"]);
 
-    let why = tailnet::up(theirs, 4321, sock).unwrap_err();
+    let Err(Off::Left(why)) = up(theirs) else {
+        panic!("left as it is")
+    };
     assert!(why.contains("8443"), "{why}");
     assert!(
         !calls().iter().any(|c| c.starts_with("serve --")),
@@ -258,7 +378,7 @@ fn up_serves_8443_alone_to_the_socket_and_never_funnels() {
 
     // The update: 8443 to the page's port is taken off, then served to the socket.
     PAGE.store(4321, Ordering::SeqCst);
-    assert!(tailnet::up(before, 4321, sock).unwrap().is_some());
+    assert_eq!(up(before), Ok(on(Through::Socket)));
     assert_eq!(
         calls()[2..],
         [
@@ -269,30 +389,216 @@ fn up_serves_8443_alone_to_the_socket_and_never_funnels() {
 
     // A tagged machine: nobody to let in, so the tailnet is not served (and a `clio` before's
     // 8443 is taken off).
-    let why = tailnet::up(tagged, 4321, sock).unwrap_err();
+    let Err(Off::Left(why)) = up(tagged) else {
+        panic!("left")
+    };
     assert!(why.contains("tagged"), "{why}");
     assert!(!calls().iter().any(|c| c.starts_with("serve --")));
-    assert!(tailnet::up(before_tagged, 4321, sock).is_err());
+    assert!(matches!(up(before_tagged), Err(Off::Left(_))));
     assert_eq!(calls().last().unwrap(), "serve --https=8443 off");
 
-    assert_eq!(tailnet::up(serve_fails, 4321, sock), Ok(None));
-    assert_eq!(tailnet::up(none, 4321, sock), Ok(None));
-    assert_eq!(calls().last().unwrap(), "status --json --peers=false");
+    // Tailscale refused: its own words, apart from no Tailscale at all.
+    assert_eq!(up(serve_fails), Err(Off::Refused(HTTPS_OFF.into())));
+    assert_eq!(
+        calls().last().unwrap(),
+        &format!("serve --bg --https=8443 unix:{SOCK}"),
+        "no fallback for a refusal that is not about root"
+    );
+    let Err(Off::Absent(why)) = up(none) else {
+        panic!("no Tailscale")
+    };
+    assert!(why.contains("No such file"), "{why}");
+    assert_eq!(calls(), ["status --json --peers=false"]);
+}
+
+// Tailscale 1.104 serves a socket only for root: then 8443 goes to the fallback port, once the
+// page can tell `tailscaled`'s connections from its own user's; when it cannot, it says why, with
+// Tailscale's words, and serves nothing.
+#[test]
+fn without_root_up_falls_back_to_tcp_only_with_a_tailscaled_of_another_user() {
+    let _one = ONE.lock().unwrap();
+    let sock = Path::new(SOCK);
+    calls();
+    assert_eq!(
+        tailnet::up(no_root, FAKE_PROC, 4321, sock, Ok(4322)),
+        Ok(on(Through::Tcp(TS_UID)))
+    );
+    assert_eq!(
+        calls()[2..],
+        [
+            format!("serve --bg --https=8443 unix:{SOCK}"),
+            "serve --bg --https=8443 http://127.0.0.1:4322".into()
+        ],
+        "the socket first"
+    );
+    for (proc, fallback, says) in [
+        (SAME_USER, Ok(4322), "own user"),
+        (NO_TAILSCALED, Ok(4322), "no tailscaled"),
+        (
+            FAKE_PROC,
+            Err("port 4322 of 127.0.0.1 is not free"),
+            "not free",
+        ),
+    ] {
+        let Err(Off::Refused(why)) = tailnet::up(no_root, proc, 4321, sock, fallback) else {
+            panic!("{says}")
+        };
+        assert!(why.contains(says), "{why}");
+        assert!(why.contains(NO_ROOT), "Tailscale's own words: {why}");
+        assert!(
+            !calls().iter().any(|c| c.contains("http://")),
+            "nothing served: {says}"
+        );
+    }
+}
+
+// An 8443 that serves the page already is not served again: `up` only reads the name and the
+// owner. A fallback the page cannot trust (or does not hold) comes off first.
+#[test]
+fn up_does_not_serve_again_what_already_serves_the_page() {
+    let _one = ONE.lock().unwrap();
+    let sock = Path::new(SOCK);
+    PAGE.store(4321, Ordering::SeqCst);
+    calls();
+    let up = |run, proc| tailnet::up(run, proc, 4321, sock, Ok(4322));
+    assert_eq!(up(on_sock, NO_TAILSCALED), Ok(on(Through::Socket)));
+    assert_eq!(calls().len(), 2, "status and serve status alone");
+    assert_eq!(up(on_fallback, FAKE_PROC), Ok(on(Through::Tcp(TS_UID))));
+    assert_eq!(calls().len(), 2, "status and serve status alone");
+
+    assert!(matches!(up(on_fallback, SAME_USER), Err(Off::Refused(_))));
+    assert_eq!(
+        calls()[2..],
+        [
+            "serve --https=8443 off".to_owned(),
+            format!("serve --bg --https=8443 unix:{SOCK}")
+        ]
+    );
+}
+
+// `/proc/net/tcp`: the uid of the open connection from `peer` to `local`, never of one that is
+// closing (the kernel shows those as root's, whoever opened them), nor of another connection.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_opener_is_read_from_an_established_connection_only() {
+    let at = |s: &str| s.parse::<std::net::SocketAddr>().unwrap();
+    let (peer, local) = (at("127.0.0.1:54321"), at("127.0.0.1:7318"));
+    let row = |me: &str, to: &str, st: &str, uid: u32| {
+        let hex = |a: std::net::SocketAddr| match a.ip() {
+            std::net::IpAddr::V4(ip) => {
+                format!("{:08X}:{:04X}", u32::from_ne_bytes(ip.octets()), a.port())
+            }
+            std::net::IpAddr::V6(ip) => {
+                let o = ip.octets();
+                let w: String = o
+                    .chunks(4)
+                    .map(|c| format!("{:08X}", u32::from_ne_bytes([c[0], c[1], c[2], c[3]])))
+                    .collect();
+                format!("{w}:{:04X}", a.port())
+            }
+        };
+        format!(
+            "   0: {} {} {st} 00000000:00000000 00:00000000 00000000 {uid:>5}        0 1 1 0 20 4 30 10 -1",
+            hex(at(me)),
+            hex(at(to))
+        )
+    };
+    let head = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode";
+    let table = |rows: &[String]| format!("{head}\n{}\n", rows.join("\n"));
+    let opener = |t: &str| tailnet::opener_in(t, peer, local);
+    // The page's own end of the same connection, then the peer's.
+    let ok = table(&[
+        row("127.0.0.1:7318", "127.0.0.1:54321", "01", 1001),
+        row("127.0.0.1:54321", "127.0.0.1:7318", "01", 0),
+    ]);
+    assert_eq!(opener(&ok), Some(0));
+    for (t, why) in [
+        (
+            table(&[row("127.0.0.1:54321", "127.0.0.1:7318", "06", 0)]),
+            "TIME_WAIT",
+        ),
+        (
+            table(&[row("127.0.0.1:54321", "127.0.0.1:7318", "05", 0)]),
+            "FIN_WAIT2",
+        ),
+        (
+            table(&[row("127.0.0.1:54322", "127.0.0.1:7318", "01", 0)]),
+            "another port",
+        ),
+        (
+            table(&[row("127.0.0.1:7318", "127.0.0.1:54321", "01", 0)]),
+            "the page's end",
+        ),
+        (String::new(), "empty"),
+    ] {
+        assert_eq!(opener(&t), None, "{why}");
+    }
+    // `tcp6`, with the address mapped from IPv4.
+    let v6 = table(&[row(
+        "[::ffff:127.0.0.1]:54321",
+        "[::ffff:127.0.0.1]:7318",
+        "01",
+        7,
+    )]);
+    assert_eq!(opener(&v6), Some(7));
+}
+
+// The real `/proc`: this test's own connection is its own uid's.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_real_proc_says_who_opened_a_connection() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let c = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+    let (_s, peer) = l.accept().unwrap();
+    assert_eq!(peer, c.local_addr().unwrap());
+    let opener = tailnet::PROC.opener;
+    assert_eq!(opener(peer, l.local_addr().unwrap()), Some(me()));
+}
+
+// `tailscaled`'s uid: one user for every process of that name, or none to trust.
+#[cfg(target_os = "linux")]
+#[test]
+fn tailscaled_is_one_user_or_none() {
+    let t = tempfile::tempdir().unwrap();
+    let pid = |n: u32, comm: &str, uid: u32| {
+        let p = t.path().join(n.to_string());
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("comm"), format!("{comm}\n")).unwrap();
+        let status = format!("Name:\t{comm}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n");
+        std::fs::write(p.join("status"), status).unwrap();
+    };
+    assert!(tailnet::tailscaled_in(t.path()).is_err(), "none");
+    pid(1, "systemd", 0);
+    pid(1253, "tailscaled", 0);
+    pid(2000, "clio", 1001);
+    assert_eq!(tailnet::tailscaled_in(t.path()), Ok(0));
+    // Anyone may name a process `tailscaled`.
+    pid(2001, "tailscaled", 1002);
+    assert!(tailnet::tailscaled_in(t.path()).is_err(), "two users");
 }
 
 /// A page served with `tailnet` (a stand-in `tailscale`) and a stop flag the test holds, on a
 /// port of its own, in `d` (with a fresh code).
 fn start_on(d: &Dirs, tailnet: Option<tailnet::Run>, stop: Arc<AtomicBool>) -> Running {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    // A port whose next one (the fallback's) is free too.
+    let l = loop {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let next = l.local_addr().unwrap().port().checked_add(1);
+        if next.is_some_and(|p| TcpListener::bind(("127.0.0.1", p)).is_ok()) {
+            break l;
+        }
+    };
     let port = l.local_addr().unwrap().port();
     PAGE.store(port, Ordering::SeqCst);
     let secret = auth::mint(d, CODE_TTL).unwrap();
+    TLOG.lock().unwrap().clear();
     let opts = Opts {
         port,
         doctor: doctor_says,
-        log: |_| {},
+        log: |l| TLOG.lock().unwrap().push(l.to_owned()),
         model: |_| EmbedModel::none(),
         tailnet,
+        proc: FAKE_PROC,
         stop,
         turn: |_, _| Ok(()),
     };
@@ -328,7 +634,7 @@ fn via(
     more: &[(&str, &str)],
     body: &str,
 ) -> Got {
-    let mut h = vec![("X-Forwarded-Host", NAME)];
+    let mut h = vec![("X-Forwarded-Host", NAME), ("X-Forwarded-For", PEER_IP)];
     h.extend(login.map(|l| (tailnet::LOGIN, l)));
     h.extend_from_slice(more);
     call_sock(&sock(d), method, path, &h, body)
@@ -506,7 +812,7 @@ fn the_page_comes_off_the_tailnet_when_it_stops() {
 static UP: AtomicBool = AtomicBool::new(false);
 
 /// Tailscale not running until `UP` (a boot where the page starts first), then as `free`.
-fn later(args: &[&str]) -> Option<String> {
+fn later(args: &[&str]) -> Out {
     if UP.load(Ordering::SeqCst) {
         free(args)
     } else {
@@ -525,11 +831,135 @@ fn the_page_goes_on_the_tailnet_once_tailscale_is_up() {
     let r = start_on(&d, Some(later), stop.clone());
     assert_eq!(call(r.port, "GET", "/", &[], "").status, 200);
     assert_eq!(via(&d, "GET", "/", Some(OWNER), &[], "").status, 403);
+    assert_eq!(call(r.port, "GET", "/", &[], "").status, 200);
     UP.store(true, Ordering::SeqCst);
     assert!(on_tailnet(&d), "{:?}", calls());
     stop.store(true, Ordering::SeqCst);
     assert_eq!(stopped(r), Stop::Signal);
     assert_eq!(calls().last().unwrap(), "serve --https=8443 off");
+    // No Tailscale is said once (not at each try), and is no refusal for the doctor.
+    let log = TLOG.lock().unwrap().clone();
+    let absent = log.iter().filter(|l| l.contains("no Tailscale")).count();
+    assert_eq!(absent, 1, "{log:?}");
+    assert!(
+        log.iter().any(|l| l.contains("through its socket")),
+        "{log:?}"
+    );
+    assert!(!tailnet_off(&d).exists());
+}
+
+/// A request to the fallback port as `tailscale serve` sends it (the browser's name as `Host`
+/// and `X-Forwarded-Host`), on a connection the stand-in `/proc` says `PEER` opened.
+fn via_tcp(
+    r: &Running,
+    method: &str,
+    path: &str,
+    login: Option<&str>,
+    more: &[(&str, &str)],
+    body: &str,
+) -> Got {
+    let mut h = vec![
+        ("Host", NAME),
+        ("X-Forwarded-Host", NAME),
+        ("X-Forwarded-For", PEER_IP),
+    ];
+    h.extend(login.map(|l| (tailnet::LOGIN, l)));
+    h.extend_from_slice(more);
+    call(r.port + 1, method, path, &h, body)
+}
+
+// S-88: when Tailscale serves no socket for this user, 8443 goes to the fallback port, where
+// Tailscale's word counts only on a connection that `tailscaled` opened (as `/proc` says), never
+// on one of the page's own user (any program of the person's, the model's commands among them);
+// and there too only the owner comes in.
+#[test]
+fn through_the_fallback_only_tailscaleds_connections_take_the_header() {
+    let _one = ONE.lock().unwrap();
+    let d = dirs();
+    let stop = Arc::new(AtomicBool::new(false));
+    PEER.store(TS_UID, Ordering::SeqCst);
+    let r = start_on(&d, Some(no_root), stop.clone());
+    let up = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        via_tcp(&r, "GET", "/", Some(OWNER), &[], "").status == 200
+    });
+    assert!(up, "{:?} {:?}", calls(), TLOG.lock().unwrap());
+    let fallback = format!("through 127.0.0.1:{}", r.port + 1);
+    assert!(
+        TLOG.lock().unwrap().iter().any(|l| l.contains(&fallback)),
+        "{:?}",
+        TLOG.lock().unwrap()
+    );
+    let ask = [("Origin", ORIGIN), JSON];
+
+    // Opened by the page's own user: Tailscale's word is anyone's there.
+    PEER.store(me(), Ordering::SeqCst);
+    assert_eq!(via_tcp(&r, "GET", "/", Some(OWNER), &[], "").status, 403);
+    let got = via_tcp(&r, "POST", "/api/login", Some(OWNER), &ask, "{}");
+    assert_eq!(got.status, 403);
+    assert!(got.header("Set-Cookie").is_none());
+
+    // Opened by `tailscaled`, but not for the owner: nothing.
+    PEER.store(TS_UID, Ordering::SeqCst);
+    for login in [None, Some("guest@example.com"), Some("")] {
+        assert_eq!(
+            via_tcp(&r, "GET", "/", login, &[], "").status,
+            403,
+            "{login:?}"
+        );
+        let got = via_tcp(&r, "POST", "/api/login", login, &ask, "{}");
+        assert_eq!(got.status, 403, "{login:?}");
+        assert!(got.header("Set-Cookie").is_none());
+    }
+
+    // The owner, through `tailscaled`: a session of the tailnet's, good there alone.
+    let (cookie, csrf) = session_of(&via_tcp(&r, "POST", "/api/login", Some(OWNER), &ask, "{}"));
+    let with = [("Cookie", cookie.as_str()), (auth::HEADER, csrf.as_str())];
+    assert_eq!(
+        via_tcp(&r, "GET", "/api/state", Some(OWNER), &with, "").status,
+        200
+    );
+    assert_eq!(call(r.port, "GET", "/api/state", &with, "").status, 401);
+    // The session on a connection of the page's own user: nothing.
+    PEER.store(me(), Ordering::SeqCst);
+    assert_eq!(
+        via_tcp(&r, "GET", "/api/state", Some(OWNER), &with, "").status,
+        403
+    );
+    // The socket is not how the tailnet comes now: nothing through it.
+    assert_eq!(via(&d, "GET", "/", Some(OWNER), &[], "").status, 403);
+    stop.store(true, Ordering::SeqCst);
+    assert_eq!(stopped(r), Stop::Signal);
+    assert_eq!(calls().last().unwrap(), "serve --https=8443 off");
+}
+
+// Tailscale's refusal goes to the log with its own words once, not at every try, and to the file
+// `clio doctor` reads; the page stays on 127.0.0.1 and tries again.
+#[test]
+fn a_refusal_is_said_once_with_tailscales_words() {
+    let _one = ONE.lock().unwrap();
+    let d = dirs();
+    let stop = Arc::new(AtomicBool::new(false));
+    calls();
+    let r = start_on(&d, Some(serve_fails), stop.clone());
+    // Each request turns the page's loop once more, and each turn tries again (at once in tests).
+    for _ in 0..5 {
+        assert_eq!(call(r.port, "GET", "/", &[], "").status, 200);
+    }
+    stop.store(true, Ordering::SeqCst);
+    assert_eq!(stopped(r), Stop::Signal);
+    let did = calls();
+    let tries = did.iter().filter(|c| c.starts_with("serve --bg")).count();
+    assert!(tries >= 2, "{did:?}");
+    assert!(
+        !did.iter().any(|c| c.ends_with(" off")),
+        "nothing to take off"
+    );
+    let log = TLOG.lock().unwrap().clone();
+    let said = log.iter().filter(|l| l.contains(HTTPS_OFF)).count();
+    assert_eq!(said, 1, "{log:?}");
+    let file = std::fs::read_to_string(tailnet_off(&d)).unwrap();
+    assert!(file.contains(HTTPS_OFF), "{file}");
 }
 
 // `/web` with the page on the tailnet: its tailnet address alone, with no code and no ssh tunnel.
@@ -546,5 +976,59 @@ fn web_shows_the_tailnet_address_with_no_code() {
     assert!(said.contains("Tailscale account"), "{said}");
     for not in ["login#", "ssh -L", "127.0.0.1", "2 minutes"] {
         assert!(!said.contains(not), "{not}: {said}");
+    }
+}
+
+// S-88: through the socket and through the fallback alike, Tailscale's identity counts only for a
+// request from another device of the tailnet: a program of this machine that reaches its tailnet
+// address (Tailscale names it as the owner) gets nothing, not with an `X-Forwarded-For` of its
+// own put in front, nor with none.
+#[test]
+fn the_owner_from_this_machine_itself_does_not_come_in() {
+    let _one = ONE.lock().unwrap();
+    PEER.store(TS_UID, Ordering::SeqCst);
+    for (run, fallback) in [(free as tailnet::Run, false), (no_root, true)] {
+        let d = dirs();
+        let stop = Arc::new(AtomicBool::new(false));
+        let r = start_on(&d, Some(run), stop.clone());
+        let ask = |more: &[(&str, &str)], method: &str, path: &str| {
+            if fallback {
+                via_tcp(&r, method, path, Some(OWNER), more, "{}")
+            } else {
+                via(&d, method, path, Some(OWNER), more, "{}")
+            }
+        };
+        let up = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            ask(&[], "GET", "/").status == 200
+        });
+        assert!(up, "{:?} {:?}", calls(), TLOG.lock().unwrap());
+        let login = [("Origin", ORIGIN), JSON];
+        let front = format!("{PEER_IP}, {SELF_V4}");
+        for me in [SELF_V4, SELF_V6, "::ffff:100.79.0.1", front.as_str()] {
+            let xff = [("X-Forwarded-For", me)];
+            assert_eq!(ask(&xff, "GET", "/").status, 403, "{me}");
+            let mut more = login.to_vec();
+            more.extend(xff);
+            let got = ask(&more, "POST", "/api/login");
+            assert_eq!(got.status, 403, "{me}");
+            assert!(got.header("Set-Cookie").is_none());
+        }
+        // No `X-Forwarded-For` at all: nothing.
+        let h = [
+            ("Host", NAME),
+            ("X-Forwarded-Host", NAME),
+            (tailnet::LOGIN, OWNER),
+        ];
+        let none = if fallback {
+            call(r.port + 1, "GET", "/", &h, "")
+        } else {
+            call_sock(&sock(&d), "GET", "/", &h[1..], "")
+        };
+        assert_eq!(none.status, 403, "fallback: {fallback}");
+        // From another device: in.
+        assert_eq!(ask(&login, "POST", "/api/login").status, 200);
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(stopped(r), Stop::Signal);
     }
 }
