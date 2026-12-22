@@ -1,0 +1,324 @@
+import { ArrowDown, ArrowUp, Square, Wrench } from "lucide-react";
+import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import useSWR from "swr";
+
+import { events, readMessages, send, stop, useChannels } from "../api/channels";
+import { useLive } from "../api/client";
+import type { Msg } from "../api/contract";
+import { PendingSchema } from "../api/schemas";
+import { focus } from "../components/design";
+import { OptionsSheet } from "../components/options";
+import { toast } from "../components/ui/toast";
+import { useT } from "../i18n";
+import { apply, current, type Item, lastSeq } from "../lib/chat";
+import { when } from "../lib/format";
+import { markdown } from "../lib/markdown";
+import { cn } from "../lib/utils";
+import { useUi } from "../store/ui";
+import { headOf, PendingBody } from "./approvals";
+import { Failed } from "./state/tabs";
+
+/** An approval card of the chat: the item whole from `/api/pending`, answered here or anywhere. */
+function Card({ id }: { id: string }) {
+  const t = useT().web;
+  const { data } = useLive("/api/pending", PendingSchema);
+  const item = data?.items.find((i) => i.id === id);
+  if (!data) return null;
+  if (!item)
+    return (
+      <div className="my-1 rounded-[18px] border bg-sidebar p-4 text-sm text-ink2">
+        {t.noLonger} · <span className="font-mono text-xs">{id}</span>
+      </div>
+    );
+  return (
+    <div className="my-1 rounded-[18px] border bg-background p-4 shadow-[0_6px_24px_var(--shade)]">
+      <p className="mb-2.5 flex items-center gap-2 text-[13px] font-semibold text-seal">
+        <span className="size-2 rounded-full bg-seal" aria-hidden="true" />
+        {t.waits}
+        <em className="ml-auto font-mono text-xs font-normal text-muted-foreground not-italic">{item.id}</em>
+      </p>
+      <h3 className="mb-3 text-[15.5px] leading-snug font-semibold break-words">{headOf(item)}</h3>
+      <PendingBody item={item} hours={data.window_hours} rowsClass="max-h-64" />
+    </div>
+  );
+}
+
+function Line({ m }: { m: Item }) {
+  const t = useT().web;
+  if (m.role === "separator")
+    return <p className="mt-0.5 mb-[18px] text-center text-xs text-muted-foreground">{m.text || (m.ts ? when(m.ts) : "")}</p>;
+  if (m.role === "note")
+    return (
+      <p
+        role={m.failed ? "alert" : undefined}
+        className={cn("mb-4 text-center text-xs", m.failed ? "font-medium text-seal" : "text-muted-foreground")}
+      >
+        {m.text}
+      </p>
+    );
+  if (m.role === "tool")
+    return (
+      <p className={cn("mb-3 flex items-center gap-1.5 font-mono text-xs", m.failed ? "text-seal" : "text-muted-foreground")}>
+        <Wrench className="size-3" strokeWidth={1.7} aria-hidden="true" />
+        {m.text}
+      </p>
+    );
+  if (m.role === "card") return <div className="mb-5">{m.card && <Card id={m.card.pending_id} />}</div>;
+  if (m.role === "person")
+    return (
+      <div className="mb-5 flex flex-col items-end">
+        <div
+          className={cn(
+            "max-w-[90%] rounded-[20px_20px_6px_20px] bg-soft px-4 py-[11px] break-words whitespace-pre-wrap",
+            m.failed && "opacity-60",
+          )}
+        >
+          {m.text}
+        </div>
+        {m.client_id && (m.failed || m.turn === undefined) && (
+          <span className={cn("mt-1 px-1 text-[11px]", m.failed ? "text-seal" : "text-muted-foreground")}>
+            {m.failed ? t.notSent : t.queued}
+          </span>
+        )}
+      </div>
+    );
+  return <div className="mb-5 break-words">{markdown(m.text ?? "")}</div>;
+}
+
+/** One channel's conversation: its messages, the running turn as it comes, and the composer. */
+function Conversation({ channel, elsewhere: atFirst }: { channel: string; elsewhere: boolean }) {
+  const words = useT();
+  const t = words.web;
+  const { data, error, mutate } = useSWR(["messages", channel], () => readMessages(channel), {
+    revalidateOnFocus: false,
+  });
+  const [older, setOlder] = useState<{ items: Msg[]; before: string | null }>({ items: [], before: null });
+  const [extra, setExtra] = useState<Item[]>([]);
+  const [running, setRunning] = useState(false);
+  const [elsewhere, setElsewhere] = useState<boolean | null>(null);
+  const [draft, setDraft] = useState("");
+  const [far, setFar] = useState(false);
+  const [options, setOptions] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const live = useRef({ after: null as number | null, running: false, sent: 0 });
+  const poke = useRef(() => {});
+  const ready = !!data && !error;
+
+  // The channel's events: every second while a turn runs or messages wait (or one was just
+  // sent), every 5 s if not.
+  useEffect(() => {
+    if (!ready) return;
+    let alive = true;
+    let busy = false;
+    let timer = 0;
+    const tick = async () => {
+      if (busy) return;
+      busy = true;
+      clearTimeout(timer);
+      const l = live.current;
+      try {
+        const r = await events(channel, l.after ?? 0);
+        if (!alive) return;
+        const first = l.after === null;
+        l.after = lastSeq(r.events, l.after ?? 0);
+        if (r.gap || first) {
+          // Old events were cut, or this is the first read: the history has what ended, and
+          // only a turn still running is drawn from its events.
+          if (r.gap) await mutate();
+          setExtra((x) => apply(x.filter((m) => m.role === "person"), r.running ? current(r.events) : []));
+        } else if (r.events.length) {
+          if (r.events.some((e) => e.kind === "turn_end")) await mutate();
+          setExtra((x) => apply(x, r.events));
+        }
+        l.running = r.running;
+        setRunning(r.running);
+        setElsewhere(r.open_elsewhere);
+      } catch {
+        // The next tick tries again.
+      } finally {
+        busy = false;
+      }
+      if (alive) timer = window.setTimeout(() => void tick(), l.running || Date.now() - l.sent < 10_000 ? 1000 : 5000);
+    };
+    poke.current = () => void tick();
+    void tick();
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [channel, ready, mutate]);
+
+  const items: Item[] = [...older.items, ...(data?.items ?? []), ...extra];
+  const last = items[items.length - 1];
+  const typing = running && !(last?.role === "clio" && last.id.startsWith("live:"));
+
+  useLayoutEffect(() => {
+    const b = box.current;
+    if (b && stick.current) b.scrollTop = b.scrollHeight;
+  }, [items.length, last?.text, typing]);
+
+  const onScroll = () => {
+    const b = box.current;
+    if (!b) return;
+    const gap = b.scrollHeight - b.scrollTop - b.clientHeight;
+    stick.current = gap < 140;
+    setFar(gap > 180);
+  };
+
+  const before = older.items.length ? older.before : (data?.before ?? null);
+  const earlier = async () => {
+    if (!before) return;
+    try {
+      const r = await readMessages(channel, before);
+      stick.current = false;
+      setOlder((o) => ({ items: [...r.items, ...o.items], before: r.before }));
+    } catch (e) {
+      toast({ kind: "error", title: words.error.title, body: e instanceof Error ? e.message : String(e) });
+    }
+  };
+
+  const submit = async (e?: FormEvent) => {
+    e?.preventDefault();
+    const text = draft.trim();
+    if (!text) return;
+    const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    setDraft("");
+    stick.current = true;
+    setExtra((x) => [...x, { id: `local:${id}`, role: "person", text, ts: Date.now(), client_id: id }]);
+    live.current.sent = Date.now();
+    try {
+      const r = await send(channel, text, id);
+      setElsewhere(r.open_elsewhere);
+      poke.current();
+    } catch (err) {
+      setExtra((x) => x.filter((m) => m.id !== `local:${id}`));
+      setDraft(text);
+      toast({ kind: "error", title: t.notSent, body: err instanceof Error ? err.message : String(err) });
+    }
+  };
+
+  const halt = async () => {
+    try {
+      await stop(channel);
+      // What waited is dropped: its messages will not go.
+      setExtra((x) => x.filter((m) => !(m.role === "person" && m.turn === undefined)));
+    } catch (e) {
+      toast({ kind: "error", title: words.error.title, body: e instanceof Error ? e.message : String(e) });
+    }
+    poke.current();
+  };
+
+  if (error)
+    return (
+      <div className="mx-auto max-w-2xl px-[18px] pt-[62px]">
+        <Failed error={error} />
+      </div>
+    );
+
+  return (
+    <div className="relative h-full">
+      <div
+        ref={box}
+        onScroll={onScroll}
+        className="fade-top h-full overflow-y-auto px-3.5 pt-16 pb-[210px] [scrollbar-width:none]"
+      >
+        <div className="mx-auto max-w-2xl text-[15px]">
+          {before && (
+            <div className="mb-4 flex justify-center">
+              <button
+                type="button"
+                className={cn("rounded-2xl border px-3 py-1 text-xs text-ink2", focus)}
+                onClick={() => void earlier()}
+              >
+                {t.older}
+              </button>
+            </div>
+          )}
+          {data && items.length === 0 && <p className="py-10 text-center text-sm text-muted-foreground">{t.empty}</p>}
+          {items.map((m) => (
+            <Line key={m.id} m={m} />
+          ))}
+          {typing && (
+            <div className="mb-5 flex gap-[5px] py-2" role="status" aria-label={t.thinking}>
+              {["", "[animation-delay:150ms]", "[animation-delay:300ms]"].map((d) => (
+                <i key={d} className={cn("size-1.5 animate-pulse rounded-full bg-muted-foreground", d)} />
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+      {far && (
+        <button
+          type="button"
+          aria-label={t.jump}
+          onClick={() => box.current?.scrollTo({ top: box.current.scrollHeight, behavior: "smooth" })}
+          className={cn(
+            "absolute right-4 bottom-[150px] z-10 grid size-[38px] place-items-center rounded-full border bg-background shadow-[0_4px_14px_var(--shade)]",
+            focus,
+          )}
+        >
+          <ArrowDown className="size-[18px]" strokeWidth={1.7} />
+        </button>
+      )}
+      <form onSubmit={(e) => void submit(e)} className="absolute inset-x-2.5 bottom-[82px] z-10 mx-auto max-w-2xl">
+        {(elsewhere ?? atFirst) && <p className="mb-1.5 px-3 text-center text-xs text-muted-foreground">{t.elsewhere}</p>}
+        <div className="rounded-[22px] border bg-background px-3.5 pt-3 pb-2.5 shadow-[0_8px_28px_var(--shade)]">
+          <textarea
+            aria-label={t.write}
+            placeholder={t.write}
+            rows={1}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) void submit(e);
+            }}
+            className="block max-h-40 w-full resize-none bg-transparent px-0.5 pt-1 pb-3 outline-none [field-sizing:content] placeholder:text-muted-foreground"
+          />
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setOptions(true)}
+              className={cn("rounded-[14px] px-[11px] py-[5px] text-xs text-muted-foreground", focus)}
+            >
+              {t.options}
+            </button>
+            {running ? (
+              <button
+                type="button"
+                aria-label={t.stop}
+                onClick={() => void halt()}
+                className={cn(
+                  "ml-auto grid size-9 place-items-center rounded-full bg-primary text-primary-foreground active:scale-[.92]",
+                  focus,
+                )}
+              >
+                <Square className="size-3.5 fill-current" />
+              </button>
+            ) : null}
+            <button
+              type="submit"
+              aria-label={t.send}
+              disabled={!draft.trim()}
+              className={cn(
+                "grid size-9 place-items-center rounded-full bg-primary text-primary-foreground active:scale-[.92] disabled:opacity-40",
+                !running && "ml-auto",
+                focus,
+              )}
+            >
+              <ArrowUp className="size-[19px]" strokeWidth={1.7} />
+            </button>
+          </div>
+        </div>
+      </form>
+      <OptionsSheet open={options} onClose={() => setOptions(false)} />
+    </div>
+  );
+}
+
+/** The Chat tab: the channel the person is in. */
+export function Chat() {
+  const channel = useUi((s) => s.channel);
+  const c = useChannels().data?.channels.find((x) => x.key === channel);
+  return <Conversation key={channel} channel={channel} elsewhere={!!c?.open_elsewhere} />;
+}

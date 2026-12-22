@@ -195,10 +195,10 @@ export function Memory() {
   const t = useT().memory;
   const [tab, setTab] = useState<"map" | "blocks">("map");
   return (
-    <div className="flex h-[calc(100svh-3.5rem)] flex-col md:h-svh">
+    <div className="flex h-full flex-col">
       <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2 border-b px-4 pt-4 md:px-6 md:pt-5">
         <div className="flex flex-col gap-0.5 pb-3">
-          <h1 className="text-xl font-semibold tracking-tight">{t.title}</h1>
+          <h1 className="font-display text-[26px] font-semibold tracking-tight">{t.title}</h1>
           <p className="hidden text-sm text-muted-foreground sm:block">{t.subtitle}</p>
         </div>
         <div className="flex gap-1" role="tablist">

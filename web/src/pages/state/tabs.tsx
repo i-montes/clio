@@ -8,7 +8,7 @@ import { useT } from "../../i18n";
 import { cn } from "../../lib/utils";
 
 const tabs = [
-  { to: "/", key: "overview" },
+  { to: "/state", key: "overview" },
   { to: "/state/doctor", key: "doctor" },
   { to: "/state/activity", key: "activity" },
   { to: "/state/round", key: "round" },

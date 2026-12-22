@@ -5,8 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:mock": "vite --mode mock",
     "build": "vite build",
-    "check": "tsc --noEmit -p tsconfig.json && eslint .",
+    "test": "node --test \"src/**/*.test.ts\"",
+    "check": "tsc --noEmit -p tsconfig.json && eslint . && npm test",
     "preview": "vite preview"
   },
   "dependencies": {

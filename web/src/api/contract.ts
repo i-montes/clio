@@ -1,0 +1,80 @@
+import { z } from "zod";
+
+// The chat's API (`/api/channels/…`), as `clio web` serves it (plan «Canales 6», «El contrato tal
+// como quedó en 6a»). Only this file and `channels.ts` know its shape; `mock.ts` answers the same
+// for `npm run dev:mock` and the tests.
+
+export const ChannelSchema = z.object({
+  key: z.string(),
+  name: z.string(),
+  /** Empty for the main chat: the page says «Tu chat principal». */
+  purpose: z.string(),
+  main: z.boolean(),
+  archived: z.boolean(),
+  /** Something new since the page last read its newest messages. */
+  unread: z.boolean(),
+  last_ms: z.number().nullable(),
+  /** The terminal has it open: a message from here waits until the terminal leaves it. */
+  open_elsewhere: z.boolean(),
+  running: z.boolean(),
+  queued: z.number().int().nonnegative(),
+});
+
+export const ChannelsSchema = z.object({ channels: z.array(ChannelSchema) });
+
+export const MsgSchema = z.object({
+  id: z.string(),
+  role: z.enum(["person", "clio", "separator", "card"]),
+  /** Clio's is Markdown: drawn by `lib/markdown`, never as HTML. */
+  text: z.string().nullish(),
+  ts: z.number().nullish(),
+  /** An approval card: its item, whole and with its digest, comes from `/api/pending`. */
+  card: z.object({ pending_id: z.string() }).nullish(),
+});
+
+export const MessagesSchema = z.object({
+  items: z.array(MsgSchema),
+  /** The opaque cursor of the page before this one; `null` at the conversation's start. */
+  before: z.string().nullable(),
+});
+
+export const SentSchema = z.object({
+  turn: z.number().int(),
+  seq: z.number().int(),
+  running: z.boolean(),
+  open_elsewhere: z.boolean(),
+});
+
+export const EventSchema = z.object({
+  seq: z.number().int(),
+  at_ms: z.number().nullish(),
+  kind: z.enum(["turn_start", "text_delta", "tool", "card", "note", "turn_end", "error"]),
+  text: z.string().nullish(),
+  turn: z.number().int().nullish(),
+  client_ids: z.array(z.string()).nullish(),
+  name: z.string().nullish(),
+  state: z.enum(["start", "end"]).nullish(),
+  /** A tool that ended with an error. */
+  error: z.boolean().nullish(),
+  pending_id: z.string().nullish(),
+  outcome: z.enum(["done", "stopped", "yielded", "not_run", "waiting"]).nullish(),
+});
+
+export const EventsSchema = z.object({
+  events: z.array(EventSchema),
+  /** Old events were cut: the messages are read again. */
+  gap: z.boolean(),
+  /** A turn runs, or messages wait for one. */
+  running: z.boolean(),
+  queued: z.number().int().nonnegative(),
+  open_elsewhere: z.boolean(),
+});
+
+export const StoppedSchema = z.object({ stopped: z.boolean(), dropped: z.number().int().nonnegative() });
+
+export type Channel = z.infer<typeof ChannelSchema>;
+export type Msg = z.infer<typeof MsgSchema>;
+export type ChatEvent = z.infer<typeof EventSchema>;
+
+/** The main chat's key: always there, first in the list. */
+export const MAIN = "principal";

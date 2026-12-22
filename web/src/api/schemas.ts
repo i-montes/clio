@@ -152,6 +152,8 @@ export const PendingItemSchema = z.object({
   expires_ms: Ms,
   /** What the page showed, bound: a yes sends it back, and runs nothing if the item changed. */
   digest: z.string(),
+  /** The channel whose session waits for it; none for a run outside every channel. */
+  channel: z.string().nullish(),
 });
 
 export const PendingSchema = z.object({
@@ -259,6 +261,28 @@ export const UsageSchema = z.object({
   run: Caps,
 });
 
+/** The board (`/api/tasks`): the open tasks, those waiting for the person first. */
+export const TasksSchema = z.object({
+  tasks: z.array(
+    z.object({
+      id: z.string(),
+      title: z.string(),
+      note: z.string(),
+      state: z.enum(["trabajando", "listo_para_ti", "detenida", "siguiente", "resuelta", "cerrada"]),
+      said: z.string(),
+      channel: z.string(),
+      due_ms: Ms.nullish(),
+      pending: z.array(z.string()),
+      ask: z
+        .object({ question: z.string(), options: z.array(z.string()), recommended: z.string() })
+        .nullish(),
+      updated_ms: Ms,
+      log: z.array(z.object({ at_ms: Ms, text: z.string() })),
+    }),
+  ),
+});
+
+export type Task = z.infer<typeof TasksSchema>["tasks"][number];
 export type PendingItem = z.infer<typeof PendingItemSchema>;
 export type DoctorReport = z.infer<typeof DoctorReportSchema>;
 

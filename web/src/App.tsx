@@ -1,16 +1,19 @@
 import { CircleAlert } from "lucide-react";
 import { lazy, Suspense, useEffect, useState } from "react";
-import { Route, Routes } from "react-router";
+import { Navigate, Route, Routes } from "react-router";
 
 import { api, ApiError, closed, useClioState } from "./api/client";
 import { OkSchema } from "./api/schemas";
 import { Closed } from "./components/closed";
 import { Layout } from "./components/layout";
+import { Frame, Page } from "./components/shell";
 import { useApplyTheme } from "./components/theme";
 import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert";
 import { Toaster } from "./components/ui/toast";
 import { useT } from "./i18n";
 import { Approvals } from "./pages/approvals";
+import { Chat } from "./pages/chat";
+import { Create } from "./pages/create";
 import { KeysPage } from "./pages/keys";
 import { Login } from "./pages/login";
 import { AwayPage } from "./pages/parts/away";
@@ -58,9 +61,38 @@ function Shell() {
     <>
     <Toaster closeLabel={t.settings.close} />
     <Routes>
-      <Route element={<Layout onStop={stop} />}>
+      <Route element={<Frame onStop={stop} />}>
+        <Route index element={<Chat />} />
         <Route
-          index
+          path="approvals"
+          element={
+            <Page>
+              <Approvals />
+            </Page>
+          }
+        />
+        <Route
+          path="create"
+          element={
+            <Page>
+              <Create />
+            </Page>
+          }
+        />
+        <Route
+          path="memory"
+          element={
+            <div className="h-full pt-[60px] pb-[84px]">
+              <Suspense fallback={null}>
+                <Memory />
+              </Suspense>
+            </div>
+          }
+        />
+      </Route>
+      <Route element={<Layout />}>
+        <Route
+          path="state"
           element={
             error ? (
               <Alert variant="destructive">
@@ -88,18 +120,9 @@ function Shell() {
         <Route path="state/round" element={<RoundPage />} />
         <Route path="state/permissions" element={<PermissionsPage />} />
         <Route path="state/usage" element={<UsagePage />} />
-        <Route path="approvals" element={<Approvals />} />
         <Route path="keys" element={<KeysPage />} />
-        <Route
-          path="memory"
-          element={
-            <Suspense fallback={null}>
-              <Memory />
-            </Suspense>
-          }
-        />
-        <Route path="*" element={<Status />} />
       </Route>
+      <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
     </>
   );

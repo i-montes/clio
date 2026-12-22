@@ -1,35 +1,54 @@
-import { Check, ChevronDown, CircleAlert, Hand, KeyRound, ShieldAlert, TriangleAlert, X } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import { Check, ChevronRight, Hand, KeyRound, ShieldAlert, TriangleAlert, X } from "lucide-react";
+import { type FormEvent, type ReactNode, useState } from "react";
+import { useNavigate } from "react-router";
 import { useSWRConfig } from "swr";
 import type { z } from "zod";
 
-import { api, ApiError, useLive } from "../api/client";
-import { ApprovedSchema, type PendingItem, PendingSchema, type Row, SaidSchema } from "../api/schemas";
-import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert";
+import { useChannels } from "../api/channels";
+import { api, ApiError, useClioState, useLive } from "../api/client";
+import {
+  ApprovedSchema,
+  BypassSchema,
+  type PendingItem,
+  PendingSchema,
+  type Row,
+  SaidSchema,
+  type Task,
+  TasksSchema,
+} from "../api/schemas";
+import { btn, chip, Empty, Group, Head, Opt, Ring } from "../components/design";
+import { Alert, AlertDescription } from "../components/ui/alert";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
-import { Card, CardContent } from "../components/ui/card";
 import { Dialog } from "../components/ui/dialog";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
+import { Switch } from "../components/ui/switch";
 import { toast } from "../components/ui/toast";
 import { fill, useT } from "../i18n";
 import { when } from "../lib/format";
 import { cn } from "../lib/utils";
-import { Loading } from "./state/tabs";
+import { useUi } from "../store/ui";
+import { Confirm, useAct } from "./parts/common";
+import { Failed, Loading } from "./state/tabs";
 
 /** An item's rows as the chat's box draws them: the text whole, never cut. */
-function Rows({ item }: { item: PendingItem }) {
+function Rows({ item, className }: { item: PendingItem; className?: string }) {
   // A secret request is its box above: `what` is the command line's English summary of it.
   if (!item.rows && item.secret) return null;
   if (!item.rows) {
     return (
-      <pre className="max-h-[32rem] overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap">
+      <pre
+        className={cn(
+          "max-h-[32rem] overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap",
+          className,
+        )}
+      >
         {item.what}
       </pre>
     );
   }
-  return <RowList rows={item.rows} />;
+  return <RowList rows={item.rows} className={className} />;
 }
 
 /** The rows of the chat's box: consecutive text rows are one block, so a file reads as the file. */
@@ -42,7 +61,10 @@ export function RowList({ rows, className }: { rows: Row[]; className?: string }
   }
   return (
     <div
-      className={cn("flex max-h-[40rem] flex-col gap-1.5 overflow-auto rounded-md border bg-muted/40 p-3 text-sm", className)}
+      className={cn(
+        "flex max-h-[40rem] flex-col gap-1.5 overflow-auto rounded-md border bg-muted/40 p-3 text-sm",
+        className,
+      )}
     >
       {groups.map((r, n) =>
         r.kind === "text" ? (
@@ -71,10 +93,26 @@ type Pending = z.infer<typeof PendingSchema>;
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/** What an item is, in one line: the chat box's own first line, or the command itself. */
+export const headOf = (item: PendingItem) =>
+  item.secret ? item.secret.name : (item.rows?.find((r) => r.kind === "head")?.text ?? item.what);
+
+/** The board with the closed tasks too (Resueltas). */
+const TASKS = "/api/tasks?all=1";
+
+function useRefresh() {
+  const { mutate } = useSWRConfig();
+  return () => {
+    void mutate("/api/pending");
+    void mutate("/api/state");
+    void mutate(TASKS);
+  };
+}
+
 /** The person's no: that item is dropped (a secret request, declined). */
 function useReject() {
   const t = useT().delicado;
-  const { mutate } = useSWRConfig();
+  const refresh = useRefresh();
   return async (id: string) => {
     try {
       const r = await api(`/api/pending/${encodeURIComponent(id)}/reject`, SaidSchema, { method: "POST" });
@@ -82,26 +120,16 @@ function useReject() {
     } catch (e) {
       toast({ kind: "error", title: t.failed, body: message(e) });
     } finally {
-      void mutate("/api/pending");
-      void mutate("/api/state");
+      refresh();
     }
   };
 }
 
-/**
- * The yes to `items`, each whole as the chat's box shows it: «Yes», «Yes, and N h without
- * asking» (only where a window would open) and «No». The yes sends back what was shown.
- */
-function ApproveDialog({ items, data, onClose }: { items: PendingItem[]; data: Pending; onClose: () => void }) {
-  const t = useT();
-  const w = t.delicado;
-  const { mutate } = useSWRConfig();
-  const reject = useReject();
-  const [busy, setBusy] = useState(false);
-  const suspect = items.some((i) => i.suspect);
-  const hours = suspect ? null : data.window_hours;
-  const yes = async (window: boolean) => {
-    setBusy(true);
+/** The yes to `items`, sending back what was shown of each; with `window`, it opens the window. */
+function useApprove() {
+  const w = useT().delicado;
+  const refresh = useRefresh();
+  return async (items: PendingItem[], window: boolean) => {
     try {
       const body = { items: items.map((i) => ({ id: i.id, digest: i.digest })), window };
       const r = await api("/api/pending/approve", ApprovedSchema, { method: "POST", body });
@@ -110,16 +138,30 @@ function ApproveDialog({ items, data, onClose }: { items: PendingItem[]; data: P
         else toast({ kind: "ok", title: `${w.approved} · ${d.id}`, body: d.said });
       }
       if (r.window) toast({ kind: "ok", title: fill(w.windowOpened, { time: when(r.window.ends_ms) }) });
-      onClose();
+      return true;
     } catch (e) {
       const changed = e instanceof ApiError && e.status === 409;
       toast({ kind: "error", title: w.failed, body: changed ? w.changed : message(e) });
-      if (changed) onClose();
+      return changed;
     } finally {
-      setBusy(false);
-      void mutate("/api/pending");
-      void mutate("/api/state");
+      refresh();
     }
+  };
+}
+
+/** The yes to all of `items` at once, each whole as the chat's box shows it. */
+function ApproveDialog({ items, data, onClose }: { items: PendingItem[]; data: Pending; onClose: () => void }) {
+  const t = useT();
+  const w = t.delicado;
+  const approve = useApprove();
+  const reject = useReject();
+  const [busy, setBusy] = useState(false);
+  const suspect = items.some((i) => i.suspect);
+  const hours = suspect ? null : data.window_hours;
+  const yes = async (window: boolean) => {
+    setBusy(true);
+    if (await approve(items, window)) onClose();
+    setBusy(false);
   };
   const no = async () => {
     setBusy(true);
@@ -131,7 +173,7 @@ function ApproveDialog({ items, data, onClose }: { items: PendingItem[]; data: P
     <Dialog
       open
       onClose={onClose}
-      title={items.length > 1 ? fill(w.confirmAllTitle, { n: String(items.length) }) : w.confirmTitle}
+      title={fill(w.confirmAllTitle, { n: String(items.length) })}
       description={w.confirmHelp}
       closeLabel={t.settings.close}
       className="max-w-3xl"
@@ -156,18 +198,18 @@ function ApproveDialog({ items, data, onClose }: { items: PendingItem[]; data: P
         {items.map((i, n) => (
           <div key={i.id} className="flex min-w-0 flex-col gap-2">
             <p className="flex flex-wrap items-center gap-2 text-sm">
-              {items.length > 1 && <span className="text-muted-foreground">{n + 1}/{items.length}</span>}
+              <span className="text-muted-foreground">
+                {n + 1}/{items.length}
+              </span>
               <Badge variant="warning">{i.class}</Badge>
               <span className="font-mono text-xs text-muted-foreground">{i.id}</span>
             </p>
-            {i.reason && <p className="text-sm text-muted-foreground">{i.reason}</p>}
             {i.suspect && (
               <Alert variant="destructive">
                 <ShieldAlert />
                 <AlertDescription>{t.estado.approvals.suspect}</AlertDescription>
               </Alert>
             )}
-            {i.keeps && <p className="text-sm text-muted-foreground">{fill(t.estado.approvals.keeps, { why: i.keeps })}</p>}
             <Rows item={i} />
           </div>
         ))}
@@ -179,7 +221,7 @@ function ApproveDialog({ items, data, onClose }: { items: PendingItem[]; data: P
 /** A secret request: a field that only goes in, to `answer_secret` for this id alone. */
 function SecretForm({ item }: { item: PendingItem }) {
   const w = useT().delicado;
-  const { mutate } = useSWRConfig();
+  const refresh = useRefresh();
   const reject = useReject();
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
@@ -193,180 +235,417 @@ function SecretForm({ item }: { item: PendingItem }) {
       });
       toast({ kind: "ok", title: w.secretSaved, body: r.said });
     } catch (e) {
-      toast({ kind: "error", title: w.failed, body: e instanceof ApiError && e.status === 409 ? w.changed : message(e) });
+      toast({
+        kind: "error",
+        title: w.failed,
+        body: e instanceof ApiError && e.status === 409 ? w.changed : message(e),
+      });
     } finally {
       setValue("");
       setBusy(false);
-      void mutate("/api/pending");
+      refresh();
     }
   };
   const field = `secret-${item.id}`;
   return (
     <form onSubmit={(e) => void send(e)} className="flex flex-col gap-2">
       <Label htmlFor={field}>{w.secretField}</Label>
-      <div className="flex flex-col gap-2 sm:flex-row">
-        <Input
-          id={field}
-          type="password"
-          autoComplete="off"
-          spellCheck={false}
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-        />
-        <div className="flex gap-2">
-          <Button type="submit" disabled={busy || !value}>
-            <KeyRound /> {w.answer}
-          </Button>
-          <Button type="button" variant="outline" disabled={busy} onClick={() => void reject(item.id)}>
-            {w.decline}
-          </Button>
-        </div>
-      </div>
+      <Input
+        id={field}
+        type="password"
+        autoComplete="off"
+        spellCheck={false}
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        className="rounded-xl bg-soft"
+      />
       <p className="text-xs text-muted-foreground">{fill(w.secretHelp, { dest: item.secret?.dest ?? "" })}</p>
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" className={btn("p")} disabled={busy || !value}>
+          <KeyRound className="size-4" /> {w.answer}
+        </button>
+        <button type="button" className={btn("g")} disabled={busy} onClick={() => void reject(item.id)}>
+          {w.decline}
+        </button>
+      </div>
     </form>
   );
 }
 
-function Item({ item, onApprove }: { item: PendingItem; onApprove: () => void }) {
-  const t = useT().estado.approvals;
-  const w = useT().delicado;
-  const reject = useReject();
-  // The chat box's own first line, in Clio's language; a command is itself.
-  const head = item.rows?.find((r) => r.kind === "head")?.text;
-  return (
-    <Card className="gap-3">
-      <CardContent className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="warning">{item.class}</Badge>
-          <span className="font-mono text-xs text-muted-foreground">{item.id}</span>
-          <span className="text-xs text-muted-foreground">
-            · {fill(t.since, { time: when(item.created_ms) })} · {fill(t.expires, { time: when(item.expires_ms) })}
-          </span>
-        </div>
-        {!item.secret &&
-          (head ? (
-            <p className="line-clamp-3 text-sm font-medium break-words">{head}</p>
-          ) : (
-            <p className="line-clamp-3 font-mono text-sm break-all">{item.what}</p>
-          ))}
-        {item.reason && <p className="text-sm text-muted-foreground">{item.reason}</p>}
-        {item.suspect && (
-          <Alert variant="destructive">
-            <ShieldAlert />
-            <AlertDescription>{t.suspect}</AlertDescription>
-          </Alert>
-        )}
-        {item.keeps && (
-          <p className="flex items-start gap-2 text-sm text-muted-foreground">
-            <Hand className="mt-0.5 size-4 shrink-0" />
-            {fill(t.keeps, { why: item.keeps })}
-          </p>
-        )}
-        {item.secret && (
-          <div className="grid gap-1 rounded-md border p-3 text-sm sm:grid-cols-[8rem_1fr]">
-            <span className="flex items-center gap-1.5 font-medium sm:col-span-2">
-              <KeyRound className="size-4" /> {t.secret}
-            </span>
-            <span className="text-muted-foreground">{t.secretName}</span>
-            <span className="font-mono break-all">{item.secret.name}</span>
-            <span className="text-muted-foreground">{t.secretDest}</span>
-            <span className="font-mono break-all">{item.secret.dest}</span>
-            <span className="text-muted-foreground">{t.secretWhy}</span>
-            <span className="break-words">{item.secret.why}</span>
-          </div>
-        )}
-        <details className="group">
-          <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 text-sm font-medium text-brand hover:underline">
-            <ChevronDown className="size-4 transition-transform group-open:rotate-180" />
-            <span className="group-open:hidden">{t.details}</span>
-            <span className="hidden group-open:inline">{t.hide}</span>
-          </summary>
-          <div className="mt-3 flex flex-col gap-2">
-            <Rows item={item} />
-            <p className="text-xs text-muted-foreground">
-              {t.run}: <span className="font-mono">{item.run}</span> · {item.tool}
-            </p>
-          </div>
-        </details>
-        {item.secret ? (
-          <SecretForm item={item} />
-        ) : (
-          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-            <Button variant="outline" onClick={() => void reject(item.id)}>
-              <X /> {w.reject}
-            </Button>
-            <Button onClick={onApprove}>
-              <Check /> {w.approve}
-            </Button>
-          </div>
-        )}
-        <p className="font-mono text-xs text-muted-foreground">{fill(t.how, { id: item.id })}</p>
-      </CardContent>
-    </Card>
-  );
-}
-
-/** What waits for the person, each with its whole detail, to approve or reject. */
-export function Approvals() {
+/**
+ * An item whole, as the chat's box shows it, and its answers: Aprobar, «Sí, y N h» (where a window
+ * would open) and Rechazar. A yes sends back the digest of what is shown here (S-36).
+ */
+export function PendingBody({
+  item,
+  hours,
+  rowsClass,
+}: {
+  item: PendingItem;
+  hours: number | null;
+  rowsClass?: string;
+}) {
   const t = useT();
-  const w = t.estado.approvals;
-  const { data, error } = useLive("/api/pending", PendingSchema);
-  // What the open question shows, as it was when it opened: the list refreshing underneath never
-  // changes what a yes answers (one that changed since is refused by Clio).
-  const [asking, setAsking] = useState<PendingItem[] | null>(null);
-  const askable = data?.items.filter((i) => !i.secret) ?? [];
+  const w = t.web.ap;
+  const a = t.estado.approvals;
+  const approve = useApprove();
+  const reject = useReject();
+  const [busy, setBusy] = useState(false);
+  const act = async (f: () => Promise<unknown>) => {
+    setBusy(true);
+    await f();
+    setBusy(false);
+  };
+  const window = item.suspect ? null : hours;
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-col gap-1">
-        <h1 className="text-2xl font-semibold tracking-tight">{w.title}</h1>
-        <p className="text-sm text-muted-foreground">{w.subtitle}</p>
-      </div>
-      {error ? (
+    <div className="flex min-w-0 flex-col gap-3">
+      {item.reason && <p className="text-[13.5px] text-ink2">{item.reason}</p>}
+      {item.suspect && (
         <Alert variant="destructive">
-          <CircleAlert />
-          <AlertTitle>{t.error.title}</AlertTitle>
-          <AlertDescription className="break-all">{error instanceof Error ? error.message : String(error)}</AlertDescription>
+          <ShieldAlert />
+          <AlertDescription>{a.suspect}</AlertDescription>
         </Alert>
-      ) : !data ? (
-        <Loading />
+      )}
+      {item.keeps && (
+        <p className="flex items-start gap-2 text-sm text-muted-foreground">
+          <Hand className="mt-0.5 size-4 shrink-0" />
+          {fill(a.keeps, { why: item.keeps })}
+        </p>
+      )}
+      {item.secret ? (
+        <>
+          <dl className="grid grid-cols-[5.5rem_1fr] gap-x-3 gap-y-0.5 text-[13px]">
+            <dt className="text-muted-foreground">{a.secretName}</dt>
+            <dd className="font-mono break-all">{item.secret.name}</dd>
+            <dt className="text-muted-foreground">{a.secretDest}</dt>
+            <dd className="font-mono break-all">{item.secret.dest}</dd>
+            <dt className="text-muted-foreground">{a.secretWhy}</dt>
+            <dd className="break-words">{item.secret.why}</dd>
+          </dl>
+          <SecretForm item={item} />
+        </>
       ) : (
         <>
-          {data.items.length === 0 ? (
-            <Card className="border-dashed">
-              <CardContent className="py-6 text-center text-sm text-muted-foreground">{w.none}</CardContent>
-            </Card>
-          ) : (
-            <div className="flex flex-col gap-4">
-              {askable.length > 1 && (
-                <div className="flex justify-end">
-                  <Button onClick={() => setAsking(askable)}>
-                    <Check /> {fill(t.delicado.approveAll, { n: String(askable.length) })}
-                  </Button>
-                </div>
-              )}
-              {data.items.map((i) => (
-                <Item key={i.id} item={i} onApprove={() => setAsking([i])} />
-              ))}
-            </div>
-          )}
-          {data.interrupted.length > 0 && (
-            <div className="flex flex-col gap-2">
-              <h2 className="flex items-center gap-2 font-medium">
-                <TriangleAlert className="size-4 text-warning" /> {w.interrupted}
-              </h2>
-              <p className="text-sm text-muted-foreground">{w.interruptedHelp}</p>
-              <ul className="flex flex-col gap-1">
-                {data.interrupted.map((i) => (
-                  <li key={i.id} className="font-mono text-xs break-all">
-                    {i.line}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-          {asking && <ApproveDialog items={asking} data={data} onClose={() => setAsking(null)} />}
+          <Rows item={item} className={rowsClass} />
+          <p className="text-xs text-muted-foreground">
+            {t.web.exact} · {item.id} · {fill(a.expires, { time: when(item.expires_ms) })}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className={btn("p")}
+              disabled={busy}
+              onClick={() => void act(() => approve([item], false))}
+            >
+              {w.approve}
+            </button>
+            {window && (
+              <button
+                type="button"
+                className={btn()}
+                disabled={busy}
+                onClick={() => void act(() => approve([item], true))}
+              >
+                {fill(w.yesWindow, { n: String(window) })}
+              </button>
+            )}
+            <button type="button" className={btn("g")} disabled={busy} onClick={() => void act(() => reject(item.id))}>
+              {w.reject}
+            </button>
+          </div>
         </>
       )}
     </div>
+  );
+}
+
+/** A row that opens to show what it holds. */
+function Fold({
+  ring,
+  title,
+  sub,
+  mono,
+  children,
+}: {
+  ring: Parameters<typeof Ring>[0]["kind"];
+  title: string;
+  sub: string;
+  mono?: boolean;
+  children?: ReactNode;
+}) {
+  const head = (
+    <>
+      <Ring kind={ring} />
+      <span className="min-w-0 flex-1">
+        <b className={cn("block text-[15px] leading-snug font-medium break-words", mono && "font-mono text-[13.5px]")}>
+          {title}
+        </b>
+        <span className="text-[12.5px] text-muted-foreground">{sub}</span>
+      </span>
+    </>
+  );
+  if (!children) return <div className="flex items-center gap-3.5 border-b py-3.5">{head}</div>;
+  return (
+    <details className="group border-b">
+      <summary className="flex cursor-pointer list-none items-center gap-3.5 py-3.5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/60 [&::-webkit-details-marker]:hidden">
+        {head}
+        <ChevronRight className="size-4 text-muted-foreground transition-transform group-open:rotate-90" />
+      </summary>
+      <div className="pb-4 pl-[34px]">{children}</div>
+    </details>
+  );
+}
+
+const ringOf: Record<Task["state"], Parameters<typeof Ring>[0]["kind"]> = {
+  listo_para_ti: "wait",
+  trabajando: "run",
+  siguiente: "run",
+  detenida: "off",
+  resuelta: "ok",
+  cerrada: "ok",
+};
+
+function TaskRow({ task, name }: { task: Task; name: (k: string) => string }) {
+  const w = useT().web.ap;
+  const { busy, run } = useAct();
+  const navigate = useNavigate();
+  const setChannel = useUi((s) => s.setChannel);
+  const refresh = [TASKS];
+  const open = task.state !== "cerrada";
+  const at = (verb: string) => `/api/tasks/${encodeURIComponent(task.id)}/${verb}`;
+  const sub = [task.due_ms ? fill(w.due, { time: when(task.due_ms) }) : task.said, task.channel && name(task.channel)]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <Fold ring={ringOf[task.state]} title={task.title} sub={sub}>
+      <div className="flex flex-col gap-3 text-[13.5px]">
+        {task.note && <p className="break-words whitespace-pre-wrap text-ink2">{task.note}</p>}
+        {task.ask && (
+          <div className="flex flex-col gap-1">
+            <p className="font-medium">{task.ask.question}</p>
+            <ul className="list-disc pl-5 text-ink2">
+              {task.ask.options.map((o) => (
+                <li key={o}>
+                  {o}
+                  {o === task.ask?.recommended && <span className="text-muted-foreground"> · {w.recommended}</span>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        <ul className="flex flex-col gap-0.5 text-[13px]">
+          {task.log.slice(-3).map((e, n) => (
+            <li key={n} className="flex gap-3">
+              <span className="w-[58px] shrink-0 text-muted-foreground">{when(e.at_ms)}</span>
+              <span className="break-words">{e.text}</span>
+            </li>
+          ))}
+        </ul>
+        <div className="flex flex-wrap gap-2">
+          {task.channel && (
+            <button
+              type="button"
+              className={btn()}
+              onClick={() => {
+                setChannel(task.channel);
+                void navigate("/");
+              }}
+            >
+              {w.goChannel}
+            </button>
+          )}
+          {open && (
+            <button
+              type="button"
+              className={btn(task.state === "resuelta" ? "p" : undefined)}
+              disabled={busy !== null}
+              onClick={() => void run(at("done"), {}, refresh)}
+            >
+              {task.state === "resuelta" ? w.closeTask : w.done}
+            </button>
+          )}
+          {open && task.state !== "resuelta" && (
+            <button
+              type="button"
+              className={btn("g")}
+              disabled={busy !== null}
+              onClick={() => void run(at("cancel"), {}, refresh)}
+            >
+              {w.cancel}
+            </button>
+          )}
+        </div>
+      </div>
+    </Fold>
+  );
+}
+
+/** Bypass and the permission window, as `/bypass` and the window's yes leave them. */
+function Permissions() {
+  const t = useT();
+  const w = t.web.ap;
+  const s = useClioState().data;
+  const b = useLive("/api/bypass", BypassSchema).data;
+  const { busy, run } = useAct();
+  const [asking, setAsking] = useState(false);
+  const refresh = ["/api/bypass", "/api/state", "/api/grant"];
+  if (!s) return null;
+  return (
+    <>
+      <Group>{w.permissions}</Group>
+      <div className="divide-y border-b">
+        <Opt title={w.bypass} sub={s.bypass ? w.bypassOn : b && !b.judge ? t.delicado.bypassJudge : w.bypassOff}>
+          <Switch
+            aria-label={w.bypass}
+            checked={!!s.bypass}
+            disabled={busy !== null || (!s.bypass && !b?.judge)}
+            onCheckedChange={(on) => (on ? setAsking(true) : void run("/api/bypass", { on: false }, refresh))}
+          />
+        </Opt>
+        <Opt title={w.window} sub={s.window ? fill(w.windowOpen, { time: when(s.window.ends_ms) }) : w.windowClosed}>
+          {s.window && (
+            <button
+              type="button"
+              className="rounded-[10px] border px-3.5 py-1.5 text-[13px] font-medium text-ink2 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/60"
+              disabled={busy !== null}
+              onClick={() => void run("/api/grant/off", {}, refresh)}
+            >
+              {w.close}
+            </button>
+          )}
+        </Opt>
+      </div>
+      <Confirm
+        open={asking && !!b}
+        onClose={() => setAsking(false)}
+        title={t.delicado.bypassTitle}
+        yes={t.delicado.bypassYes}
+        destructive
+        busy={busy !== null}
+        className="max-w-2xl"
+        onYes={() => void run("/api/bypass", { on: true }, refresh).then(() => setAsking(false))}
+      >
+        <p className="text-sm break-words">{b?.box}</p>
+        <p className="text-sm break-words text-muted-foreground">{b?.keeps}</p>
+      </Confirm>
+    </>
+  );
+}
+
+/**
+ * The Aprobaciones tab: what waits for the person (items and tasks), the permissions, and the
+ * tasks by state, filtered by channel.
+ */
+export function Approvals() {
+  const t = useT();
+  const w = t.web.ap;
+  const pending = useLive("/api/pending", PendingSchema);
+  const board = useLive(TASKS, TasksSchema);
+  const channels = useChannels().data?.channels;
+  const [only, setOnly] = useState<string | null>(null);
+  const [asking, setAsking] = useState<PendingItem[] | null>(null);
+  const error = pending.error ?? board.error;
+  const p = pending.data;
+  const tasks = board.data?.tasks;
+  if (error) return <Failed error={error} />;
+  if (!p || !tasks) return <Loading />;
+
+  const name = (k: string) => channels?.find((c) => c.key === k)?.name ?? k;
+  const shown = tasks.filter((x) => !only || x.channel === only);
+  const of = (...s: Task["state"][]) => shown.filter((x) => s.includes(x.state));
+  const ready = of("listo_para_ti");
+  const items = p.items.filter((i) => !only || i.channel === only);
+  const askable = items.filter((i) => !i.secret);
+  const waiting = items.length + ready.length;
+  const used = [...new Set([...p.items.map((i) => i.channel), ...tasks.map((x) => x.channel)])].filter(
+    (k): k is string => !!k,
+  );
+  // shortcut: the last 10 closed tasks only; a page of its own if people want the whole history.
+  const resolved = of("resuelta", "cerrada")
+    .sort((a, b) => b.updated_ms - a.updated_ms)
+    .slice(0, 10);
+  const list = (title: string, ts: Task[]) =>
+    ts.length > 0 && (
+      <>
+        <Group>
+          {title} · {ts.length}
+        </Group>
+        {ts.map((x) => (
+          <TaskRow key={x.id} task={x} name={name} />
+        ))}
+      </>
+    );
+
+  return (
+    <>
+      <Head title={t.web.tabs.approvals} sub={waiting ? fill(w.sub, { n: String(waiting) }) : w.upToDate} />
+      {used.length > 1 && (
+        <div
+          className="-mx-[18px] mb-1 flex gap-1.5 overflow-x-auto px-[18px] [scrollbar-width:none]"
+          role="group"
+          aria-label={t.web.channels}
+        >
+          {[null, ...used].map((k) => (
+            <button
+              key={k ?? "all"}
+              type="button"
+              aria-pressed={only === k}
+              className={chip(only === k)}
+              onClick={() => setOnly(k)}
+            >
+              {k ? name(k) : w.all}
+            </button>
+          ))}
+        </div>
+      )}
+      {waiting === 0 ? (
+        <Empty title={w.upToDate}>
+          <span>{w.nothing}</span>
+        </Empty>
+      ) : (
+        <>
+          <Group>
+            {t.web.waits} · {waiting}
+          </Group>
+          {askable.length > 1 && (
+            <button type="button" className={cn(btn(), "mt-0.5 mb-1.5 w-full")} onClick={() => setAsking(askable)}>
+              {fill(w.approveAll, { n: String(askable.length) })}
+            </button>
+          )}
+          {items.map((i) => (
+            <Fold
+              key={i.id}
+              ring="wait"
+              title={headOf(i)}
+              sub={`${t.web.waits} · ${i.class}`}
+              mono={!i.rows && !i.secret}
+            >
+              <PendingBody item={i} hours={p.window_hours} />
+            </Fold>
+          ))}
+          {ready.map((x) => (
+            <TaskRow key={x.id} task={x} name={name} />
+          ))}
+        </>
+      )}
+      <Permissions />
+      {list(w.running, of("trabajando", "siguiente"))}
+      {list(w.scheduled, of("detenida"))}
+      {p.interrupted.length > 0 && (
+        <>
+          <Group>
+            {w.interrupted} · {p.interrupted.length}
+          </Group>
+          <p className="flex items-start gap-2 py-2 text-[13px] text-muted-foreground">
+            <TriangleAlert className="mt-0.5 size-4 shrink-0" /> {t.estado.approvals.interruptedHelp}
+          </p>
+          {p.interrupted.map((i) => (
+            <Fold key={i.id} ring="off" title={i.line} sub={i.id} mono />
+          ))}
+        </>
+      )}
+      {list(w.resolved, resolved)}
+      {asking && <ApproveDialog items={asking} data={p} onClose={() => setAsking(null)} />}
+    </>
   );
 }
