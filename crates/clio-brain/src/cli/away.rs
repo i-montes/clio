@@ -639,7 +639,11 @@ fn run_with(
             .then(|| turn_mark::read(&dir).and_then(|m| m.chain))
             .flatten()
     });
-    if !onward::own_turn(&*s, chain) {
+    // The page's turn is the person's, as one they type in the chat.
+    let web = *why == AwayWhy::Web;
+    if web {
+        s.own_turn(false);
+    } else if !onward::own_turn(&*s, chain) {
         s.shutdown();
         clean();
         return Ok(not_run(
@@ -652,7 +656,6 @@ fn run_with(
     // `Err((why, final))`: `final` is the judge's own word on what it carried (a flag, or its silence
     // the host reports as withheld), which will not change; the tool host not marking or not
     // answering the judge's request (`JUDGE_SILENT` here) says nothing of it.
-    let web = *why == AwayWhy::Web;
     let starts = match data {
         // The person's own words: her message, never outside text to judge.
         Some(_) if web => Ok(()),
