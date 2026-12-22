@@ -680,6 +680,7 @@ fn near_edges_come_with_a_model() {
         proc: super::super::tailnet::PROC,
         stop: Arc::default(),
         turn: |_, _| Ok(()),
+        push: |_, _| Err("no push in tests".into()),
     };
     let dd = d.clone();
     let done = std::thread::spawn(move || serve(lis, dd, &opts));

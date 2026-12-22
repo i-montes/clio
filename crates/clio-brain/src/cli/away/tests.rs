@@ -2560,7 +2560,7 @@ fn a_notifier_that_never_answers_does_not_hold_the_run() {
     std::fs::write(&tool, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
     std::fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let began = Instant::now();
-    notify(Some(&tool), WAITS);
+    notify(&dirs_in(t.path()), "r1", Some(&tool), WAITS);
     assert!(
         began.elapsed() < Duration::from_secs(8),
         "{:?}",

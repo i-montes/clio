@@ -588,7 +588,7 @@ Plan: [`docs/plans/fase-2.md`](plans/fase-2.md). La lista se escribió antes del
 
 ### Bus de eventos y push
 
-- [ ] **444** Web Push hacia la persona cuando la PWA está en segundo plano
+- [x] **444** Web Push hacia la persona cuando la PWA está en segundo plano
 - [ ] **445** Push sin contenido: solo «tienes algo pendiente» (S-35)
 - [ ] **446** prueba: inspeccionar los payloads de push, sin datos (S-35)
 - [ ] **447** La información sensible nunca en la pantalla de bloqueo ni en el push

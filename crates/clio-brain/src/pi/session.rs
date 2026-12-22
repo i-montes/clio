@@ -499,6 +499,9 @@ pub struct ToolhostOpts<'a> {
     /// the desktop notifier the brain found, and the desktop's bus variables it runs with (the tool
     /// host starts with an empty environment, so it cannot find either by itself).
     pub notify: Option<(&'a Path, &'a [(String, String)])>,
+    /// With `notify`: the page's folder (`--notify-web`), where what is for a person who writes
+    /// from the page goes.
+    pub notify_web: Option<&'a Path>,
     /// The person's conversation (`clio toolhost --suggestions <file>`, S-85): where `suggest` keeps
     /// the ideas it leaves them (`<data>/suggestions.json`).
     pub suggestions: Option<&'a Path>,
@@ -569,6 +572,7 @@ pub fn flags(opts: &ToolhostOpts<'_>) -> Vec<std::ffi::OsString> {
         scope,
         wakes,
         notify,
+        notify_web,
         suggestions,
         channel,
         ..
@@ -631,6 +635,9 @@ pub fn flags(opts: &ToolhostOpts<'_>) -> Vec<std::ffi::OsString> {
     }
     if let Some((program, env)) = notify {
         cmd.arg("--notify").arg(program);
+        if let Some(web) = notify_web {
+            cmd.arg("--notify-web").arg(web);
+        }
         for (k, v) in env {
             cmd.arg("--notify-env").arg(format!("{k}={v}"));
         }

@@ -1,0 +1,25 @@
+// Added to the page's service worker (`workbox.importScripts`): a notification of Clio's that came
+// by Web Push (`cli/web/push.rs`), with the page closed or not looked at. Tapped, it opens its channel.
+self.addEventListener("push", (e) => {
+  let n = {};
+  try {
+    n = e.data.json();
+  } catch {
+    // Shown anyway: a browser takes the permission away from a push that shows nothing.
+  }
+  const icon = "/icons/icon-192.png";
+  const o = { body: n.text || "", icon, data: { channel: n.channel || "principal" } };
+  e.waitUntil(self.registration.showNotification(n.name || "Clio", o));
+});
+
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  const { channel } = e.notification.data;
+  e.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(async ([page]) => {
+      if (!page) return self.clients.openWindow(`/?c=${encodeURIComponent(channel)}`);
+      page.postMessage({ channel });
+      return page.focus();
+    }),
+  );
+});

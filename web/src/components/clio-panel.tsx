@@ -10,6 +10,7 @@ import { usd, when } from "../lib/format";
 import { cn } from "../lib/utils";
 import { type Theme, useUi } from "../store/ui";
 import { Enso, focus, Group, Opt, press } from "./design";
+import { PushSwitch } from "./notices";
 import { Share } from "./share";
 import { Dialog } from "./ui/dialog";
 
@@ -157,6 +158,10 @@ export function ClioPanel({ open, onClose, onStop }: { open: boolean; onClose: (
           </section>
         </>
       )}
+      <section>
+        <Group>{t.web.push.group}</Group>
+        <Box>{open && <PushSwitch />}</Box>
+      </section>
       <section>
         <Group>{w.theme}</Group>
         <div className="flex rounded-[10px] bg-soft p-[3px]" role="group" aria-label={w.theme}>

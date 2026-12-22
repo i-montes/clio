@@ -839,6 +839,7 @@ impl SessionSource for LocalSource {
             crate::cli::away::notify_path(),
             crate::cli::away::notify_env(),
         );
+        let web = d.data.join("web");
         let suggestions = crate::cli::suggestions::file(d);
         let toolhost = Toolhost::start(
             &exe,
@@ -866,6 +867,7 @@ impl SessionSource for LocalSource {
                     away_keeps: &cfg.away.keeps,
                     wakes: Some((wakes.as_path(), away_off.as_path())),
                     notify: Some((notify_program.as_path(), notify_env.as_slice())),
+                    notify_web: Some(web.as_path()),
                     suggestions: Some(suggestions.as_path()),
                     channel: Some(&channel),
                     skills: skills.as_deref(),
@@ -4778,6 +4780,7 @@ pub(crate) mod tests {
         ];
         let all = ToolhostOpts {
             notify: Some((program, &env)),
+            notify_web: Some(Path::new("/d/web")),
             ..ToolhostOpts::default()
         };
         let args = |src: &LocalSource, host: bool| -> Vec<String> {
@@ -4797,6 +4800,7 @@ pub(crate) mod tests {
                 })
                 && a.windows(2)
                     .any(|p| p == ["--notify-env", "XDG_RUNTIME_DIR=/run/user/1"])
+                && a.windows(2).any(|p| p == ["--notify-web", "/d/web"])
         };
         assert!(has(&args(&LocalSource::new(d.clone()), true)), "a chat");
         assert!(

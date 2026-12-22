@@ -57,6 +57,7 @@ fn serve_with(d: &Dirs, turn: chat::Start) -> Running {
         proc: tailnet::PROC,
         stop: Arc::default(),
         turn,
+        push: |_, _| Err("no push in tests".into()),
     };
     let dd = d.clone();
     let done = std::thread::spawn(move || serve(l, dd, &opts));

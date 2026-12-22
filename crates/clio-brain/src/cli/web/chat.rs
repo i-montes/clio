@@ -87,6 +87,10 @@ struct State {
     /// The `seq` of the `turn_start` of the turn running now (0: none).
     #[serde(default)]
     open: u64,
+    /// The person's last words in the channel came from the page: Clio notifies them there
+    /// (`clio_toolhost::notify::on_page` reads it).
+    #[serde(default)]
+    page: bool,
 }
 
 /// What a turn took from the queue (none, for a turn the terminal started).
@@ -195,6 +199,7 @@ pub(crate) fn take(d: &Dirs, key: &str) -> Res<Option<Taken>> {
         trim(d, key);
         let turn = s.next_turn.max(1);
         s.next_turn = turn + 1;
+        s.page = true;
         let t = Taken {
             turn,
             queued: std::mem::take(&mut s.queue),
@@ -224,6 +229,7 @@ pub(crate) fn begin(d: &Dirs, key: &str, text: &str) -> Res<Taken> {
         s.next_turn = turn + 1;
         let mut ev = json!({"kind": "turn_start", "turn": turn, "client_ids": []});
         if !text.trim().is_empty() {
+            s.page = false;
             ev["text"] = json!(text);
         }
         append(d, key, s, ev)?;

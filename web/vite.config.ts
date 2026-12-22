@@ -41,6 +41,8 @@ export default defineConfig({
         ],
       },
       workbox: {
+        // Clio's notifications (`public/push-sw.js`).
+        importScripts: ["/push-sw.js"],
         globPatterns: ["**/*.{js,css,html,png,svg,webmanifest}"],
         navigateFallback: "/index.html",
         // The API is never cached: without `clio web` the page says to open it.

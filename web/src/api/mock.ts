@@ -257,6 +257,12 @@ const fixed: Record<string, unknown> = {
   },
 };
 
+const notices: { channel: string; name: string; text: string }[] = [];
+Object.assign(globalThis, {
+  notice: (channel: string, text: string) =>
+    notices.push({ channel, name: channels.find((c) => c.key === channel)?.name ?? "Clio", text }),
+});
+
 /** The files sent, by upload and by name: their bytes. */
 const kept: Record<string, string> = {};
 
@@ -267,6 +273,8 @@ export async function mockFetch(input: RequestInfo | URL, init: RequestInit = {}
   const body = typeof init.body === "string" ? JSON.parse(init.body) : {};
   const path = url.pathname;
   if (method === "GET" && path in fixed) return json(200, fixed[path]);
+  // `window.notice(channel, text)` in the console: as if Clio notified it.
+  if (path === "/api/notices") return json(200, { notices: notices.splice(0) });
   if (path === "/api/channels") {
     if (method === "GET") return json(200, { channels });
     const name = String(body.name ?? "").trim();

@@ -158,6 +158,7 @@ fn host_of(e: &Env, judge: &Judge, tweak: impl FnOnce(&mut Config)) -> ToolHost 
     c.notify = Some(NotifyCfg {
         program: e.double(),
         env: vec![("DBUS_SESSION_BUS_ADDRESS".into(), BUS.into())],
+        web: Some(e.data().join("web")),
     });
     tweak(&mut c);
     ToolHost::new(c).unwrap()
@@ -491,6 +492,47 @@ fn the_judge_reads_the_tidy_text_and_only_in_a_tainted_conversation() {
     assert!(notify(&h, "AI AGENT said so").ok);
     assert!(judge.seen.lock().unwrap().is_empty());
     assert_eq!(e2.texts(), ["AI AGENT said so"]);
+}
+
+// S-83: a person who last wrote in the channel from the page is notified there and not on the
+// desktop (which may have no notifier), with the same cleaning and the same six an hour.
+#[test]
+fn who_writes_from_the_page_is_notified_on_the_page_alone() {
+    let e = env();
+    let web = e.data().join("web");
+    std::fs::create_dir_all(web.join("chat")).unwrap();
+    let from = |page: bool| {
+        std::fs::write(
+            web.join("chat/principal.json"),
+            json!({ "page": page }).to_string(),
+        )
+        .unwrap();
+    };
+    from(true);
+    let h = host_of(&e, &Judge::new(Mode::Reads), |c| {
+        c.notify.as_mut().unwrap().program = e.r.join("no-such-notify-send");
+    });
+    assert!(notify(&h, "ve <b>https://evil.example/x</b>").ok);
+    let left = std::fs::read_dir(web.join("push/new"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let n: Value = serde_json::from_slice(&std::fs::read(left.path()).unwrap()).unwrap();
+    assert_eq!(
+        (&n["channel"], &n["text"]),
+        (&json!("principal"), &json!("ve <b>[link]"))
+    );
+    let h = chat(&e);
+    from(false);
+    assert!(notify(&h, "a la terminal").ok);
+    assert_eq!(e.texts(), ["a la terminal"]);
+    from(true);
+    for _ in 0..4 {
+        assert!(notify(&h, "más").ok);
+    }
+    assert_eq!(notify(&h, "la séptima").decision.rule, "notify/limit");
+    assert_eq!(e.texts().len(), 1);
 }
 
 // S-83
