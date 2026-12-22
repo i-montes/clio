@@ -601,6 +601,7 @@ fn start_on(d: &Dirs, tailnet: Option<tailnet::Run>, stop: Arc<AtomicBool>) -> R
         proc: FAKE_PROC,
         stop,
         turn: |_, _| Ok(()),
+        push: |_, _| Err("no push in tests".into()),
     };
     let d = d.clone();
     let done = std::thread::spawn(move || serve(l, d, &opts));

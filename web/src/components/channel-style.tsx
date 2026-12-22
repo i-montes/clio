@@ -68,11 +68,13 @@ export const ICONS: Record<string, LucideIcon> = {
 
 /** The colours in their order on the dialog (two rows of five); each is `.ch-<key>` in the CSS. */
 export const COLORS = ["pink", "rose", "peach", "orange", "mustard", "green", "teal", "slate", "blue", "lilac"] as const;
-export type ChannelColor = (typeof COLORS)[number];
 
-/** `.ch-<key>` sets `--ch`; none: the ink. Only names of the set become a class. */
+/** `.ch-<key>` sets `--ch`; none: the ink. Only names of the set, and `main`, become a class. */
 export const colorClass = (color?: string | null) =>
-  color && (COLORS as readonly string[]).includes(color) ? `ch-${color}` : "ch-none";
+  color && [...COLORS, "main"].includes(color) ? `ch-${color}` : "ch-none";
+
+/** A channel's colour: the main chat's is Clio's own. */
+export const colorOf = (c?: { main: boolean; color?: string | null }) => (c?.main ? "main" : c?.color);
 
 /** A channel's icon on its tile, in its colour: `#` when it has none. */
 export function ChannelIcon({

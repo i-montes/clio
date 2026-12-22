@@ -1,4 +1,6 @@
 @import "tailwindcss";
+/* The last build is not read for class names: its old ones would come back in the next. */
+@source not "../dist";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -23,8 +25,13 @@
   --success: #4f7d5b;
   --brand: oklch(0.769 0.188 70);
   --border: #e9ecec;
+  --control: #e9ecec;
   --ring: #8a9094;
   --sidebar: #f6f7f7;
+  --bubble: #f1f2f2;
+  /* What the pointer is on, and what is chosen: a wash of the ink, so it shows on any layer. */
+  --hover: color-mix(in srgb, var(--foreground) 7%, transparent);
+  --chosen: color-mix(in srgb, var(--foreground) 11%, transparent);
   --ink2: #4a4f53;
   --seal: #c8442c;
   --blue: #6b8fb5;
@@ -32,29 +39,34 @@
   --shade: #0000000f;
 }
 
+/* Dark is a set of neutral greys, each layer told from the one under it: the page, the bar at the
+   left, a card, what Clio says. Small text keeps 5:1 or more on all of them (AA asks 4.5:1), and
+   `--control`, the edge of what is typed in or pressed, 3:1 (WCAG 1.4.11). */
 .dark {
-  --background: #121415;
-  --foreground: #f2f3f3;
-  --card: #171a1c;
-  --card-foreground: #f2f3f3;
-  --primary: #f2f3f3;
-  --primary-foreground: #121415;
-  --secondary: #212528;
-  --secondary-foreground: #c3c8cb;
-  --muted: #212528;
-  --muted-foreground: #8f969b;
-  --accent: #212528;
-  --accent-foreground: #f2f3f3;
-  --destructive: #ef6a50;
-  --warning: oklch(0.769 0.188 70);
-  --success: #7fb58d;
-  --border: #272b2e;
-  --ring: #7f868b;
-  --sidebar: #171a1c;
-  --ink2: #c3c8cb;
-  --seal: #ef6a50;
-  --blue: #7fa6cc;
-  --glass: #121415b3;
+  --background: #191919;
+  --foreground: #f5f5f4;
+  --card: #262626;
+  --card-foreground: #f5f5f4;
+  --primary: #f5f5f4;
+  --primary-foreground: #191919;
+  --secondary: #363636;
+  --secondary-foreground: #dededc;
+  --muted: #363636;
+  --muted-foreground: #b4b4b2;
+  --accent: #363636;
+  --accent-foreground: #f5f5f4;
+  --destructive: #ff9d88;
+  --warning: oklch(0.82 0.16 75);
+  --success: #9dd6ac;
+  --border: #3a3a3a;
+  --control: #828282;
+  --ring: #c4c4c2;
+  --sidebar: #1f1f1f;
+  --bubble: #303030;
+  --ink2: #dededc;
+  --seal: #ff9d88;
+  --blue: #a8cbee;
+  --glass: #262626e6;
   --shade: #00000066;
 }
 
@@ -80,8 +92,12 @@
   --color-success: var(--success);
   --color-brand: var(--brand);
   --color-border: var(--border);
+  --color-control: var(--control);
   --color-ring: var(--ring);
   --color-sidebar: var(--sidebar);
+  --color-bubble: var(--bubble);
+  --color-hover: var(--hover);
+  --color-chosen: var(--chosen);
   --color-soft: var(--muted);
   --color-ink2: var(--ink2);
   --color-seal: var(--seal);
@@ -100,6 +116,10 @@
   }
   html.dark {
     color-scheme: dark;
+  }
+  /* Tailwind leaves a button with the arrow. */
+  :is(button, summary, [role="button"]):not(:disabled) {
+    cursor: pointer;
   }
   body {
     @apply bg-background text-foreground antialiased;
@@ -127,6 +147,8 @@
    it. Without one, the ink on the soft grey. In a layer, so a utility still wins over them. */
 @layer components {
   .ch-none { --ch: var(--ink2); }
+  /* The main chat has Clio's own colour. */
+  .ch-main { --ch: var(--brand); }
   .ch-pink { --ch: #e0607e; }
   .ch-rose { --ch: #ee9bb0; }
   .ch-peach { --ch: #f2a68a; }
@@ -147,6 +169,18 @@
   .ch-dot {
     background: var(--ch);
   }
+  /* The person's message, in the channel's colour: its hue at one lightness, so the text reads the
+     same on every one. A channel with none: a grey-blue. */
+  .ch-bubble {
+    background: oklch(from var(--ch) 0.92 min(c, 0.05) h);
+  }
+  .dark .ch-bubble {
+    background: oklch(from var(--ch) 0.33 min(c, 0.1) h);
+  }
+  .ch-none.ch-bubble { --ch: #7c8b9a; }
+  .dark .ch-tile {
+    color: color-mix(in srgb, var(--ch) 88%, white);
+  }
 }
 
 /* The memory's map. Colours live here, never in style attributes: the CSP takes no inline
@@ -158,7 +192,7 @@
   background: radial-gradient(circle at 50% 40%, #ffffff 0%, var(--background) 70%);
 }
 .map-dark {
-  background: radial-gradient(circle at 50% 40%, #1d1a18 0%, var(--background) 70%);
+  background: radial-gradient(circle at 50% 40%, #262626 0%, var(--background) 70%);
 }
 .memory-loading {
   background-image: radial-gradient(var(--border) 1.5px, transparent 1.5px);
@@ -217,4 +251,7 @@
 .relation-chip {
   color: var(--rel, var(--muted-foreground));
   background: color-mix(in oklab, var(--rel, var(--muted-foreground)) 14%, transparent);
+}
+.dark .relation-chip {
+  color: color-mix(in oklab, var(--rel, var(--muted-foreground)) 55%, white);
 }

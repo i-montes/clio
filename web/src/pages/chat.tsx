@@ -1,16 +1,18 @@
-import { ArrowDown, ArrowUp, Square, Wrench } from "lucide-react";
+import { ArrowDown, ArrowUp, Paperclip, SlidersHorizontal, Square, Wrench } from "lucide-react";
 import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import useSWR from "swr";
 
-import { events, readMessages, send, stop } from "../api/channels";
+import { events, readMessages, send, stop, useChannels } from "../api/channels";
 import { useLive } from "../api/client";
 import type { Msg } from "../api/contract";
 import { PendingSchema } from "../api/schemas";
-import { focus } from "../components/design";
+import { AttachedRow, SentFiles, useAttached } from "../components/attach";
+import { colorClass, colorOf } from "../components/channel-style";
+import { focus, press } from "../components/design";
 import { OptionsSheet } from "../components/options";
 import { toast } from "../components/ui/toast";
 import { useT } from "../i18n";
-import { apply, current, type Item, lastSeq } from "../lib/chat";
+import { apply, current, filesOf, type Item, lastSeq } from "../lib/chat";
 import { when } from "../lib/format";
 import { markdown } from "../lib/markdown";
 import { cn } from "../lib/utils";
@@ -18,20 +20,15 @@ import { useUi } from "../store/ui";
 import { headOf, PendingBody } from "./approvals";
 import { Failed } from "./state/tabs";
 
-/** An approval card of the chat: the item whole from `/api/pending`, answered here or anywhere. */
+/** An approval card of the chat: the item whole from `/api/pending`, answered here or anywhere;
+ * nothing once it no longer waits. */
 function Card({ id }: { id: string }) {
   const t = useT().web;
   const { data } = useLive("/api/pending", PendingSchema);
   const item = data?.items.find((i) => i.id === id);
-  if (!data) return null;
-  if (!item)
-    return (
-      <div className="my-1 rounded-[18px] border bg-sidebar p-4 text-sm text-ink2">
-        {t.noLonger} · <span className="font-mono text-xs">{id}</span>
-      </div>
-    );
+  if (!data || !item) return null;
   return (
-    <div className="my-1 rounded-[18px] border bg-background p-4 shadow-[0_6px_24px_var(--shade)]">
+    <div className="mt-1 mb-6 rounded-[18px] border bg-card p-4 shadow-[0_6px_24px_var(--shade)]">
       <p className="mb-2.5 flex items-center gap-2 text-[13px] font-semibold text-seal">
         <span className="size-2 rounded-full bg-seal" aria-hidden="true" />
         {t.waits}
@@ -43,7 +40,7 @@ function Card({ id }: { id: string }) {
   );
 }
 
-function Line({ m }: { m: Item }) {
+function Line({ m, channel, color }: { m: Item; channel: string; color?: string | null }) {
   const t = useT().web;
   if (m.role === "separator")
     return <p className="mt-0.5 mb-[18px] text-center text-xs text-muted-foreground">{m.text || (m.ts ? when(m.ts) : "")}</p>;
@@ -63,18 +60,23 @@ function Line({ m }: { m: Item }) {
         {m.text}
       </p>
     );
-  if (m.role === "card") return <div className="mb-5">{m.card && <Card id={m.card.pending_id} />}</div>;
-  if (m.role === "person")
+  if (m.role === "card") return m.card ? <Card id={m.card.pending_id} /> : null;
+  if (m.role === "person") {
+    const { text, files } = filesOf(m.text ?? "");
     return (
       <div className="mb-5 flex flex-col items-end">
-        <div
-          className={cn(
-            "max-w-[90%] rounded-[20px_20px_6px_20px] bg-soft px-4 py-[11px] break-words whitespace-pre-wrap",
-            m.failed && "opacity-60",
-          )}
-        >
-          {m.text}
-        </div>
+        <SentFiles channel={channel} names={files} />
+        {text && (
+          <div
+            className={cn(
+              "ch-bubble max-w-[90%] rounded-[20px_20px_6px_20px] px-4 py-[11px] break-words whitespace-pre-wrap",
+              colorClass(color),
+              m.failed && "opacity-60",
+            )}
+          >
+            {text}
+          </div>
+        )}
         {m.client_id && (m.failed || m.turn === undefined) && (
           <span className={cn("mt-1 px-1 text-[11px]", m.failed ? "text-seal" : "text-muted-foreground")}>
             {m.failed ? t.notSent : t.queued}
@@ -82,7 +84,12 @@ function Line({ m }: { m: Item }) {
         )}
       </div>
     );
-  return <div className="mb-5 break-words">{markdown(m.text ?? "")}</div>;
+  }
+  return (
+    <div className="mb-5 w-fit max-w-full rounded-[20px_20px_20px_6px] bg-bubble px-4 py-[11px] break-words md:max-w-[90%]">
+      {markdown(m.text ?? "")}
+    </div>
+  );
 }
 
 /** One channel's conversation: its messages, the running turn as it comes, and the composer. */
@@ -98,6 +105,13 @@ function Conversation({ channel }: { channel: string }) {
   const [draft, setDraft] = useState("");
   const [far, setFar] = useState(false);
   const [options, setOptions] = useState(false);
+  const color = colorOf(useChannels().data?.channels.find((c) => c.key === channel));
+  const { files, setFiles, add, remove } = useAttached(channel);
+  const [over, setOver] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  const names = files.flatMap((f) => f.name ?? []);
+  // All of them up: one still going, or refused, holds the message until it ends or is taken out.
+  const can = names.length === files.length && (!!draft.trim() || names.length > 0);
   const box = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const live = useRef({ after: null as number | null, running: false, sent: 0 });
@@ -178,19 +192,22 @@ function Conversation({ channel }: { channel: string }) {
 
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
-    const text = draft.trim();
-    if (!text) return;
+    if (!can) return;
+    const words = draft.trim();
+    const text = [words, names.map((n) => `[File: /Adjuntos/${n}]`).join("\n")].filter(Boolean).join("\n\n");
     const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     setDraft("");
+    setFiles([]);
     stick.current = true;
     setExtra((x) => [...x, { id: `local:${id}`, role: "person", text, ts: Date.now(), client_id: id }]);
     live.current.sent = Date.now();
     try {
-      await send(channel, text, id);
+      await send(channel, words, id, names);
       poke.current();
     } catch (err) {
       setExtra((x) => x.filter((m) => m.id !== `local:${id}`));
-      setDraft(text);
+      setDraft(words);
+      setFiles(files);
       toast({ kind: "error", title: t.notSent, body: err instanceof Error ? err.message : String(err) });
     }
   };
@@ -214,18 +231,37 @@ function Conversation({ channel }: { channel: string }) {
     );
 
   return (
-    <div className="relative h-full">
+    <div
+      className="relative h-full"
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        setOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false);
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        setOver(false);
+        add(e.dataTransfer.files);
+      }}
+    >
       <div
         ref={box}
         onScroll={onScroll}
-        className="fade-top h-full overflow-y-auto px-3.5 pt-16 pb-[210px] [scrollbar-width:none]"
+        className={cn(
+          "fade-top h-full overflow-y-auto px-3.5 pt-16 [scrollbar-width:none] md:[scrollbar-width:thin]",
+          files.length ? "pb-[236px] md:pb-[176px]" : "pb-[164px] md:pb-[104px]",
+        )}
       >
-        <div className="mx-auto max-w-2xl text-[15px]">
+        <div className="mx-auto max-w-2xl text-[15px] md:max-w-3xl">
           {before && (
             <div className="mb-4 flex justify-center">
               <button
                 type="button"
-                className={cn("rounded-2xl border px-3 py-1 text-xs text-ink2", focus)}
+                className={cn("rounded-2xl border px-3 py-1 text-xs text-ink2", press)}
                 onClick={() => void earlier()}
               >
                 {t.older}
@@ -234,7 +270,7 @@ function Conversation({ channel }: { channel: string }) {
           )}
           {data && items.length === 0 && <p className="py-10 text-center text-sm text-muted-foreground">{t.empty}</p>}
           {items.map((m) => (
-            <Line key={m.id} m={m} />
+            <Line key={m.id} m={m} channel={channel} color={color} />
           ))}
           {typing && (
             <div className="mb-5 flex gap-[5px] py-2" role="status" aria-label={t.thinking}>
@@ -251,33 +287,68 @@ function Conversation({ channel }: { channel: string }) {
           aria-label={t.jump}
           onClick={() => box.current?.scrollTo({ top: box.current.scrollHeight, behavior: "smooth" })}
           className={cn(
-            "absolute right-4 bottom-[150px] z-10 grid size-[38px] place-items-center rounded-full border bg-background shadow-[0_4px_14px_var(--shade)]",
+            "absolute right-4 bottom-[150px] z-10 grid size-[38px] place-items-center rounded-full border bg-card shadow-[0_4px_14px_var(--shade)] transition-colors hover:bg-soft md:bottom-[88px]",
             focus,
           )}
         >
           <ArrowDown className="size-[18px]" strokeWidth={1.7} />
         </button>
       )}
-      <form onSubmit={(e) => void submit(e)} className="absolute inset-x-2.5 bottom-[82px] z-10 mx-auto max-w-2xl">
-        <div className="rounded-[22px] border bg-background px-3.5 pt-3 pb-2.5 shadow-[0_8px_28px_var(--shade)]">
-          <textarea
-            aria-label={t.write}
-            placeholder={t.write}
-            rows={1}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) void submit(e);
-            }}
-            className="block max-h-40 w-full resize-none bg-transparent px-0.5 pt-1 pb-3 outline-none [field-sizing:content] placeholder:text-muted-foreground"
-          />
-          <div className="flex items-center gap-1.5">
+      <form onSubmit={(e) => void submit(e)} className="absolute inset-x-2.5 bottom-[82px] z-10 mx-auto max-w-2xl md:bottom-4 md:max-w-3xl">
+        <input
+          ref={picker}
+          type="file"
+          multiple
+          hidden
+          onChange={(e) => {
+            add(e.target.files ?? []);
+            // The same file can be chosen again.
+            e.target.value = "";
+          }}
+        />
+        <div
+          className={cn(
+            "rounded-[22px] border bg-background px-2 py-1.5 shadow-[0_8px_28px_var(--shade)] transition-colors focus-within:border-control hover:border-control dark:bg-bubble",
+            over && "border-primary",
+          )}
+        >
+          <AttachedRow files={files} onRemove={remove} />
+          <div className="flex items-end gap-1">
+            <button
+              type="button"
+              aria-label={t.files.add}
+              title={t.files.add}
+              onClick={() => picker.current?.click()}
+              className={cn("grid size-9 shrink-0 place-items-center rounded-full text-ink2", press)}
+            >
+              <Paperclip className="size-[18px]" strokeWidth={1.7} />
+            </button>
+            <textarea
+              aria-label={t.write}
+              placeholder={over ? t.files.drop : t.write}
+              rows={1}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onPaste={(e) => {
+                // A screenshot or copied files; text copied with a picture of it stays text.
+                const pasted = e.clipboardData;
+                if (!pasted.files.length || pasted.types.includes("text/plain")) return;
+                e.preventDefault();
+                add(pasted.files);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) void submit(e);
+              }}
+              className="block max-h-40 min-w-0 flex-1 resize-none self-center bg-transparent px-1 py-1.5 outline-none [field-sizing:content] placeholder:text-muted-foreground"
+            />
             <button
               type="button"
               onClick={() => setOptions(true)}
-              className={cn("rounded-[14px] px-[11px] py-[5px] text-xs text-muted-foreground", focus)}
+              aria-label={t.options}
+              title={t.options}
+              className={cn("grid size-9 shrink-0 place-items-center rounded-full text-ink2", press)}
             >
-              {t.options}
+              <SlidersHorizontal className="size-[18px]" strokeWidth={1.7} />
             </button>
             {running ? (
               <button
@@ -285,7 +356,7 @@ function Conversation({ channel }: { channel: string }) {
                 aria-label={t.stop}
                 onClick={() => void halt()}
                 className={cn(
-                  "ml-auto grid size-9 place-items-center rounded-full bg-primary text-primary-foreground active:scale-[.92]",
+                  "grid size-9 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground transition hover:opacity-85 active:scale-[.92]",
                   focus,
                 )}
               >
@@ -295,10 +366,9 @@ function Conversation({ channel }: { channel: string }) {
             <button
               type="submit"
               aria-label={t.send}
-              disabled={!draft.trim()}
+              disabled={!can}
               className={cn(
-                "grid size-9 place-items-center rounded-full bg-primary text-primary-foreground active:scale-[.92] disabled:opacity-40",
-                !running && "ml-auto",
+                "grid size-9 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground transition enabled:hover:opacity-85 active:scale-[.92] disabled:opacity-40",
                 focus,
               )}
             >

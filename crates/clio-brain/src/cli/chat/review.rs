@@ -510,6 +510,7 @@ pub(super) fn second_agent(
             scope: None,
             wakes: None,
             notify: None,
+            notify_web: None,
             suggestions: None,
             channel: None,
         },

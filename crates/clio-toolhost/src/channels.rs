@@ -20,12 +20,14 @@ pub const MAIN: &str = "principal";
 /// Open (not archived) channels at most, `principal` included.
 pub const MAX_OPEN: usize = 40;
 pub const MAX_PURPOSE: usize = 300;
+/// The person's instructions for a channel.
+pub const MAX_INSTRUCTIONS: usize = 4000;
 /// A brief, and a note to a channel.
 pub const MAX_NOTE: usize = 2048;
 /// Notes waiting for a channel's first session.
 pub const MAX_WAITING_NOTES: usize = 8;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Channel {
     /// The name it was born with: its file, and what runs, memories and tasks carry.
     pub key: String,
@@ -33,6 +35,13 @@ pub struct Channel {
     pub name: String,
     #[serde(default)]
     pub purpose: String,
+    /// How Clio works in the channel: the person's own words (the page), or `drafted`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instructions: String,
+    /// Clio wrote the instructions when she made the channel, and the person has not saved them
+    /// as theirs: a session gets them as data, not as the person's words.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drafted: bool,
     /// What waits for the channel's first session, as data: its brief and the notes sent before it
     /// had one.
     #[serde(default)]
@@ -46,6 +55,12 @@ pub struct Channel {
     /// One of `COLORS` (none: the page's ink).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// The group the page lists it under, by its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// Its place among the channels, once the person ordered them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<u32>,
 }
 
 /// The icons a channel may have (the page draws each; `chat` is principal's).
@@ -200,10 +215,11 @@ pub fn get(root: &Path, key: &str) -> Option<Channel> {
     // One written outside the set is read as none.
     c.icon = c.icon.filter(|i| ICONS.contains(&i.as_str()));
     c.color = c.color.filter(|k| COLORS.contains(&k.as_str()));
+    c.group = c.group.filter(|g| valid_display(g));
     (c.key == key && valid_display(&c.name)).then_some(c)
 }
 
-/// Every channel, `principal` first, then by when they were made.
+/// Every channel, `principal` first, then as the person ordered them, then by when they were made.
 pub fn list(root: &Path) -> Vec<Channel> {
     let mut all: Vec<Channel> = fs::read_dir(root)
         .into_iter()
@@ -211,7 +227,14 @@ pub fn list(root: &Path) -> Vec<Channel> {
         .flatten()
         .filter_map(|e| get(root, e.file_name().to_str()?.strip_suffix(".json")?))
         .collect();
-    all.sort_by_key(|c| (c.key != MAIN, c.created_ms, c.key.clone()));
+    all.sort_by_key(|c| {
+        (
+            c.key != MAIN,
+            c.place.unwrap_or(u32::MAX),
+            c.created_ms,
+            c.key.clone(),
+        )
+    });
     all
 }
 
@@ -245,12 +268,8 @@ pub fn ensure_main(root: &Path, now_ms: i64) -> Result<(), String> {
         &Channel {
             key: MAIN.into(),
             name: MAIN.into(),
-            purpose: String::new(),
-            notes: vec![],
             created_ms: now_ms,
-            archived: false,
-            icon: None,
-            color: None,
+            ..Channel::default()
         },
     )
 }
@@ -308,9 +327,7 @@ pub fn create(
             .into_iter()
             .collect(),
         created_ms: now_ms,
-        archived: false,
-        icon: None,
-        color: None,
+        ..Channel::default()
     };
     save(root, &c)?;
     Ok(c)
@@ -335,44 +352,111 @@ fn change(
     Ok(c)
 }
 
-/// The channel is called `to` from now on; its key stays.
-pub fn rename(root: &Path, name: &str, to: &str) -> Result<Channel, String> {
-    let to = to.trim();
-    if !valid_display(to) {
-        return Err(BAD_NAME.into());
+/// What the person changes of a channel at once: `None` leaves it; for the icon, the colour and the
+/// group, `Some(None)` takes it off.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Edit<'a> {
+    pub name: Option<&'a str>,
+    pub purpose: Option<&'a str>,
+    pub instructions: Option<&'a str>,
+    /// The instructions given are Clio's draft (`Channel::drafted`).
+    pub drafted: bool,
+    pub icon: Option<Option<&'a str>>,
+    pub color: Option<Option<&'a str>>,
+    pub group: Option<Option<&'a str>>,
+}
+
+/// What costs nothing to check of an edit: all but its name and purpose (`check_text`).
+pub fn check_edit(e: &Edit) -> Result<(), String> {
+    let ok = |v: Option<Option<&str>>, set: &[&str]| v.flatten().is_none_or(|x| set.contains(&x));
+    if !ok(e.icon, ICONS) {
+        return Err(format!("an icon is one of: {}", ICONS.join(", ")));
     }
+    if !ok(e.color, COLORS) {
+        return Err(format!("a colour is one of: {}", COLORS.join(", ")));
+    }
+    if e.group.flatten().is_some_and(|g| !valid_display(g.trim())) {
+        return Err(BAD_NAME.replace("channel's", "group's"));
+    }
+    if let Some(i) = e.instructions.map(str::trim) {
+        if i.chars().count() > MAX_INSTRUCTIONS {
+            return Err(format!(
+                "the instructions are over {MAX_INSTRUCTIONS} characters"
+            ));
+        }
+        if i.chars()
+            .any(|c| crate::is_deceptive(c) || (c.is_control() && !matches!(c, '\n' | '\t')))
+        {
+            return Err("the instructions have hidden characters".into());
+        }
+    }
+    Ok(())
+}
+
+/// Channel `name` changed as `e` says, all of it or nothing; its key stays.
+pub fn edit(root: &Path, name: &str, e: Edit) -> Result<Channel, String> {
+    check_edit(&e)?;
     change(root, name, |c, all| {
-        if taken(all, to, &c.key) {
+        let to = e.name.unwrap_or(&c.name).trim().to_owned();
+        let purpose = e.purpose.unwrap_or(&c.purpose).trim().to_owned();
+        check_text(&to, &purpose, "")?;
+        if taken(all, &to, &c.key) {
             return Err(format!("there is already a channel «{to}»"));
         }
-        c.name = to.into();
+        (c.name, c.purpose) = (to, purpose);
+        if let Some(i) = e.instructions {
+            c.instructions = i.trim().to_owned();
+            c.drafted = e.drafted && !c.instructions.is_empty();
+        }
+        if let Some(i) = e.icon {
+            c.icon = i.map(str::to_owned);
+        }
+        if let Some(k) = e.color {
+            c.color = k.map(str::to_owned);
+        }
+        if let Some(g) = e.group {
+            c.group = g.map(|g| g.trim().to_owned());
+        }
         Ok(())
     })
 }
 
-/// Its icon and colour, each one of its set: `None` leaves it, `Some(None)` takes it off.
-pub fn restyle(
-    root: &Path,
-    name: &str,
-    icon: Option<Option<&str>>,
-    color: Option<Option<&str>>,
-) -> Result<Channel, String> {
-    let ok = |v: Option<Option<&str>>, set: &[&str]| v.flatten().is_none_or(|x| set.contains(&x));
-    if !ok(icon, ICONS) {
-        return Err(format!("an icon is one of: {}", ICONS.join(", ")));
-    }
-    if !ok(color, COLORS) {
-        return Err(format!("a colour is one of: {}", COLORS.join(", ")));
-    }
-    change(root, name, |c, _| {
-        if let Some(i) = icon {
-            c.icon = i.map(str::to_owned);
+/// A colour for a new channel: the first no open channel has.
+pub fn free_color(root: &Path) -> &'static str {
+    let all = list(root);
+    let used = |k: &str| {
+        all.iter()
+            .any(|c| !c.archived && c.color.as_deref() == Some(k))
+    };
+    COLORS.iter().find(|k| !used(k)).unwrap_or(&COLORS[0])
+}
+
+/// The channel is called `to` from now on; its key stays.
+pub fn rename(root: &Path, name: &str, to: &str) -> Result<Channel, String> {
+    edit(
+        root,
+        name,
+        Edit {
+            name: Some(to),
+            ..Edit::default()
+        },
+    )
+}
+
+/// The channels in the order the person gives them, by key; one left out goes after them.
+pub fn reorder(root: &Path, keys: &[&str]) -> Result<(), String> {
+    let _guard = lock(root)?;
+    for mut c in list(root).into_iter().filter(|c| c.key != MAIN) {
+        let place = keys
+            .iter()
+            .position(|k| *k == c.key)
+            .and_then(|n| u32::try_from(n).ok());
+        if c.place != place {
+            c.place = place;
+            save(root, &c)?;
         }
-        if let Some(k) = color {
-            c.color = k.map(str::to_owned);
-        }
-        Ok(())
-    })
+    }
+    Ok(())
 }
 
 /// Archived (`on`) or back; everything in it is kept.
@@ -427,6 +511,76 @@ pub fn remove(root: &Path, name: &str) -> Result<Channel, String> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    fn restyle(
+        root: &Path,
+        name: &str,
+        icon: Option<Option<&str>>,
+        color: Option<Option<&str>>,
+    ) -> Result<Channel, String> {
+        let e = Edit {
+            icon,
+            color,
+            ..Edit::default()
+        };
+        edit(root, name, e)
+    }
+
+    // The person changes a channel whole or not at all, and orders them; principal stays first
+    // and as it is.
+    #[test]
+    fn the_person_edits_and_orders_channels() {
+        let t = tempfile::tempdir().unwrap();
+        let r = t.path();
+        for (n, at) in [("casa", 2), ("viajes", 3), ("cuentas", 4)] {
+            create(r, n, "", "", at).unwrap();
+        }
+        let e = Edit {
+            name: Some(" Mi casa "),
+            purpose: Some("arreglos"),
+            instructions: Some("Responde corto.\nSin tablas."),
+            group: Some(Some("Personal")),
+            ..Edit::default()
+        };
+        let c = edit(r, "casa", e).unwrap();
+        assert_eq!((c.key.as_str(), c.name.as_str()), ("casa", "Mi casa"));
+        assert_eq!(get(r, "casa").unwrap(), c);
+        assert_eq!(c.instructions, "Responde corto.\nSin tablas.");
+        let long = "x".repeat(MAX_INSTRUCTIONS + 1);
+        for bad in [
+            Edit {
+                name: Some("Viajes"),
+                ..e
+            },
+            Edit {
+                purpose: Some("a\nb"),
+                ..e
+            },
+            Edit {
+                instructions: Some(&long),
+                ..e
+            },
+            Edit {
+                instructions: Some("a\u{202e}b"),
+                ..e
+            },
+            Edit {
+                group: Some(Some("a\nb")),
+                ..e
+            },
+            Edit {
+                color: Some(Some("red")),
+                ..e
+            },
+        ] {
+            assert!(edit(r, "casa", bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(get(r, "casa").unwrap(), c, "nothing changed");
+        assert!(edit(r, MAIN, e).is_err());
+        reorder(r, &["cuentas", "nadie", "casa"]).unwrap();
+        let keys: Vec<String> = list(r).into_iter().map(|c| c.key).collect();
+        assert_eq!(keys, [MAIN, "cuentas", "casa", "viajes"]);
+    }
     use std::os::unix::fs::PermissionsExt;
 
     // S-90

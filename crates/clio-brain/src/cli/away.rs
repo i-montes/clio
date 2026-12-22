@@ -453,23 +453,21 @@ pub(crate) fn notifier() -> Option<PathBuf> {
     Some(notify_path()).filter(|p| p.is_file())
 }
 
-fn notify(prog: Option<&Path>, words: &'static str) {
-    if let Some(p) = prog {
+fn notify(d: &Dirs, run: &str, prog: Option<&Path>, words: &'static str) {
+    let web = d.data.join("web");
+    let key = super::channels::of_run(d, run)
+        .map_or_else(|| clio_toolhost::channels::MAIN.into(), |(k, _)| k);
+    if clio_toolhost::notify::on_page(&web, &key) {
+        // Best effort too: the page shows what waits anyway.
+        let _ = clio_toolhost::notify::leave(&web, &key, words);
+    } else if let Some(p) = prog {
         // Best effort: a desktop that does not show it loses nothing (the notice is kept). Through
         // the tool host's sender: the same command line, the same limit of 3 s.
         let _ = clio_toolhost::notify::show(p, &notify_env(), words);
     }
 }
 
-/// `text` as the plain characters it was before `notify` escaped it (`&lt;`, `&gt;`, `&amp;`, in
-/// that order, so `&amp;lt;` comes back as `&lt;`).
-fn unescape(text: &str) -> String {
-    text.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
-}
-
-/// What the model showed on the desktop during a run (S-83): the clean texts of its `notify` lines
+/// What the model notified during a run (S-83): the clean texts of its `notify` lines
 /// in the action log, for conversation `run` since `since_ms`, so the chat's notices keep them.
 fn notified(d: &Dirs, run: &str, since_ms: i64) -> Vec<String> {
     let log =
@@ -483,9 +481,11 @@ fn notified(d: &Dirs, run: &str, since_ms: i64) -> Vec<String> {
                 && v["at_ms"].as_i64().is_some_and(|t| t >= since_ms)
         })
         .filter_map(|v| {
-            v["what"]
-                .as_str()
-                .map(|t| sanitize::line(&unescape(t)).trim().to_owned())
+            v["what"].as_str().map(|t| {
+                sanitize::line(&clio_toolhost::notify::plain(t))
+                    .trim()
+                    .to_owned()
+            })
         })
         .collect()
 }
@@ -639,7 +639,11 @@ fn run_with(
             .then(|| turn_mark::read(&dir).and_then(|m| m.chain))
             .flatten()
     });
-    if !onward::own_turn(&*s, chain) {
+    // The page's turn is the person's, as one they type in the chat.
+    let web = *why == AwayWhy::Web;
+    if web {
+        s.own_turn(false);
+    } else if !onward::own_turn(&*s, chain) {
         s.shutdown();
         clean();
         return Ok(not_run(
@@ -652,7 +656,6 @@ fn run_with(
     // `Err((why, final))`: `final` is the judge's own word on what it carried (a flag, or its silence
     // the host reports as withheld), which will not change; the tool host not marking or not
     // answering the judge's request (`JUDGE_SILENT` here) says nothing of it.
-    let web = *why == AwayWhy::Web;
     let starts = match data {
         // The person's own words: her message, never outside text to judge.
         Some(_) if web => Ok(()),
@@ -731,6 +734,8 @@ fn run_with(
     if waiting > 0 {
         text.push_str(&format!(" · {waiting} decisions wait for you"));
         notify(
+            d,
+            run,
             c.notify.as_deref(),
             super::words::pick("Clio: hay decisiones que te esperan", WAITS),
         );

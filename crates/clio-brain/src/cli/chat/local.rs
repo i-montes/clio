@@ -255,8 +255,8 @@ pub struct LocalSource {
     /// A turn nobody is at the chat for (`away.rs`, S-81): the person's conversation, host mode,
     /// with `clio toolhost --away`.
     away: bool,
-    /// The page's turn (`clio away web`): an away turn the person is at the page for, with her
-    /// skills as in her chat.
+    /// The page's turn (`clio away web`): run as an away one, but the person is at the page, so
+    /// its tool host is not `--away`, and it has her skills as in her chat.
     web: bool,
     /// `clio close-session`: it opens a conversation only to save its summary, so it takes no
     /// notices, asks away for nothing and touches no turn mark.
@@ -310,12 +310,18 @@ impl LocalSource {
         self
     }
 
-    /// The page's turn: `away`, with the skills of the person's chat (S-68, S-74).
+    /// The page's turn: `away` with the person there (`nobody`), and the skills of their chat
+    /// (S-68, S-74).
     #[must_use]
     pub fn web(self) -> Self {
         let mut s = self.away();
         s.web = true;
         s
+    }
+
+    /// Nobody is at the chat for the turn: `away`, but not the page's.
+    fn nobody(&self) -> bool {
+        self.away && !self.web
     }
 
     /// Skills (S-68): a chat's, the page's turn's and a round's.
@@ -351,7 +357,7 @@ impl LocalSource {
         // An agent service is no round's reader: its scope holds it (`--scope` refuses
         // `--unattended`).
         o.unattended = self.round && agent.is_none();
-        o.away = self.away;
+        o.away = self.nobody();
         // Wakes are the person's conversation's: a chat, or the turn a wake starts for it.
         o.wakes = o.wakes.filter(|_| host && (self.presentation || self.away));
         // And so are the notifications (S-83): it is the person who is told.
@@ -833,6 +839,7 @@ impl SessionSource for LocalSource {
             crate::cli::away::notify_path(),
             crate::cli::away::notify_env(),
         );
+        let web = d.data.join("web");
         let suggestions = crate::cli::suggestions::file(d);
         let toolhost = Toolhost::start(
             &exe,
@@ -860,6 +867,7 @@ impl SessionSource for LocalSource {
                     away_keeps: &cfg.away.keeps,
                     wakes: Some((wakes.as_path(), away_off.as_path())),
                     notify: Some((notify_program.as_path(), notify_env.as_slice())),
+                    notify_web: Some(web.as_path()),
                     suggestions: Some(suggestions.as_path()),
                     channel: Some(&channel),
                     skills: skills.as_deref(),
@@ -1076,8 +1084,8 @@ impl SessionSource for LocalSource {
                 } else {
                     Vec::new()
                 },
-                away: self.away,
-                own: AtomicBool::new(self.away),
+                away: self.nobody(),
+                own: AtomicBool::new(self.nobody()),
                 chain: Mutex::new(None),
                 asked: Mutex::default(),
                 approved: Mutex::default(),
@@ -2977,6 +2985,24 @@ impl Session for ChatSession {
             cancel,
             away: child_away(self.host.as_ref()),
         });
+        // The images her message names (`[File: …]`, sent from the page), right before it goes.
+        // shortcut: they replace one pasted in the terminal in the same message; add to them if
+        // someone types such a line there.
+        let images = crate::cli::web::files::images(&self.dirs.home, text);
+        if !images.is_empty() {
+            self.pi.client.attach(images);
+        }
+        // What the person changed of the channel since the session was told. A new session's first
+        // message has it already (`intro`): only noted.
+        // shortcut: a compaction right before the chat closes is not seen by the next opening; keep
+        // it in the run's folder if a channel ever loses its instructions that way.
+        let channel = crate::cli::channels::news(&self.dirs, &self.id, self.pre.took_compaction());
+        let channel = channel.map(|(ask, lines, what)| {
+            if !self.pre.channel_waits() {
+                self.pre.channel(ask, lines);
+            }
+            what
+        });
         let r = std::thread::scope(|sc| {
             let mut watch = |e: &Event| {
                 match e {
@@ -3014,6 +3040,9 @@ impl Session for ChatSession {
         turn.end_ms = crate::cli::now_ms();
         if let Ok(s) = &r {
             turn.answer.clone_from(&s.text);
+            if let Some(what) = &channel {
+                crate::cli::channels::tell(&self.dirs, &self.id, what);
+            }
         }
         let kept = {
             let mut last = locked(&self.last_stop);
@@ -4593,11 +4622,14 @@ pub(crate) mod tests {
         }
         assert!(!src.presentation && !src.round && src.mode == Some(Mode::Host));
         // Clio's own away turns carry no skills; the page's turn is the person's and has hers,
-        // as her chat does, and the same tool host (no secrets, nobody answering the guard).
+        // as her chat does; its tool host is the same (no secrets, nobody answering the guard)
+        // but for `--away`: she is at the page (S-54).
         assert!(!src.has_skills() && !src.looks_at_shared());
         let web = LocalSource::new(d.clone()).web();
         assert!(web.has_skills() && web.looks_at_shared() && !web.person_answers());
-        assert_eq!(args(&web), a);
+        let mut not_away = a.clone();
+        not_away.retain(|x| x != "--away");
+        assert_eq!(args(&web), not_away);
         // Nobody answers the guard (no `CLIO_GUARD_PERSON`, `ask_person` says so at once), and
         // it still has `subagent` (`CLIO_GUARD_SUBAGENTS`, the tool in its list).
         assert!(!src.person_answers() && src.has_subagents());
@@ -4748,6 +4780,7 @@ pub(crate) mod tests {
         ];
         let all = ToolhostOpts {
             notify: Some((program, &env)),
+            notify_web: Some(Path::new("/d/web")),
             ..ToolhostOpts::default()
         };
         let args = |src: &LocalSource, host: bool| -> Vec<String> {
@@ -4767,6 +4800,7 @@ pub(crate) mod tests {
                 })
                 && a.windows(2)
                     .any(|p| p == ["--notify-env", "XDG_RUNTIME_DIR=/run/user/1"])
+                && a.windows(2).any(|p| p == ["--notify-web", "/d/web"])
         };
         assert!(has(&args(&LocalSource::new(d.clone()), true)), "a chat");
         assert!(

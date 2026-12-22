@@ -8,7 +8,7 @@ import { api } from "../api/client";
 import { McpListSchema, ServicesSchema, SkillsSchema } from "../api/schemas";
 import { fill, useT } from "../i18n";
 import { cn } from "../lib/utils";
-import { chip, focus } from "./design";
+import { chip, focus, press } from "./design";
 import { sheet } from "./options";
 import { Dialog } from "./ui/dialog";
 
@@ -86,7 +86,7 @@ export function Pieces({ open, onClose }: { open: boolean; onClose: () => void }
             aria-selected={tab === k}
             onClick={() => setTab(k)}
             className={cn(
-              "flex-1 rounded-lg py-[5px] text-[13px] text-muted-foreground",
+              "flex-1 rounded-lg py-[5px] text-[13px] text-muted-foreground transition-colors hover:text-foreground",
               focus,
               tab === k && "bg-background font-medium text-foreground shadow-sm",
             )}
@@ -106,10 +106,10 @@ export function Pieces({ open, onClose }: { open: boolean; onClose: () => void }
           className="flex-1 bg-transparent text-[14.5px] text-foreground outline-none"
         />
       </label>
-      <ul className="-mx-1 flex min-h-0 flex-1 flex-col overflow-y-auto px-1">
+      <ul className="-mx-2 flex min-h-0 flex-1 flex-col overflow-y-auto px-2">
         {shown.map((p) => (
           <li key={`${p.to}:${p.name}`} className="border-b last:border-0">
-            <Link to={p.to} onClick={onClose} className={cn("flex items-center gap-3 rounded-md py-3", focus)}>
+            <Link to={p.to} onClick={onClose} className={cn("-mx-2 flex items-center gap-3 rounded-xl px-2 py-3", press)}>
               <span className="grid size-10 shrink-0 place-items-center rounded-[11px] bg-soft font-display text-[15px] font-semibold text-ink2 uppercase">
                 {p.name[0]}
               </span>

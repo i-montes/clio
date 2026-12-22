@@ -257,6 +257,15 @@ const fixed: Record<string, unknown> = {
   },
 };
 
+const notices: { channel: string; name: string; text: string }[] = [];
+Object.assign(globalThis, {
+  notice: (channel: string, text: string) =>
+    notices.push({ channel, name: channels.find((c) => c.key === channel)?.name ?? "Clio", text }),
+});
+
+/** The files sent, by upload and by name: their bytes. */
+const kept: Record<string, string> = {};
+
 /** The answer to one call, as `clio web` would give it. */
 export async function mockFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const url = new URL(String(input), "http://mock");
@@ -264,6 +273,10 @@ export async function mockFetch(input: RequestInfo | URL, init: RequestInit = {}
   const body = typeof init.body === "string" ? JSON.parse(init.body) : {};
   const path = url.pathname;
   if (method === "GET" && path in fixed) return json(200, fixed[path]);
+  // `window.notice(channel, text)` in the console: as if Clio notified it.
+  if (path === "/api/notices") return json(200, { notices: notices.splice(0) });
+  if (path === "/api/push") return json(200, { key: "BA" });
+  if (path === "/api/push/on" || path === "/api/push/off") return json(200, { ok: true });
   if (path === "/api/channels") {
     if (method === "GET") return json(200, { channels });
     const name = String(body.name ?? "").trim();
@@ -294,8 +307,22 @@ export async function mockFetch(input: RequestInfo | URL, init: RequestInit = {}
       if (before === null) ch.unread = false;
       return json(200, { items: all.slice(start, end), before: start > 0 ? String(start) : null });
     }
+    case "POST files": {
+      const bytes = atob(String(body.data ?? ""));
+      const all = (Number(body.offset) ? (kept[String(body.upload)] ?? "") : "") + bytes;
+      kept[String(body.upload)] = all;
+      if (all.length < Number(body.size)) return json(200, { name: null });
+      kept[String(body.name)] = all;
+      return json(200, { name: String(body.name) });
+    }
+    case "GET file": {
+      const bytes = kept[url.searchParams.get("name") ?? ""];
+      if (!bytes?.startsWith("\x89PNG")) return json(404, { error: "no existe" });
+      return json(200, { mime: "image/png", data: btoa(bytes) });
+    }
     case "POST send": {
-      const text = String(body.text ?? "").trim();
+      const files = ((body.files as string[] | undefined) ?? []).map((f) => `[File: /home/x/Adjuntos/${f}]`).join("\n");
+      const text = [String(body.text ?? "").trim(), files].filter(Boolean).join("\n\n");
       if (!text) return json(400, { error: "el mensaje va de 1 a 16384 bytes" });
       const id = String(body.client_id ?? "");
       if (!l.queue.some((q) => q.id === id) && !l.events.some((e) => e.client_ids?.includes(id))) {
@@ -318,6 +345,21 @@ export async function mockFetch(input: RequestInfo | URL, init: RequestInit = {}
       }
       return json(200, { stopped, dropped });
     }
+    case "POST edit":
+      Object.assign(ch, body);
+      return json(200, { said: "ok" });
+    case "POST unread":
+      ch.unread = true;
+      return json(200, { said: "ok" });
+    case "POST order": {
+      const keys = body.keys as string[];
+      const place = (c: Channel) => (c.main ? -1 : keys.indexOf(c.key) + 1 || keys.length + 1);
+      channels.sort((a, b) => place(a) - place(b));
+      return json(200, { said: "ok" });
+    }
+    case "POST delete":
+      channels.splice(channels.indexOf(ch), 1);
+      return json(200, { said: "ok" });
     case "POST archive":
     case "POST unarchive":
       ch.archived = m[2] === "archive";

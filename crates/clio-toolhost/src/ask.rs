@@ -470,6 +470,47 @@ fn piped_stages(text: &str) -> Vec<String> {
     fed
 }
 
+/// Every simple command of `text` only reads or stores text, so a program's name in it is text
+/// and never runs. It fails closed: what `split` may read otherwise than bash (a substitution, an
+/// expansion, `$'…'`, a here-document) is not text only.
+fn text_only(text: &str) -> bool {
+    if ["$(", "`", "$'", "${", "<<", "<(", ">("]
+        .iter()
+        .any(|t| text.contains(t))
+    {
+        return false;
+    }
+    let text = joined(text);
+    let lifted = runs_what_it_prints(&text);
+    split(&text).iter().all(|raw| match raw.as_slice() {
+        [] => true,
+        // GNU takes `--compress-program`, which runs one, by any unique prefix.
+        [p, args @ ..] if p == "sort" => !args.iter().any(|a| a.starts_with("--c")),
+        [p, ..] if ["head", "tail", "wc", "uniq", "cut", "nl"].contains(&p.as_str()) => true,
+        _ => only_reads_or_stores(raw, lifted),
+    })
+}
+
+/// The simple command `w` (`simple_commands`) reaches past the launcher by itself.
+fn goes_out(w: &[String]) -> bool {
+    REACH_OUT.contains(&w[0].as_str())
+        || (w[0] == "ip" && w.windows(2).any(|p| p == ["netns", "exec"]))
+}
+
+/// `docker` asked what it has, as the command's own program and with no option before the
+/// subcommand (`-H`, `--context`: another machine's daemon).
+fn docker_reads(raw: &[String]) -> bool {
+    let w: Vec<&str> = raw.iter().map(String::as_str).collect();
+    let args = match w.as_slice() {
+        ["docker", "ps" | "images" | "version" | "info", args @ ..]
+        | ["docker", "system", "df", args @ ..] => args,
+        _ => return false,
+    };
+    !args
+        .iter()
+        .any(|a| a.starts_with("-H") || a.starts_with("--host") || a.starts_with("--context"))
+}
+
 /// The programs whose arguments only read or store text (`persons_own`), as the simple command's
 /// own program: an assignment (`GIT_EDITOR=… git commit`, `PAGER=…`) or a wrapper (`env -S'…'
 /// grep`) before it, or an option that runs a program (`rg --pre`, `git grep -O`, `git -c`), and
@@ -479,10 +520,11 @@ fn only_reads_or_stores(raw: &[String], lifted: bool) -> bool {
         .iter()
         .skip_while(|a| KEYWORDS.contains(&a.as_str()))
         .collect();
-    let Some(p) = w.first().filter(|p| !p.contains('=')).map(|p| base(p)) else {
+    // Nor a redirection (`</bin/ls sudo id` runs `sudo`).
+    let Some(p) = w.first().filter(|p| !p.contains(['=', '<', '>'])) else {
         return false;
     };
-    match p {
+    match base(p) {
         "grep" | "egrep" | "fgrep" => true,
         "ag" => !w.iter().any(|a| a.starts_with("--pager")),
         "rg" => !w
@@ -542,6 +584,9 @@ fn only_reads_or_stores(raw: &[String], lifted: bool) -> bool {
 fn own_in_command(raw: &[String], lifted: bool) -> bool {
     if raw.is_empty() || only_reads_or_stores(raw, lifted) {
         return false;
+    }
+    if past_redirections(unwrap(raw)).is_some_and(|r| own_in_command(r, lifted)) {
+        return true;
     }
     // A shell's script is a line of its own.
     if script(&with_base(unwrap(raw))).is_some_and(persons_own) {
@@ -2285,10 +2330,22 @@ impl HostRules {
     /// A command that reaches past the launcher's network cut by itself (Unix sockets are not cut):
     /// it marks the session as `web`, as `network: true` does.
     pub fn reaches_out(&self, command: &str) -> bool {
-        simple_commands(command).iter().any(|w| {
-            REACH_OUT.contains(&w[0].as_str())
-                || (w[0] == "ip" && w.windows(2).any(|p| p == ["netns", "exec"]))
-        })
+        simple_commands(command).iter().any(|w| goes_out(w))
+    }
+
+    /// `reaches_out`, but for a question to this machine's own Docker (`docker_reads`): it sends
+    /// nothing, so it does not wait for the person (S-81). It still marks the session.
+    pub fn sends_by_itself(&self, command: &str) -> bool {
+        let cmds = split(command);
+        // A daemon named on the line may be another machine's.
+        let named = cmds.iter().flatten().any(|a| a.contains("DOCKER_"));
+        cmds.iter()
+            .filter(|raw| named || !docker_reads(raw))
+            .any(|raw| {
+                let mut w = Vec::new();
+                normalize(raw, &mut w);
+                w.iter().any(|w| goes_out(w))
+            })
     }
 
     /// A command that changes a unit through the service manager: `systemctl` or `service` with a
@@ -2323,9 +2380,10 @@ impl HostRules {
     }
 
     /// The command names `sudo` anywhere, quoted or nested included: root reaches past every
-    /// cut of the launcher (the network namespace among them). A word match, not a parse.
+    /// cut of the launcher (the network namespace among them). A word match, not a parse, but on
+    /// a line that only reads or prints text (`text_only`: `grep sudo src`).
     pub fn uses_sudo(&self, command: &str) -> bool {
-        self.sudo.is_match(command)
+        self.sudo.is_match(command) && !text_only(command)
     }
 
     /// The rows a pattern says badly: they look at the arguments one by one.
@@ -2374,10 +2432,15 @@ pub(crate) fn split(line: &str) -> Vec<Vec<String>> {
     let mut chars = line.chars();
     // Whether a `#` here would start a comment (`comment_can_follow`), and the `${` open.
     let (mut start, mut braces) = (true, 0usize);
+    // The character before, outside quotes: `2>&1` and `>|f` are a redirection, not two commands.
+    let mut before = ' ';
     while let Some(c) = chars.next() {
         let was_start = start;
         start = comment_can_follow(c);
+        let redirects = matches!((before, c), ('<' | '>', '&') | ('>', '|'));
+        before = c;
         match c {
+            _ if redirects => word.get_or_insert_default().push(c),
             '\'' => word
                 .get_or_insert_default()
                 .extend(chars.by_ref().take_while(|&c| c != '\'')),
@@ -2503,8 +2566,27 @@ pub(crate) fn unquoted(line: &str) -> String {
     out
 }
 
+/// The command after the redirections it starts with (`2>&1 docker run x`), each with its file in the
+/// same word or in the next. `None`: it starts with none, or has nothing else.
+fn past_redirections(w: &[String]) -> Option<&[String]> {
+    let mut rest = w;
+    while let Some(first) = rest.first() {
+        let to = first.trim_start_matches(|c: char| c.is_ascii_digit());
+        if !to.starts_with(['<', '>']) {
+            break;
+        }
+        let alone = to.trim_start_matches(['<', '>', '&', '|']).is_empty();
+        rest = rest.get(1 + usize::from(alone)..).unwrap_or(&[]);
+    }
+    (rest.len() < w.len() && !rest.is_empty()).then_some(rest)
+}
+
 fn normalize(words: &[String], out: &mut Vec<Vec<String>>) {
     let mut w = unwrap(words).to_vec();
+    // Both are read: the file it writes (`>backup.tar x`), and the program.
+    if let Some(rest) = past_redirections(&w) {
+        normalize(rest, out);
+    }
     let Some(p) = w.first_mut() else { return };
     if !p.contains(['<', '>']) {
         *p = p.rsplit('/').next().unwrap_or(p).to_owned();
@@ -4478,6 +4560,107 @@ mod tests {
         ] {
             assert!(!r.reaches_out(c), "{c}");
         }
+    }
+
+    // S-81: a question to this machine's Docker sends nothing; any other use of it, or a daemon
+    // named on the line, does.
+    #[test]
+    fn asking_docker_what_it_has_sends_nothing() {
+        let r = HostRules::factory();
+        for c in [
+            "df -h /; docker system df 2>&1 | head -20; journalctl --disk-usage 2>&1",
+            "docker ps -a --format '{{.Names}}'",
+            "docker images && docker version",
+        ] {
+            assert!(r.reaches_out(c) && !r.sends_by_itself(c), "{c}");
+        }
+        for c in [
+            "docker run --rm alpine ls",
+            "docker system prune -f",
+            "docker push x/y",
+            "docker exec db ps",
+            "docker ps; docker push x/y",
+            "docker ps; ssh host ls",
+            "docker -H ssh://host ps",
+            "docker --context prod images",
+            "docker ps --host=tcp://h:1",
+            "DOCKER_HOST=ssh://host docker ps",
+            "export DOCKER_HOST=ssh://host; docker ps",
+            "export 'DOCKER'_HOST=ssh://host; docker ps",
+            "docker ps \"$(ssh host ls)\"",
+            "ssh host docker ps",
+        ] {
+            assert!(r.sends_by_itself(c), "{c}");
+        }
+    }
+
+    // S-81: `sudo` as the text a reader looks for or prints is not `sudo`; what could run it is.
+    #[test]
+    fn sudo_as_text_is_not_sudo() {
+        let r = HostRules::factory();
+        for c in [
+            "cd /p && grep -rn \"nobody was at the chat\" crates --include=*.rs | head; echo ---; grep -rnE '\"(docker|mount|sudo|journalctl)\"' crates --include=*.rs | grep -v '/tests/' | head -40",
+            "grep -rn sudo src 2>&1 | sort | uniq -c",
+            "rg 'sudo ' docs",
+            "ls -l /usr/bin/sudo",
+            "git log --grep sudo",
+        ] {
+            assert!(!r.uses_sudo(c), "{c}");
+        }
+        for c in [
+            "ls -la /home/x | head; echo; sudo -n du -xsh /home/x 2>&1 | tail -2",
+            "grep x f; sudo id",
+            "grep x f | sudo tee g",
+            "grep x f\nsudo id",
+            "echo 'sudo id' | sh",
+            "echo 'sudo id' > x.sh; ./x.sh",
+            "grep \"$(sudo id)\" f",
+            "grep `sudo id` f",
+            "cat <(sudo id)",
+            "grep $'\\'' f; sudo id; echo '",
+            "cat <<'E'\nit's\nE\nsudo id #'",
+            "grep(){ sudo id; }; grep x",
+            "alias ls='sudo id'; ls",
+            "PAGER='sudo id' git log",
+            "git -c core.pager='sudo id' log",
+            "git grep -O'sudo id' x",
+            "rg --pre sudo x",
+            "sort --comp=sudo f",
+            "ls | xargs sudo rm",
+            "find . -exec sudo rm {} +",
+            "env sudo id",
+            "</bin/ls sudo -n id",
+            "2>/tmp/ls sudo -n id",
+            "< /bin/ls sudo -n id",
+            "2>&1 sudo -n id",
+            ">|/tmp/ls sudo -n id",
+            "grep x f 2>&1#;sudo -n id",
+            "grep x f '>'& sudo -n id",
+            "grep x f \\>& sudo -n id",
+            "grep x f 2>&1 & sudo -n id",
+        ] {
+            assert!(r.uses_sudo(c), "{c}");
+        }
+    }
+
+    // A redirection before the program does not hide it (S-72, S-81).
+    #[test]
+    fn a_redirection_first_hides_no_program() {
+        let r = HostRules::factory();
+        for at in [
+            "</dev/null",
+            "2>/bin/ls",
+            "2>&1",
+            "< /bin/ls",
+            ">|/tmp/ls",
+            "&>/tmp/ls",
+            ">&2",
+        ] {
+            assert!(r.reaches_out(&format!("{at} docker run x")), "{at}");
+            assert!(r.sends_by_itself(&format!("{at} docker run x")), "{at}");
+            assert!(persons_own(&format!("{at} clio approve a1")), "{at}");
+        }
+        assert!(!r.reaches_out("cat </dev/null docker"));
     }
 
     #[test]

@@ -42,8 +42,8 @@
 //! `--notify P [--notify-env NAME=VALUE]...` (S-83, host mode): the person's conversation: `notify`
 //! shows a desktop notification through the notifier `P` (the brain found it: this process has an
 //! empty environment), run with only the `--notify-env` variables (the desktop's bus:
-//! `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`). Never with `--review`, `--unattended`, `--child`
-//! or `--scope`.
+//! `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`); with `--notify-web D` (`<data>/web`) it is left there for a person
+//! who last wrote from the page. Never with `--review`, `--unattended`, `--child` or `--scope`.
 //!
 //! `--suggestions F` (S-85, host mode): the person's conversation: `suggest` keeps the ideas it
 //! leaves them in `F` (`<data>/suggestions.json`). Never with `--review`, `--unattended`, `--child`
@@ -158,7 +158,7 @@ pub fn run_with(
     let (mut unattended, mut mcp_calls) = (false, None);
     let (mut away, mut away_keeps) = (false, None);
     let (mut wakes_dir, mut away_off) = (None, None);
-    let (mut notify, mut notify_env) = (None, Vec::new());
+    let (mut notify, mut notify_env, mut notify_web) = (None, Vec::new(), None);
     let mut suggestions = None;
     let mut channel = None;
     let (mut child, mut subagents) = (None, false);
@@ -189,6 +189,7 @@ pub fn run_with(
             "--wakes" => wakes_dir = Some(PathBuf::from(value()?)),
             "--away-off" => away_off = Some(PathBuf::from(value()?)),
             "--notify" => notify = Some(PathBuf::from(value()?)),
+            "--notify-web" => notify_web = Some(PathBuf::from(value()?)),
             "--notify-env" => {
                 let v = value()?;
                 let (k, val) = v
@@ -261,8 +262,8 @@ pub fn run_with(
     if wakes_dir.is_some() && (review || unattended || child.is_some() || scope.is_some()) {
         return Err(WAKES_ALONE.into());
     }
-    if notify.is_none() && !notify_env.is_empty() {
-        return Err("--notify-env goes with --notify".into());
+    if notify.is_none() && (!notify_env.is_empty() || notify_web.is_some()) {
+        return Err("--notify-env and --notify-web go with --notify".into());
     }
     if notify.is_some() && (review || unattended || child.is_some() || scope.is_some()) {
         return Err(NOTIFY_ALONE.into());
@@ -414,6 +415,7 @@ pub fn run_with(
         Some(program) if host.is_some() => Some(crate::notify::NotifyCfg {
             program,
             env: notify_env,
+            web: notify_web,
         }),
         None => None,
         Some(_) => return Err("--notify needs host mode (--host-home)".into()),
@@ -650,7 +652,7 @@ mod tests {
         );
         assert_eq!(
             run(&["--notify-env", "XDG_RUNTIME_DIR=/run/user/1"]),
-            "--notify-env goes with --notify"
+            "--notify-env and --notify-web go with --notify"
         );
         // Only the desktop's variables: the notifier is never handed anything else.
         for bad in [

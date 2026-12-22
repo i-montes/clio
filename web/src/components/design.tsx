@@ -16,22 +16,26 @@ export function Enso({ className }: { className?: string }) {
 
 export const focus = "outline-none focus-visible:ring-[3px] focus-visible:ring-ring/60";
 
+/** What is pressed and has no edge of its own (a row, an icon): the pointer washes it. */
+export const press = cn(focus, "transition-colors hover:bg-hover");
+
 /** A button of the design: `p` the main one, `g` quiet, `d` the seal's. */
 export const btn = (kind?: "p" | "g" | "d") =>
   cn(
-    "inline-flex items-center justify-center gap-2 rounded-[11px] border px-[18px] py-2.5 text-sm font-medium text-ink2 transition-transform active:scale-[.97] disabled:opacity-50",
+    "inline-flex items-center justify-center gap-2 rounded-[11px] border border-control px-[18px] py-2.5 text-sm font-medium text-ink2 transition active:scale-[.97] disabled:pointer-events-none disabled:opacity-50",
     focus,
-    kind === "p" && "border-primary bg-primary text-primary-foreground",
-    kind === "g" && "border-transparent px-2 text-muted-foreground",
-    kind === "d" && "border-seal text-seal",
+    !kind && "hover:bg-hover hover:text-foreground",
+    kind === "p" && "border-primary bg-primary text-primary-foreground hover:opacity-85",
+    kind === "g" && "border-transparent px-2 text-muted-foreground hover:bg-hover hover:text-foreground",
+    kind === "d" && "border-seal text-seal hover:bg-seal/12",
   );
 
 /** A chip of a filter row. */
 export const chip = (on: boolean) =>
   cn(
-    "rounded-[14px] border px-[11px] py-1.5 text-xs whitespace-nowrap",
+    "rounded-[14px] border px-[11px] py-1.5 text-xs whitespace-nowrap transition-colors",
     focus,
-    on ? "border-soft bg-soft font-medium text-foreground" : "text-muted-foreground",
+    on ? "border-soft bg-soft font-medium text-foreground" : "border-control text-muted-foreground hover:bg-hover hover:text-foreground",
   );
 
 /** A page's title and the line under it. */

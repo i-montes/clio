@@ -79,5 +79,17 @@ export function current(events: ChatEvent[]): ChatEvent[] {
   return events.slice(start);
 }
 
+/** The person's message as its words and the names of the files it carries (`[File: <path>]`, each
+ * on a line of its own after the words, as the server writes them). Messages sent while Clio worked
+ * come joined in one, so they may be in the middle. */
+export function filesOf(text: string): { text: string; files: string[] } {
+  const files: string[] = [];
+  const rest = text.replace(/(^|\n)\[File: [^\n]*\/Adjuntos\/([^/\n]+)\](?=\n|$)/g, (_all, _start, name: string) => {
+    files.push(name);
+    return "";
+  });
+  return { text: files.length ? rest.trim().replace(/\n{3,}/g, "\n\n") : text, files };
+}
+
 /** The last sequence number seen. */
 export const lastSeq = (events: ChatEvent[], after: number) => events.reduce((m, e) => Math.max(m, e.seq), after);

@@ -15,8 +15,10 @@ mod assets;
 mod auth;
 pub(crate) mod chat;
 mod config;
+pub(crate) mod files;
 mod memory;
 mod parts;
+pub(crate) mod push;
 mod status;
 mod tailnet;
 
@@ -28,6 +30,8 @@ mod tests_chat;
 mod tests_config;
 #[cfg(test)]
 mod tests_parts;
+#[cfg(test)]
+mod tests_push;
 #[cfg(test)]
 mod tests_status;
 
@@ -90,6 +94,7 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
     }
     if logout {
         auth::clear(dirs)?;
+        push::forget(dirs, false)?;
         println!(
             "{}",
             tr!(
@@ -397,6 +402,7 @@ fn service(dirs: &Dirs) -> Res<i32> {
         proc: tailnet::PROC,
         stop,
         turn: super::away::start_web,
+        push: push::node,
     };
     let why = match serve(listener, dirs.clone(), &opts)? {
         Stop::Signal => return Ok(0),
@@ -457,6 +463,8 @@ pub(crate) struct Opts {
     pub stop: Arc<AtomicBool>,
     /// Starts a channel's turn apart, for the messages the page left (`chat::tick`).
     pub turn: chat::Start,
+    /// Sends a notification to the person's devices (`push`).
+    pub push: push::Run,
 }
 
 /// Which of the page's listeners a request came through.
@@ -564,6 +572,8 @@ struct Server {
     collect: fn(&Dirs) -> Report,
     memory: memory::Explorer,
     parts: parts::Live,
+    push: push::Push,
+    pusher: push::Run,
 }
 
 /// Serves until the page asks to stop or a signal comes. With `opts.tailnet` the page goes on the
@@ -621,6 +631,8 @@ pub(crate) fn serve(listener: TcpListener, dirs: Dirs, opts: &Opts) -> Res<Stop>
         collect: opts.doctor,
         memory: memory::Explorer::new(model),
         parts: parts::Live::default(),
+        push: push::Push::default(),
+        pusher: opts.push,
     };
     // Each listener hands its requests over, marked with the one they came through, until this
     // ends.
@@ -674,6 +686,7 @@ impl Server {
             // The page's messages: a turn started for a channel where they wait and nothing
             // holds it.
             chat::tick(&self.dirs, &mut kicked, opts.turn);
+            self.push.tick(&self.dirs, opts.push);
             if let Some(run) = try_tailnet
                 && now() >= next_try
             {
@@ -917,7 +930,11 @@ impl Server {
                 let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
                 let query = rq.url().split_once('?').map_or("", |(_, q)| q);
                 let query = query.split('#').next().unwrap_or("");
-                match parts::route(&self.parts, &self.dirs, m.as_str(), path, &body)
+                let at = (m.as_str(), path);
+                match self
+                    .push
+                    .route(&self.dirs, self.pusher, at, &body, via_tailnet)
+                    .or_else(|| parts::route(&self.parts, &self.dirs, m.as_str(), path, &body))
                     .or_else(|| parts::tasks_route(&self.dirs, m.as_str(), path, query))
                     .or_else(|| chat::route(&self.dirs, m.as_str(), path, query, &body))
                 {
@@ -972,7 +989,8 @@ impl Server {
     /// may be theirs, and the tailnet's stay (each needs the owner's Tailscale account on every
     /// request, which no code gives). The page goes on; the log and the person's next chat say so.
     fn alarm(&self) {
-        let closed = auth::clear_code_sessions(&self.dirs);
+        let closed =
+            auth::clear_code_sessions(&self.dirs).and_then(|()| push::forget(&self.dirs, true));
         (self.log)(match closed {
             Ok(()) => {
                 "clio web: alarm: the code was used again; it is void and the code's sessions are closed"

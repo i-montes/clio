@@ -6,6 +6,7 @@ import { api, ApiError, closed, useClioState } from "./api/client";
 import { OkSchema } from "./api/schemas";
 import { Closed } from "./components/closed";
 import { Layout } from "./components/layout";
+import { Notices, PushAsk } from "./components/notices";
 import { Frame, Page } from "./components/shell";
 import { useApplyTheme } from "./components/theme";
 import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert";
@@ -59,7 +60,10 @@ function Shell() {
   };
   return (
     <>
-    <Toaster closeLabel={t.settings.close} />
+    <Toaster closeLabel={t.settings.close}>
+      <PushAsk />
+    </Toaster>
+    <Notices />
     <Routes>
       <Route element={<Frame onStop={stop} />}>
         <Route index element={<Chat />} />
@@ -82,7 +86,7 @@ function Shell() {
         <Route
           path="memory"
           element={
-            <div className="h-full pt-[60px] pb-[84px]">
+            <div className="h-full pt-[60px] pb-[84px] md:pb-0">
               <Suspense fallback={null}>
                 <Memory />
               </Suspense>

@@ -13,6 +13,12 @@ export const ChannelSchema = z.object({
   icon: z.string().nullish(),
   /** One of the server's colours; none: the ink. */
   color: z.string().nullish(),
+  /** How Clio works in it, in the person's words. */
+  instructions: z.string().nullish(),
+  /** Clio wrote the instructions, and the person has not saved them yet. */
+  drafted: z.boolean().nullish(),
+  /** The group it is listed under. */
+  group: z.string().nullish(),
   main: z.boolean(),
   archived: z.boolean(),
   /** Something new since the page last read its newest messages. */
@@ -45,6 +51,12 @@ export const SentSchema = z.object({
   seq: z.number().int(),
   running: z.boolean(),
 });
+
+/** A piece of a file taken: with the last one, the name it was kept with. */
+export const PieceSchema = z.object({ name: z.string().nullable() });
+
+/** An image sent before, to draw it: its bytes in base64. */
+export const ImageSchema = z.object({ mime: z.string().regex(/^image\/(png|jpeg|gif|webp)$/), data: z.string() });
 
 export const EventSchema = z.object({
   seq: z.number().int(),

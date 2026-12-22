@@ -205,6 +205,8 @@ struct Inner {
     summaries: AtomicBool,
     /// Pi compacted the conversation: the next message asks for the summary first.
     compacted: AtomicBool,
+    /// The same, for who tells the channel's instructions again (`took_compaction`).
+    cut: AtomicBool,
     /// A review's findings go with the next message: it carries this request (`REVIEW_ASK`).
     reviewed: Mutex<Option<&'static str>>,
     /// Clio's request that goes first in the next message (`before`).
@@ -256,6 +258,7 @@ impl PrePrompt {
             opening: AtomicBool::new(true),
             summaries: AtomicBool::new(false),
             compacted: AtomicBool::new(false),
+            cut: AtomicBool::new(false),
             reviewed: Mutex::new(None),
             before: Mutex::new(None),
             carried: Mutex::new(None),
@@ -293,6 +296,7 @@ impl PrePrompt {
     /// Pi compacted the conversation: the next message says who Clio is again, and asks for the
     /// summary before anything else.
     pub fn compacted(&self) {
+        self.0.cut.store(true, Ordering::SeqCst);
         self.0.first.store(true, Ordering::SeqCst);
         if self.0.summaries.load(Ordering::SeqCst) {
             self.0.compacted.store(true, Ordering::SeqCst);
@@ -353,6 +357,20 @@ impl PrePrompt {
             .channel
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some((ask, lines));
+    }
+
+    /// Whether `channel` has something for the next message.
+    pub fn channel_waits(&self) -> bool {
+        self.0
+            .channel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
+    /// Whether Pi compacted the conversation since this was last asked.
+    pub fn took_compaction(&self) -> bool {
+        self.0.cut.swap(false, Ordering::SeqCst)
     }
 
     /// The last message of a session the person closes: only Clio's request for the summary, with

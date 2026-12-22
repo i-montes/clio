@@ -311,7 +311,7 @@ def ask(fd, text, answer, timeout=60):
 
 out = {}
 # `wake_chat` reopens the conversation that exists: `clio` alone.
-pid, fd = spawn(() if scenario == "wake_chat" else ("--new",))
+pid, fd = spawn(cfg["args"] if "args" in cfg else () if scenario == "wake_chat" else ("--new",))
 if scenario == "new_chat":
     out["opened"] = open_new_chat(fd)
     # The sessions are a key away, and the same key puts them away again.
@@ -480,7 +480,8 @@ elif scenario == "drawer_reopen":
     out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
 elif scenario == "one_turn":
     # A new session, one turn (cfg "ask" / "answer"), and leave.
-    out["opened"] = open_new_chat(fd)
+    # cfg "args": what `clio` starts with; a channel opens with no welcome.
+    out["opened"] = wait_screen(fd, "contador", 30) if "args" in cfg else open_new_chat(fd)
     # cfg "before_typing": a file a child of clio makes once it runs; the keys wait for it.
     if cfg.get("before_typing"):
         end = time.time() + 30

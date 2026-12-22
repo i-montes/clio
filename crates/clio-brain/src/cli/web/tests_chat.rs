@@ -57,6 +57,7 @@ fn serve_with(d: &Dirs, turn: chat::Start) -> Running {
         proc: tailnet::PROC,
         stop: Arc::default(),
         turn,
+        push: |_, _| Err("no push in tests".into()),
     };
     let dd = d.clone();
     let done = std::thread::spawn(move || serve(l, dd, &opts));
@@ -220,14 +221,69 @@ fn the_person_makes_renames_and_archives_channels_from_the_page() {
         (&all["channels"][0]["icon"], &all["channels"][0]["color"]),
         (&json!("chat"), &Value::Null)
     );
-    let style = |k: &str, b: Value| post(&r, &format!("/api/channels/{k}/style"), s, &b).status;
+    let style = |k: &str, b: Value| post(&r, &format!("/api/channels/{k}/edit"), s, &b).status;
     assert_eq!(style(key, json!({"color": "lilac"})), 200);
     assert_eq!(style(key, json!({"icon": null})), 200);
     assert_eq!(style(key, json!({"icon": "../x"})), 422);
     assert_eq!(style(key, json!({"color": 1})), 400);
-    assert_eq!(style("principal", json!({"color": "blue"})), 422);
     let c = clio_toolhost::channels::get(&person_channels::dir(&d), key).unwrap();
     assert_eq!((c.icon, c.color.as_deref()), (None, Some("lilac")));
+    assert_eq!(style("principal", json!({"color": "blue"})), 422);
+    // Name, purpose, instructions and group at once, or nothing.
+    let e = json!({"name": "Plan", "purpose": "metas", "instructions": "Sin tablas.", "group": "Trabajo"});
+    assert_eq!(style(key, e), 200);
+    assert_eq!(style(key, json!({"name": "Otro", "purpose": "a\nb"})), 422);
+    assert_eq!(style(key, json!({"name": null})), 400);
+    let order = json!({"keys": [key, "contador"]});
+    assert_eq!(
+        post(&r, "/api/channels/principal/order", s, &order).status,
+        200
+    );
+    let all = json_of(&get(&r, "/api/channels", &cookie, &csrf));
+    let c = &all["channels"][1];
+    assert_eq!(
+        (
+            &c["key"],
+            &c["name"],
+            &c["purpose"],
+            &c["instructions"],
+            &c["group"]
+        ),
+        (
+            &json!(key),
+            &json!("Plan"),
+            &json!("metas"),
+            &json!("Sin tablas."),
+            &json!("Trabajo")
+        ),
+        "{all}"
+    );
+    assert_eq!(style(key, json!({"group": null})), 200);
+    assert_eq!(
+        post(
+            &r,
+            "/api/channels/principal/order",
+            s,
+            &json!({"keys": ["contador"]})
+        )
+        .status,
+        200
+    );
+    // Deleted only when said so, never with a message waiting, and never principal.
+    let delete = |k: &str, b: Value| post(&r, &format!("/api/channels/{k}/delete"), s, &b).status;
+    let yes = json!({"confirm": true});
+    assert_eq!(delete(key, json!({})), 409);
+    assert_eq!(delete("principal", yes.clone()), 422);
+    let m = json!({"text": "hola", "client_id": "c1"});
+    assert_eq!(
+        post(&r, &format!("/api/channels/{key}/send"), s, &m).status,
+        200
+    );
+    assert_eq!(delete(key, yes.clone()), 409);
+    chat::take(&d, key).unwrap();
+    assert_eq!(delete(key, yes), 200);
+    assert!(person_channels::key_of(&d, key).is_err());
+    assert!(!d.data.join(format!("web/chat/{key}.json")).exists());
     assert_eq!(post(&r, "/api/channels", s, &json!({"x": 1})).status, 400);
     let got = post(
         &r,
@@ -973,4 +1029,111 @@ fn the_tasks_of_a_channel_and_the_closed_ones() {
     assert_eq!(status, 200);
     assert!(titles("channel=contador").is_empty());
     assert_eq!(titles("channel=contador&all=1"), ["facturas"]);
+}
+
+// A file goes up in pieces, is kept whole in `~/Adjuntos` under a free name, and the message that
+// carries it names its path; an image comes back for the page to draw.
+#[test]
+fn a_message_carries_the_files_sent_from_the_page() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::act(&d, &["new", "contador"]).unwrap();
+    let r = serve_with(&d, record);
+    let (cookie, csrf) = login(&r);
+    let s = (cookie.as_str(), csrf.as_str());
+    let url = "/api/channels/principal/files";
+    let b64 = super::super::tui::base64;
+    let piece = |upload: &str, name: &str, size: usize, at: usize, data: &[u8]| {
+        let body =
+            json!({"upload": upload, "name": name, "size": size, "offset": at, "data": b64(data)});
+        post(&r, url, s, &body)
+    };
+    let png = b"\x89PNG\r\n\x1a\nthe rest of it";
+    let n = png.len();
+    assert_eq!(
+        piece("u1", "foto uno.png", n, 5, &png[5..]).status,
+        409,
+        "no start"
+    );
+    let first = piece("u1", "foto uno.png", n, 0, &png[..9]);
+    assert_eq!(
+        (first.status, json_of(&first)),
+        (200, json!({"name": null}))
+    );
+    // Sent again (its answer was lost): written in its place.
+    assert_eq!(piece("u1", "foto uno.png", n, 0, &png[..9]).status, 200);
+    let done = piece("u1", "foto uno.png", n, 9, &png[9..]);
+    assert_eq!(json_of(&done)["name"], "foto uno.png", "{}", done.body);
+    let kept = d.home.join("Adjuntos/foto uno.png");
+    assert_eq!(std::fs::read(&kept).unwrap(), png);
+    // Another with that name is another file.
+    let again = piece("u2", "../foto uno.png", 3, 0, b"abc");
+    assert_eq!(json_of(&again)["name"], "foto uno-2.png");
+    assert_eq!(std::fs::read(&kept).unwrap(), png);
+    assert_eq!(
+        std::fs::read_dir(d.data.join("web/uploads"))
+            .unwrap()
+            .count(),
+        0
+    );
+
+    assert_eq!(piece("../x", "a", 1, 0, b"a").status, 400);
+    assert_eq!(piece("u3", "a", 1, 0, b"ab").status, 400, "past its size");
+    assert_eq!(piece("u3", "a", 26 << 20, 0, b"ab").status, 413);
+    let origin = [
+        ("Cookie", s.0),
+        (auth::HEADER, s.1),
+        ("Content-Type", "application/json"),
+    ];
+    assert_eq!(
+        call(r.port, "POST", url, &origin, "{}").status,
+        403,
+        "no Origin"
+    );
+
+    let send = |body: Value| post(&r, "/api/channels/principal/send", s, &body);
+    let sent =
+        send(json!({"text": "", "client_id": "c1", "files": ["foto uno.png", "foto uno-2.png"]}));
+    assert_eq!(sent.status, 200, "{}", sent.body);
+    for bad in [
+        json!({"text": "x", "client_id": "c2", "files": ["../secreto"]}),
+        json!({"text": "x", "client_id": "c2", "files": ["no-está.png"]}),
+    ] {
+        assert_eq!(send(bad).status, 422);
+    }
+    assert_eq!(
+        send(json!({"text": "", "client_id": "c2", "files": []})).status,
+        400
+    );
+    assert_eq!(
+        send(json!({"text": "x", "client_id": "c2", "files": vec!["a"; 11]})).status,
+        400
+    );
+    let text = chat::take(&d, "principal").unwrap().unwrap().text();
+    let two = d.home.join("Adjuntos/foto uno-2.png");
+    assert_eq!(
+        text,
+        format!("[File: {}]\n[File: {}]", kept.display(), two.display())
+    );
+    let seen = files::images(&d.home, &text);
+    assert_eq!(seen.len(), 1, "the other is no image");
+    assert_eq!(seen[0].data, b64(png));
+
+    let show = |q: &str| {
+        get(
+            &r,
+            &format!("/api/channels/principal/file?name={q}"),
+            s.0,
+            s.1,
+        )
+    };
+    assert_eq!(
+        json_of(&show("foto%20uno.png")),
+        json!({"mime": "image/png", "data": b64(png)})
+    );
+    for no in ["foto%20uno-2.png", "..%2Fx", "%zz", ""] {
+        assert_eq!(show(no).status, 404, "{no}");
+    }
+    assert_eq!(post(&r, "/api/shutdown", s, &json!({})).status, 200);
+    r.done.join().unwrap().unwrap();
 }

@@ -5,6 +5,8 @@
 //! never be an option; six an hour for the machine; and, in a conversation that read outside text,
 //! read by the judge, with only `FIXED_NOTIFY` going out when it flags the text or is silent.
 //!
+//! A person whose last words in the channel came from the page is notified there instead (`leave`).
+//!
 //! The desktop notifier is the brain's to choose (`--notify`, with the bus variables it needs in
 //! `--notify-env`): this host runs with an empty environment, and the model picks neither the
 //! program nor what it runs with.
@@ -49,6 +51,34 @@ pub struct NotifyCfg {
     /// What it runs with, and nothing else: the desktop's bus (`DBUS_SESSION_BUS_ADDRESS`,
     /// `XDG_RUNTIME_DIR`).
     pub env: Vec<(String, String)>,
+    /// The page's folder (`<data>/web`): a person who writes from the page is notified there.
+    pub web: Option<PathBuf>,
+}
+
+/// Whether the person's last words in channel `key` came from the page, whose folder is `web`
+/// (the brain writes it in the channel's state there, at each turn of theirs).
+pub fn on_page(web: &Path, key: &str) -> bool {
+    crate::channels::valid_name(key)
+        && fs::read(web.join(format!("chat/{key}.json")))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .is_some_and(|v| v["page"] == true)
+}
+
+/// Leaves `text` for the page, which shows it or sends it to the person's devices.
+pub fn leave(web: &Path, key: &str, text: &str) -> Result<(), String> {
+    let now = now_ms();
+    let file = format!("push/new/{now:013}-{}.json", std::process::id());
+    let n = serde_json::json!({"at_ms": now, "channel": key, "text": plain(text)});
+    crate::pending::write_private(&web.join(file), &n.to_string())
+}
+
+/// `text` as it was before `shape` escaped it (`&amp;` last, so `&amp;lt;` comes back as `&lt;`),
+/// for what draws no markup.
+pub fn plain(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
 }
 
 /// The variables a notifier may be given (`--notify-env`): where the desktop's bus is.
@@ -123,10 +153,6 @@ pub fn show(program: &Path, env: &[(String, String)], text: &str) -> Result<(), 
 /// markup, so the escapes of `shape` go back to their characters; any other is `notify-send`.
 fn argv(program: &Path, text: &str) -> Vec<String> {
     if program.file_name().is_some_and(|n| n == "osascript") {
-        let plain = text
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&amp;", "&");
         return [
             "-e",
             "on run argv",
@@ -135,7 +161,7 @@ fn argv(program: &Path, text: &str) -> Vec<String> {
             "-e",
             "end run",
             "--",
-            &plain,
+            &plain(text),
             "Clio",
         ]
         .map(String::from)
@@ -210,7 +236,8 @@ impl ToolHost {
         if text.is_empty() {
             return no("notify/empty", EMPTY);
         }
-        if !cfg.program.is_file() {
+        let page = cfg.web.as_deref().filter(|w| on_page(w, &self.channel.key));
+        if page.is_none() && !cfg.program.is_file() {
             return no("notify/none", NO_DESKTOP);
         }
         // Before the judge: whatever the judge says, something goes out, so this place is used.
@@ -247,7 +274,11 @@ impl ToolHost {
         } else {
             &text
         };
-        let (outcome, said) = match show(&cfg.program, &cfg.env, shown) {
+        let sent = match page {
+            Some(w) => leave(w, &self.channel.key, shown),
+            None => show(&cfg.program, &cfg.env, shown),
+        };
+        let (outcome, said) = match sent {
             Ok(()) => ("notified", None),
             Err(e) => ("failed", Some(e)),
         };
@@ -265,12 +296,19 @@ impl ToolHost {
         if let Some(e) = said {
             return no(
                 "notify/failed",
-                &format!("the desktop's notifier did not show it ({e}): say it in your message"),
+                &format!("the notifier did not show it ({e}): say it in your message"),
             );
         }
         let content = match why_fixed {
             Some(w) => format!("sent with fixed words ({w})"),
             None => "sent".to_owned(),
+        };
+        // The page or a device shows it later, if at all: nobody has seen it yet.
+        let content = match page {
+            Some(_) => format!(
+                "{content} to the page, not confirmed: it shows it, or their devices with notifications on do, unless this channel is open there"
+            ),
+            None => content,
         };
         Response {
             id: req.id.clone(),

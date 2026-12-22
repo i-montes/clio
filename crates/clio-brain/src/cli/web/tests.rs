@@ -147,6 +147,7 @@ fn start_with(d: &Dirs, ttl: Duration) -> Running {
         proc: super::tailnet::PROC,
         stop: Arc::default(),
         turn: |_, _| Ok(()),
+        push: |_, _| Err("no push in tests".into()),
     };
     let d = d.clone();
     let done = std::thread::spawn(move || serve(l, d, &opts));
