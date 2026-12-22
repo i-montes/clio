@@ -392,6 +392,33 @@ pub fn check_wakes(app: &mut App) -> Option<Cmd> {
     })
 }
 
+/// How often the open chat looks for what the page left for its channel.
+pub const WEB_EVERY_MS: u64 = 1000;
+
+/// A tick: the person's host-mode chat, open and with nothing running or asked (`chat_waits`, a
+/// card), looks every `WEB_EVERY_MS` for what the page left for its channel: the terminal is the
+/// channel's one runner while it holds it, so the page's messages are its next turn.
+pub fn check_web(app: &mut App) -> Option<Cmd> {
+    if !app.pi
+        || !app.host
+        || chat_waits(app)
+        || app.chat.failed.is_some()
+        || app.chat.approvals.card.is_some()
+    {
+        return None;
+    }
+    let c = &mut app.chat;
+    if c.web_ms
+        .is_some_and(|t| app.now_ms < t.saturating_add(WEB_EVERY_MS))
+    {
+        return None;
+    }
+    c.web_ms = Some(app.now_ms);
+    Some(Cmd::WebTake {
+        run: c.session_id.clone(),
+    })
+}
+
 /// What a look found: this conversation's wakes the chat may fire (what is due now), and those
 /// the look dropped, said. Another conversation's are never this chat's.
 pub fn wakes_due(app: &mut App, wakes: Vec<clio_toolhost::wakes::Wake>) {

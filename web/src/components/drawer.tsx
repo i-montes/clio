@@ -221,7 +221,6 @@ export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }
       archived: false,
       unread: false,
       last_ms: null,
-      open_elsewhere: false,
       running: false,
       queued: 0,
     },

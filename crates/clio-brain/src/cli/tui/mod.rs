@@ -1749,8 +1749,14 @@ impl Ctx {
     }
 
     /// A turn of the open chat with `text` (empty: one Clio starts); `wake`: the wake it is the
-    /// turn of, settled when it ends.
-    fn chat_send(&self, text: String, wake: Option<super::away::WakeTurn>) {
+    /// turn of, settled when it ends; `web`: what it took from the page for its channel. A turn in
+    /// a channel's conversation writes its events for the page, as the page's own turn does.
+    fn chat_send(
+        &self,
+        text: String,
+        wake: Option<super::away::WakeTurn>,
+        web: Option<(String, super::web::chat::Taken)>,
+    ) {
         let Some((session, id)) = self.current_chat_id() else {
             self.send(Bg::Done(Err(words::pick(
                 "no hay ninguna sesión abierta",
@@ -1766,8 +1772,19 @@ impl Ctx {
         let (slot, logins) = (self.chat.clone(), self.logins.clone());
         self.spawn(
             move |d, tx| {
+                use super::web::chat as page;
+                let web = web.or_else(|| {
+                    let key = page::channel_of(d, &id)?;
+                    page::begin(d, &key, &text).ok().map(|t| (key, t))
+                });
+                let scrub = super::debug::scrubber(d);
                 let mut forward = |e: &clio_brain::pi::rpc::Event| {
                     let _ = tx.send(Input::Bg(Bg::ChatEvent(e.clone())));
+                    if let Some((key, _)) = &web
+                        && let Some(v) = page::event_of(e, &scrub)
+                    {
+                        page::push(d, key, v);
+                    }
                     // What a permission window approved in that call: a quiet note.
                     if matches!(e, clio_brain::pi::rpc::Event::ToolEnd { .. }) {
                         for n in session.granted_news() {
@@ -1788,6 +1805,20 @@ impl Ctx {
                     let _ = tx.send(Input::Bg(Bg::Unsent(text.clone(), e.to_string())));
                 }
                 let result = result.map_err(|e| e.to_string());
+                if let Some((key, t)) = web {
+                    // As the page's own turn ends (`away::go`): a model that failed and said nothing
+                    // is an error to read; a `prompt-capture:` one renews the session here and the
+                    // words go again in the new one, as a turn of their own.
+                    let o = match &result {
+                        Ok(s) if s.text.trim().is_empty() && !s.errors.is_empty() => {
+                            let why = s.errors.join("; ");
+                            super::away::Outcome::Failed(clio_brain::pi::round::cap(&why, 300))
+                        }
+                        Ok(_) => super::away::Outcome::Done,
+                        Err(e) => super::away::Outcome::NotRun(e.clone()),
+                    };
+                    page::ended(d, &key, t, &o);
+                }
                 // A wake's turn ended: fired, given back to wait, or dropped (said here).
                 if let Some(w) = wake {
                     let ran = result.as_ref().map(|_| ()).map_err(String::as_str);
@@ -2116,16 +2147,46 @@ impl Ctx {
                             }
                             _ => None,
                         };
-                        let waited = key.as_deref().is_some_and(|k| {
-                            if starting(d, k)
-                                .is_some_and(|r| super::away::working_in(d, &r).is_some())
-                            {
-                                let note = super::away::FINISHING.to_owned();
-                                let _ = tx.send(Input::Bg(Bg::OpenNote { seq, note }));
+                        // The page's turn runs in the channel: shown here as it goes, with the
+                        // history above it, and the chat takes the conversation once it ends (never
+                        // asked to stop: one runner at a time, the page's until then).
+                        let followed = key.as_deref().is_some_and(|k| {
+                            if super::web::chat::page_turn(d, k).is_none() {
+                                return false;
                             }
-                            // Her first reply comes well within it; past it, as before.
-                            wait_starting(d, k, std::time::Duration::from_secs(120))
+                            if let Some((_, reference)) = channel_head(d, k) {
+                                let (file, page, previous) = history_page(d, reference, None);
+                                let _ = tx.send(Input::Bg(Bg::History {
+                                    seq,
+                                    file,
+                                    page,
+                                    previous,
+                                }));
+                            }
+                            let gone = || slot.lock().map_or(true, |g| g.latest != seq);
+                            let mut each = |ev| {
+                                let _ = tx.send(Input::Bg(Bg::WebEvent { seq, ev }));
+                            };
+                            super::web::chat::follow(d, k, &gone, &mut each);
+                            // What was shown goes, ended or not: the history below has it.
+                            each(serde_json::json!({"kind": "turn_end"}));
+                            true
                         });
+                        // The person went elsewhere meanwhile: the page's turn is not asked to stop.
+                        if followed && slot.lock().map_or(true, |g| g.latest != seq) {
+                            return Err("cancelled".into());
+                        }
+                        let waited = followed
+                            || key.as_deref().is_some_and(|k| {
+                                if starting(d, k)
+                                    .is_some_and(|r| super::away::working_in(d, &r).is_some())
+                                {
+                                    let note = super::away::FINISHING.to_owned();
+                                    let _ = tx.send(Input::Bg(Bg::OpenNote { seq, note }));
+                                }
+                                // Her first reply comes well within it; past it, as before.
+                                wait_starting(d, k, std::time::Duration::from_secs(120))
+                            });
                         // `clio` alone: the conversation the drawer would list first, opened as
                         // the drawer opens it.
                         let target = match target {
@@ -2256,7 +2317,16 @@ impl Ctx {
                     },
                 );
             }
-            Cmd::ChatSend { text } => self.chat_send(text, None),
+            Cmd::ChatSend { text } => self.chat_send(text, None, None),
+            Cmd::ChatSendWeb { key, taken } => {
+                self.chat_send(taken.text(), None, Some((key, taken)))
+            }
+            Cmd::WebTake { run } => self.spawn(
+                move |d, _| super::web::chat::taken_by(d, &run),
+                // A file that cannot be read now is looked at again in a second.
+                |r| Bg::WebTaken(r.ok().and_then(Result::ok).flatten()),
+            ),
+            Cmd::WebPutBack { key, taken } => super::web::chat::put_back(&self.dirs, &key, taken),
             // The runtime looks again (a few files): a turn with no words of the person, or none.
             Cmd::ChatOnward { why } => {
                 let started = self.current_chat().is_some_and(|s| s.go_on(why));
@@ -2324,7 +2394,7 @@ impl Ctx {
                 let started = turn.is_some();
                 self.send(Bg::WakeFired { notes, started });
                 if turn.is_some() {
-                    self.chat_send(String::new(), turn);
+                    self.chat_send(String::new(), turn, None);
                 }
             }
             // The tool host told the turn is Clio's own before the findings go, then the turn; the
@@ -2336,7 +2406,7 @@ impl Ctx {
                 });
                 self.send(Bg::WakeFired { notes, started });
                 if started {
-                    self.chat_send(String::new(), None);
+                    self.chat_send(String::new(), None, None);
                 }
             }
             Cmd::Wakes(args) => self.spawn(

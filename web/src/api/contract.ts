@@ -18,8 +18,6 @@ export const ChannelSchema = z.object({
   /** Something new since the page last read its newest messages. */
   unread: z.boolean(),
   last_ms: z.number().nullable(),
-  /** The terminal has it open: a message from here waits until the terminal leaves it. */
-  open_elsewhere: z.boolean(),
   running: z.boolean(),
   queued: z.number().int().nonnegative(),
 });
@@ -46,7 +44,6 @@ export const SentSchema = z.object({
   turn: z.number().int(),
   seq: z.number().int(),
   running: z.boolean(),
-  open_elsewhere: z.boolean(),
 });
 
 export const EventSchema = z.object({
@@ -68,10 +65,9 @@ export const EventsSchema = z.object({
   events: z.array(EventSchema),
   /** Old events were cut: the messages are read again. */
   gap: z.boolean(),
-  /** A turn runs, or messages wait for one. */
+  /** A turn runs (here or in the terminal), or messages wait for one. */
   running: z.boolean(),
   queued: z.number().int().nonnegative(),
-  open_elsewhere: z.boolean(),
 });
 
 export const StoppedSchema = z.object({ stopped: z.boolean(), dropped: z.number().int().nonnegative() });

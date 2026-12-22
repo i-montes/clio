@@ -259,6 +259,10 @@ pub struct Chat {
     pub sel: Option<super::select::Sel>,
     /// The conversation's cells at the last draw: what a selection copies.
     pub shown: RefCell<ratatui::buffer::Buffer>,
+    /// When the chat last looked for what the page left for its channel (`onward::check_web`).
+    pub web_ms: Option<u64>,
+    /// The page's turn is shown as it goes while the chat waits to open (`on_web`).
+    following: bool,
 }
 
 impl Default for Chat {
@@ -332,6 +336,8 @@ impl Chat {
             first_day: false,
             sel: None,
             shown: RefCell::default(),
+            web_ms: None,
+            following: false,
         }
     }
 
@@ -626,6 +632,66 @@ impl Chat {
             {
                 *state = ToolState::Stopped;
             }
+        }
+    }
+
+    /// An event of the page's turn (`web::chat::follow`) while the chat waits to open: the person's
+    /// words, Clio's text as it comes, her tools by name, notes. At its end what was shown goes: the
+    /// history, read again, has the whole turn.
+    pub fn on_web(&mut self, ev: &Value) {
+        // Stored as it came, like Pi's: sanitized when drawn.
+        let text = |k: &str| ev[k].as_str().unwrap_or("").to_owned();
+        match ev["kind"].as_str() {
+            Some("turn_start") => {
+                self.following = true;
+                let t = text("text");
+                if !t.is_empty() {
+                    self.items.push(Item::User(t));
+                }
+            }
+            Some(_) if !self.following => {}
+            Some("text_delta") => {
+                let left = MAX_HELD.saturating_sub(self.held);
+                match self.last_live() {
+                    Some(t) => self.held += append_capped(t, &text("text"), left),
+                    None => {
+                        let mut t = String::new();
+                        append_capped(&mut t, &text("text"), left);
+                        self.items.push(Item::Assistant {
+                            text: t,
+                            live: true,
+                        });
+                    }
+                }
+            }
+            Some("tool") if ev["state"] == "start" => self.items.push(Item::Tool {
+                id: format!("web:{}", ev["seq"]),
+                name: text("name"),
+                summary: String::new(),
+                reason: String::new(),
+                state: ToolState::Running,
+                ms: None,
+            }),
+            Some("tool") => {
+                let name = text("name");
+                if let Some(Item::Tool { state, .. }) = self.items.iter_mut().rev().find(
+                    |i| matches!(i, Item::Tool { name: n, state: ToolState::Running, .. } if *n == name),
+                ) {
+                    *state = if ev["error"] == true {
+                        ToolState::Failed
+                    } else {
+                        ToolState::Ok
+                    };
+                }
+            }
+            Some("note") => self.items.push(Item::Note(text("text"))),
+            Some("error") => self.items.push(Item::Error(text("text"))),
+            Some("turn_end") => {
+                self.following = false;
+                self.items.clear();
+                self.rendered.take();
+            }
+            _ => {}
         }
     }
 
@@ -1256,6 +1322,27 @@ pub fn send_text(app: &mut App, text: String) -> Vec<Cmd> {
         c.start_turn(app.now_ms);
         cmds = vec![Cmd::ChatSend { text }];
     }
+    if own {
+        cmds.insert(0, Cmd::OwnTurn { on: false });
+    }
+    cmds
+}
+
+/// What the page left for this chat's channel, taken (`Cmd::WebTake`): the person's message, sent
+/// as one typed here is when nothing runs; if something started meanwhile it waits again, first.
+pub fn web_taken(app: &mut App, key: String, taken: crate::cli::web::chat::Taken) -> Vec<Cmd> {
+    let c = &mut app.chat;
+    if c.running || c.opening || c.compacting || c.queued.is_some() || c.failed.is_some() {
+        return vec![Cmd::WebPutBack { key, taken }];
+    }
+    let text = taken.text();
+    c.scroll.set(0);
+    c.items.push(Item::User(text.clone()));
+    c.approvals.auto_turns = 0;
+    let own = std::mem::take(&mut c.onward.own);
+    c.onward = super::onward::Onward::after(&text);
+    c.start_turn(app.now_ms);
+    let mut cmds = vec![Cmd::ChatSendWeb { key, taken }];
     if own {
         cmds.insert(0, Cmd::OwnTurn { on: false });
     }

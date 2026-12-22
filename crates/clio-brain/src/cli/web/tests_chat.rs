@@ -352,8 +352,9 @@ fn a_message_is_queued_once_and_its_turn_is_started_apart() {
     assert_eq!(post(&r, "/api/shutdown", s, &json!({})).status, 200);
 }
 
-// The turn waits while the terminal holds the channel's conversation, starts once it lets go
-// (not again while it starts), and a start that fails says why and drops what waited.
+// While the terminal holds the channel's conversation the page's server starts no turn: the
+// terminal takes what waits (once per client id) as its next turn. Once it lets go the turn starts
+// apart (not again while it starts), and a start that fails says why and drops what waited.
 #[test]
 fn a_turn_waits_for_the_terminal_and_a_failed_start_says_why() {
     let t = tempfile::tempdir().unwrap();
@@ -370,7 +371,33 @@ fn a_turn_waits_for_the_terminal_and_a_failed_start_says_why() {
     let all = chat::route(&d, "GET", "/api/channels", "", &Value::Null)
         .unwrap()
         .1;
-    assert_eq!(all["channels"][0]["open_elsewhere"], true, "{all}");
+    assert!(all["channels"][0].get("open_elsewhere").is_none(), "{all}");
+    // The terminal takes it; a run that is not the channel's conversation takes nothing.
+    assert!(chat::taken_by(&d, "20261201-zzzz").unwrap().is_none());
+    let (key, taken) = chat::taken_by(&d, "20261201-aaaa").unwrap().unwrap();
+    assert_eq!((key.as_str(), taken.turn), ("principal", 1));
+    assert!(chat::taken_by(&d, "20261201-aaaa").unwrap().is_none());
+    // The page retries the same message: its turn, and it does not wait again.
+    assert_eq!(chat::queue(&d, "principal", "hola", "c1").unwrap().0, 1);
+    chat::tick(&d, &mut kicked, record);
+    assert!(started(&d).is_empty(), "the terminal took it");
+    let ev = chat::route(
+        &d,
+        "GET",
+        "/api/channels/principal/events",
+        "",
+        &Value::Null,
+    )
+    .unwrap()
+    .1;
+    assert_eq!(
+        (&ev["events"][0]["client_ids"], &ev["events"][0]["text"]),
+        (&json!(["c1"]), &json!("hola")),
+        "{ev}"
+    );
+    assert_eq!((&ev["running"], &ev["queued"]), (&json!(true), &json!(0)));
+    chat::ended(&d, &key, taken, &super::super::away::Outcome::Done);
+    chat::queue(&d, "principal", "otra", "c2").unwrap();
     drop(held);
     chat::tick(&d, &mut kicked, record);
     chat::tick(&d, &mut kicked, record);
@@ -522,6 +549,161 @@ fn a_turns_events_come_after_their_seq() {
         "{text}"
     );
     assert_eq!(ev[2]["outcome"], "stopped", "{last}");
+}
+
+// A turn of the terminal's own in a channel's conversation (the person typed, or Clio goes on)
+// writes the page's events as the page's turn does: its words in `turn_start`, Clio's text scrubbed,
+// its end; the page sees it run while the terminal holds the conversation. A run that is not the
+// channel's current session is no channel's to write for.
+#[test]
+fn a_terminal_turn_writes_the_pages_events() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    session(&d, "20261201-aaaa", None, None, &[("user", "hola")]);
+    session(
+        &d,
+        "20261201-bbbb",
+        None,
+        Some("20261201-aaaa"),
+        &[("user", "y")],
+    );
+    assert_eq!(chat::channel_of(&d, "20261201-aaaa"), None, "not its head");
+    assert_eq!(
+        chat::channel_of(&d, "20261201-bbbb").as_deref(),
+        Some("principal")
+    );
+    let lock = d.runs.join("20261201-bbbb/session.lock");
+    std::fs::write(&lock, "").unwrap();
+    let held = std::fs::File::open(&lock).unwrap();
+    assert!(lock_now(&held));
+    let typed = chat::begin(&d, "principal", "desde la terminal").unwrap();
+    let own = |d: &Dirs| chat::begin(d, "principal", "").unwrap();
+    let key = format!("sk-ant-api03-{}", "K4".repeat(24));
+    let delta = clio_brain::pi::rpc::Event::MessageUpdate {
+        usage: None,
+        kind: "text_delta".into(),
+        delta: Some(format!("la llave es {key}")),
+    };
+    let s = clio_vault::Scrubber::default();
+    chat::push(&d, "principal", chat::event_of(&delta, &s).unwrap());
+    let events = || {
+        chat::route(
+            &d,
+            "GET",
+            "/api/channels/principal/events",
+            "",
+            &Value::Null,
+        )
+        .unwrap()
+        .1
+    };
+    assert_eq!(events()["running"], true, "the terminal runs it");
+    chat::ended(&d, "principal", typed, &super::super::away::Outcome::Done);
+    let mine = own(&d);
+    chat::ended(
+        &d,
+        "principal",
+        mine,
+        &super::super::away::Outcome::NotRun("pi".into()),
+    );
+    let all = events();
+    assert!(!all.to_string().contains(&key), "{all}");
+    let shown: Vec<(&str, &Value)> = all["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["kind"].as_str().unwrap(), &e["text"]))
+        .collect();
+    assert_eq!(
+        shown[..3],
+        [
+            ("turn_start", &json!("desde la terminal")),
+            (
+                "text_delta",
+                &json!(format!("la llave es {}", s.scrub(&key)))
+            ),
+            ("turn_end", &Value::Null),
+        ],
+        "{all}"
+    );
+    assert_eq!(
+        (shown[3], shown[4].0, shown[5].0),
+        (("turn_start", &Value::Null), "error", "turn_end"),
+        "Clio's own turn has no words of the person: {all}"
+    );
+    assert_eq!(all["events"][2]["outcome"], "done");
+    assert_eq!(all["running"], false);
+    drop(held);
+    // A session renewed from it (`meta.previous`), held and with no Pi file until its first reply,
+    // is the channel's too.
+    let next = d.runs.join("20261201-cccc");
+    std::fs::create_dir_all(&next).unwrap();
+    let meta = json!({"id": "20261201-cccc", "workspace": d.home, "instruction": "Pi session",
+        "created_ms": 0, "host": true, "previous": "20261201-bbbb"});
+    std::fs::write(next.join("meta.json"), meta.to_string()).unwrap();
+    std::fs::write(next.join("session.lock"), "").unwrap();
+    let held = std::fs::File::open(next.join("session.lock")).unwrap();
+    assert!(lock_now(&held));
+    assert_eq!(
+        chat::channel_of(&d, "20261201-cccc").as_deref(),
+        Some("principal")
+    );
+}
+
+// A terminal opening the channel while the page's turn runs follows it from its `turn_start` (an
+// earlier turn is not shown again) as it comes, until its `turn_end`; with no page's turn there is
+// nothing to follow.
+#[test]
+fn the_terminal_follows_the_pages_turn_until_it_ends() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    session(&d, "20261201-aaaa", None, None, &[("user", "hola")]);
+    assert!(chat::page_turn(&d, "principal").is_none());
+    let before = chat::begin(&d, "principal", "antes").unwrap();
+    chat::ended(&d, "principal", before, &super::super::away::Outcome::Done);
+    chat::queue(&d, "principal", "hola", "c1").unwrap();
+    let taken = chat::take(&d, "principal").unwrap().unwrap();
+    let away = d.data.join("away");
+    std::fs::create_dir_all(&away).unwrap();
+    let pid = std::process::id();
+    let r = json!({"run": "20261201-aaaa", "why": "web", "pid": pid,
+        "pid_start": super::super::turn_mark::pid_start(pid).unwrap(), "started_ms": 1});
+    std::fs::write(away.join("running.json"), r.to_string()).unwrap();
+    assert_eq!(
+        chat::page_turn(&d, "principal").as_deref(),
+        Some("20261201-aaaa")
+    );
+    let delta = |t: &str| json!({"kind": "text_delta", "text": t});
+    chat::push(&d, "principal", delta("Ho"));
+    let dd = d.clone();
+    let turn = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        chat::push(
+            &dd,
+            "principal",
+            json!({"kind": "text_delta", "text": "la"}),
+        );
+        chat::ended(&dd, "principal", taken, &super::super::away::Outcome::Done);
+    });
+    let mut seen = vec![];
+    chat::follow(&d, "principal", &|| false, &mut |e| {
+        seen.push(format!(
+            "{} {}",
+            e["kind"].as_str().unwrap(),
+            e["text"].as_str().unwrap_or("")
+        ));
+    });
+    turn.join().unwrap();
+    assert_eq!(
+        seen,
+        [
+            "turn_start hola",
+            "text_delta Ho",
+            "text_delta la",
+            "turn_end "
+        ]
+    );
 }
 
 // The history crosses the channel's sessions (`meta.previous`), the person's words without

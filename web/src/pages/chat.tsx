@@ -2,7 +2,7 @@ import { ArrowDown, ArrowUp, Square, Wrench } from "lucide-react";
 import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import useSWR from "swr";
 
-import { events, readMessages, send, stop, useChannels } from "../api/channels";
+import { events, readMessages, send, stop } from "../api/channels";
 import { useLive } from "../api/client";
 import type { Msg } from "../api/contract";
 import { PendingSchema } from "../api/schemas";
@@ -86,7 +86,7 @@ function Line({ m }: { m: Item }) {
 }
 
 /** One channel's conversation: its messages, the running turn as it comes, and the composer. */
-function Conversation({ channel, elsewhere: atFirst }: { channel: string; elsewhere: boolean }) {
+function Conversation({ channel }: { channel: string }) {
   const words = useT();
   const t = words.web;
   const { data, error, mutate } = useSWR(["messages", channel], () => readMessages(channel), {
@@ -95,7 +95,6 @@ function Conversation({ channel, elsewhere: atFirst }: { channel: string; elsewh
   const [older, setOlder] = useState<{ items: Msg[]; before: string | null }>({ items: [], before: null });
   const [extra, setExtra] = useState<Item[]>([]);
   const [running, setRunning] = useState(false);
-  const [elsewhere, setElsewhere] = useState<boolean | null>(null);
   const [draft, setDraft] = useState("");
   const [far, setFar] = useState(false);
   const [options, setOptions] = useState(false);
@@ -133,7 +132,6 @@ function Conversation({ channel, elsewhere: atFirst }: { channel: string; elsewh
         }
         l.running = r.running;
         setRunning(r.running);
-        setElsewhere(r.open_elsewhere);
       } catch {
         // The next tick tries again.
       } finally {
@@ -188,8 +186,7 @@ function Conversation({ channel, elsewhere: atFirst }: { channel: string; elsewh
     setExtra((x) => [...x, { id: `local:${id}`, role: "person", text, ts: Date.now(), client_id: id }]);
     live.current.sent = Date.now();
     try {
-      const r = await send(channel, text, id);
-      setElsewhere(r.open_elsewhere);
+      await send(channel, text, id);
       poke.current();
     } catch (err) {
       setExtra((x) => x.filter((m) => m.id !== `local:${id}`));
@@ -262,7 +259,6 @@ function Conversation({ channel, elsewhere: atFirst }: { channel: string; elsewh
         </button>
       )}
       <form onSubmit={(e) => void submit(e)} className="absolute inset-x-2.5 bottom-[82px] z-10 mx-auto max-w-2xl">
-        {(elsewhere ?? atFirst) && <p className="mb-1.5 px-3 text-center text-xs text-muted-foreground">{t.elsewhere}</p>}
         <div className="rounded-[22px] border bg-background px-3.5 pt-3 pb-2.5 shadow-[0_8px_28px_var(--shade)]">
           <textarea
             aria-label={t.write}
@@ -319,6 +315,5 @@ function Conversation({ channel, elsewhere: atFirst }: { channel: string; elsewh
 /** The Chat tab: the channel the person is in. */
 export function Chat() {
   const channel = useUi((s) => s.channel);
-  const c = useChannels().data?.channels.find((x) => x.key === channel);
-  return <Conversation key={channel} channel={channel} elsewhere={!!c?.open_elsewhere} />;
+  return <Conversation key={channel} channel={channel} />;
 }

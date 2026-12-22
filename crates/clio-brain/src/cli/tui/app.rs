@@ -150,6 +150,22 @@ pub enum Cmd {
     ChatSend {
         text: String,
     },
+    /// What the page left for this chat's channel (`web::chat::taken_by`) goes as the person's
+    /// message: a turn like `ChatSend`, its events written for the page under the turn it took.
+    ChatSendWeb {
+        key: String,
+        taken: crate::cli::web::chat::Taken,
+    },
+    /// Looks whether the page left messages for the open conversation's channel (`run`) and takes
+    /// them (`Bg::WebTaken`).
+    WebTake {
+        run: String,
+    },
+    /// What was taken from the page and could not go now waits again, first.
+    WebPutBack {
+        key: String,
+        taken: crate::cli::web::chat::Taken,
+    },
     /// Clio goes on by herself (`onward`): a turn with no words of the person, if the runtime
     /// agrees nothing waits (`Session::go_on`).
     ChatOnward {
@@ -444,6 +460,13 @@ pub enum Bg {
         previous: Option<String>,
     },
     ChatEvent(clio_brain::pi::rpc::Event),
+    /// What the page left for the open conversation's channel, taken (`Cmd::WebTake`).
+    WebTaken(Option<(String, crate::cli::web::chat::Taken)>),
+    /// An event of the page's turn that chat `seq` shows while it waits to open (`web::chat::follow`).
+    WebEvent {
+        seq: u64,
+        ev: serde_json::Value,
+    },
     /// Host mode: what the turn of conversation `.0` set aside, one question each: (id, «class»
     /// and what, and the change itself when it is one to the person's blocks).
     ChatAsks(String, Vec<(String, String, Option<super::ask::BlockAsk>)>),
@@ -1181,6 +1204,7 @@ fn step(app: &mut App, input: Input) -> Vec<Cmd> {
                 next_ask(app);
             }
             let mut cmds: Vec<Cmd> = super::onward::check_wakes(app).into_iter().collect();
+            cmds.extend(super::onward::check_web(app));
             if app.panel && app.screen == Screen::Chat && ms >= app.panel_at + PANEL_REFRESH_MS {
                 cmds.extend(app.load_panel(false));
             }
@@ -2063,6 +2087,15 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                 c.title.clone_from(&r.title);
             }
             c.file = Some(file);
+            vec![]
+        }
+        Bg::WebTaken(taken) => {
+            taken.map_or_else(Vec::new, |(key, t)| super::chat::web_taken(app, key, t))
+        }
+        Bg::WebEvent { seq, ev } => {
+            if seq == app.chat.seq {
+                app.chat.on_web(&ev);
+            }
             vec![]
         }
         Bg::ChatEvent(e) => {
