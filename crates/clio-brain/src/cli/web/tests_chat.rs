@@ -560,14 +560,14 @@ fn a_terminal_turn_writes_the_pages_events() {
     let t = tempfile::tempdir().unwrap();
     let d = dirs_in(t.path());
     person_channels::all(&d);
-    session(&d, "20261201-aaaa", None, None, &[("user", "hola")]);
-    session(
-        &d,
-        "20261201-bbbb",
-        None,
-        Some("20261201-aaaa"),
-        &[("user", "y")],
-    );
+    let a = session(&d, "20261201-aaaa", None, None, &[("user", "hola")]);
+    let b = session(&d, "20261201-bbbb", None, Some(&a), &[("user", "y")]);
+    // Written in the same moment (a fast disk): the head comes from the chain, not from mtimes.
+    let same = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    for f in [&a, &b] {
+        let f = std::fs::File::options().write(true).open(f).unwrap();
+        f.set_modified(same).unwrap();
+    }
     assert_eq!(chat::channel_of(&d, "20261201-aaaa"), None, "not its head");
     assert_eq!(
         chat::channel_of(&d, "20261201-bbbb").as_deref(),
@@ -640,7 +640,7 @@ fn a_terminal_turn_writes_the_pages_events() {
     let next = d.runs.join("20261201-cccc");
     std::fs::create_dir_all(&next).unwrap();
     let meta = json!({"id": "20261201-cccc", "workspace": d.home, "instruction": "Pi session",
-        "created_ms": 0, "host": true, "previous": "20261201-bbbb"});
+        "created_ms": 0, "host": true, "previous": b});
     std::fs::write(next.join("meta.json"), meta.to_string()).unwrap();
     std::fs::write(next.join("session.lock"), "").unwrap();
     let held = std::fs::File::open(next.join("session.lock")).unwrap();
