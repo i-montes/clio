@@ -260,6 +260,15 @@ const es = {
       theme: "Apariencia",
       themes: { system: "Sistema", light: "Claro", dark: "Oscuro" },
       version: "versión {v}",
+      share: {
+        title: "Abrir en otro dispositivo",
+        body: "Ábrela en tu celular o en otro equipo de tu tailnet: entras con tu cuenta de Tailscale, sin código.",
+        copy: "Copiar",
+        copied: "Copiada",
+        send: "Compartir",
+        qr: "Código QR de la dirección",
+        none: "Para abrirla en el celular hace falta Tailscale en esta máquina y en el celular, o un túnel ssh.",
+      },
     },
     parts: {
       on: "{n} encendidas",
@@ -997,6 +1006,15 @@ const en: Words = {
       theme: "Appearance",
       themes: { system: "System", light: "Light", dark: "Dark" },
       version: "version {v}",
+      share: {
+        title: "Open on another device",
+        body: "Open it on your phone or another computer of your tailnet: you come in with your Tailscale account, no code.",
+        copy: "Copy",
+        copied: "Copied",
+        send: "Share",
+        qr: "QR code of the address",
+        none: "To open it on your phone you need Tailscale on this machine and on the phone, or an ssh tunnel.",
+      },
     },
     parts: {
       on: "{n} on",

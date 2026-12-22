@@ -477,6 +477,10 @@ fn the_state_tells_how_clio_stands_and_holds_no_key() {
     assert_eq!(v["model"], cfg.model.model);
     assert_eq!(v["vault"], "missing");
     assert_eq!(v["waiting"], 1);
+    assert!(
+        v["tailnet"].is_null(),
+        "not on the tailnet: no address to share"
+    );
     assert!(v["bypass"].is_null() && v["window"].is_null());
     // The doctor's summary comes in the background, then stays.
     let mut doctor = v["doctor"].clone();

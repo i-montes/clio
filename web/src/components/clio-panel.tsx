@@ -10,6 +10,7 @@ import { usd, when } from "../lib/format";
 import { cn } from "../lib/utils";
 import { type Theme, useUi } from "../store/ui";
 import { Enso, focus, Group, Opt } from "./design";
+import { Share } from "./share";
 import { Dialog } from "./ui/dialog";
 
 const Box = ({ children }: { children: ReactNode }) => (
@@ -42,7 +43,7 @@ function Go({
 
 /**
  * The «Clio» panel: the model and version, how she stands (vault, permissions, today's spend), the
- * settings, the pages of before (state, activity, usage, keys, the doctor), the theme and the
+ * page's tailnet address to open it on another device, the settings, the pages of before (state, activity, usage, keys, the doctor), the theme and the
  * page's power.
  */
 export function ClioPanel({ open, onClose, onStop }: { open: boolean; onClose: () => void; onStop: () => void }) {
@@ -112,6 +113,12 @@ export function ClioPanel({ open, onClose, onStop }: { open: boolean; onClose: (
                   />
                 )}
               </div>
+            </Box>
+          </section>
+          <section>
+            <Group>{w.share.title}</Group>
+            <Box>
+              <Share address={s.tailnet} />
             </Box>
           </section>
           <section>
