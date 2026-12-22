@@ -282,7 +282,6 @@ const es = {
     empty: "Todavía no hay mensajes en este canal.",
     thinking: "Clio está escribiendo",
     waits: "Espera tu visto bueno",
-    noLonger: "Ya no espera tu visto bueno",
     exact: "Solo se aprueba exactamente lo que ves; si cambia, no se aprueba nada.",
     opts: {
       title: "Opciones del chat",
@@ -1122,7 +1121,6 @@ const en: Words = {
     empty: "No messages in this channel yet.",
     thinking: "Clio is writing",
     waits: "Waits for your yes",
-    noLonger: "No longer waits for your yes",
     exact: "Only exactly what you see is approved; if it changes, nothing is.",
     opts: {
       title: "Chat options",

@@ -20,20 +20,15 @@ import { useUi } from "../store/ui";
 import { headOf, PendingBody } from "./approvals";
 import { Failed } from "./state/tabs";
 
-/** An approval card of the chat: the item whole from `/api/pending`, answered here or anywhere. */
+/** An approval card of the chat: the item whole from `/api/pending`, answered here or anywhere;
+ * nothing once it no longer waits. */
 function Card({ id }: { id: string }) {
   const t = useT().web;
   const { data } = useLive("/api/pending", PendingSchema);
   const item = data?.items.find((i) => i.id === id);
-  if (!data) return null;
-  if (!item)
-    return (
-      <div className="my-1 rounded-[18px] border bg-sidebar p-4 text-sm text-ink2">
-        {t.noLonger} · <span className="font-mono text-xs">{id}</span>
-      </div>
-    );
+  if (!data || !item) return null;
   return (
-    <div className="my-1 rounded-[18px] border bg-card p-4 shadow-[0_6px_24px_var(--shade)]">
+    <div className="mt-1 mb-6 rounded-[18px] border bg-card p-4 shadow-[0_6px_24px_var(--shade)]">
       <p className="mb-2.5 flex items-center gap-2 text-[13px] font-semibold text-seal">
         <span className="size-2 rounded-full bg-seal" aria-hidden="true" />
         {t.waits}
@@ -65,7 +60,7 @@ function Line({ m, channel, color }: { m: Item; channel: string; color?: string 
         {m.text}
       </p>
     );
-  if (m.role === "card") return <div className="mb-5">{m.card && <Card id={m.card.pending_id} />}</div>;
+  if (m.role === "card") return m.card ? <Card id={m.card.pending_id} /> : null;
   if (m.role === "person") {
     const { text, files } = filesOf(m.text ?? "");
     return (
