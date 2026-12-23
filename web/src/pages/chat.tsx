@@ -136,7 +136,7 @@ function Conversation({ channel }: { channel: string }) {
   const live = useRef({ after: null as number | null, running: false, sent: 0, took: new Set<string>() });
   const sending = useRef<Promise<unknown>>(Promise.resolve());
   const poke = useRef(() => {});
-  const ready = !!data && !error;
+  const ready = !!known;
   const setChannel = useUi((s) => s.setChannel);
 
   // Deleted (a notification of it tapped, or it was open here): the main chat.
@@ -172,6 +172,9 @@ function Conversation({ channel }: { channel: string }) {
         const r = await events(channel, l.after ?? 0);
         if (!alive) return;
         const first = l.after === null;
+        // A turn ended, or old events were cut: the history has it. With that not read (a passing
+        // error) the turn's lines stay, and the next tick asks for both again.
+        if (r.gap || (!first && r.events.some((e) => e.kind === "turn_end"))) await mutate(read(), { revalidate: false });
         l.after = lastSeq(r.events, l.after ?? 0);
         for (const e of r.events) e.client_ids?.forEach((id) => l.took.add(id));
         const back = useDrafts.getState().drafts[channel];
@@ -181,15 +184,10 @@ function Conversation({ channel }: { channel: string }) {
           // It had gone, files too.
           if (left.text !== back.text || !left.text) setFiles((fs) => fs.filter((f) => !f.name || !back.failed?.files.includes(f.name)));
         }
-        if (r.gap || first) {
-          // Old events were cut, or this is the first read: the history has what ended, and
-          // only a turn still running is drawn from its events.
-          if (r.gap) await mutate();
-          setExtra((x) => apply(x.filter((m) => m.role === "person"), r.running ? current(r.events) : []));
-        } else if (r.events.length) {
-          if (r.events.some((e) => e.kind === "turn_end")) await mutate();
-          setExtra((x) => apply(x, r.events));
-        }
+        // Of a first read, or past a cut, only a turn still running is drawn from its events.
+        setExtra((x) =>
+          r.gap || first ? apply(x.filter((m) => m.role === "person"), r.running ? current(r.events) : []) : apply(x, r.events),
+        );
         l.running = r.running;
         setRunning(r.running);
       } catch (e) {
@@ -206,7 +204,7 @@ function Conversation({ channel }: { channel: string }) {
       alive = false;
       clearTimeout(timer);
     };
-  }, [channel, ready, mutate, setDraft, setFiles]);
+  }, [channel, ready, read, mutate, setDraft, setFiles]);
 
   const items: Item[] = [...(known?.items ?? []), ...extra];
   const last = items[items.length - 1];
@@ -280,7 +278,8 @@ function Conversation({ channel }: { channel: string }) {
     poke.current();
   };
 
-  if (error)
+  // With something to show, a reading that failed takes nothing away: the next one brings what is new.
+  if (error && !known)
     return (
       <div className="mx-auto max-w-2xl px-[18px] pt-[62px]">
         <Failed error={error} />
