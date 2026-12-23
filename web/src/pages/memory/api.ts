@@ -1,6 +1,6 @@
 import useSWR, { mutate } from "swr";
 
-import { api, closed } from "../../api/client";
+import { api } from "../../api/client";
 import {
   BlocksSchema,
   GraphSchema,
@@ -9,7 +9,7 @@ import {
   OkSchema,
 } from "../../api/schemas";
 
-const once = { revalidateOnFocus: false, shouldRetryOnError: (e: unknown) => !closed(e) };
+const once = { revalidateOnFocus: false };
 
 export const graphKey = (near: boolean) => `/api/memory/graph${near ? "?near=1" : ""}`;
 
