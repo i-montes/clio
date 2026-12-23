@@ -14,15 +14,31 @@ pub(super) fn tool() -> Option<PathBuf> {
 
 /// `exe` in a scope of its own, for a process of a service: a service that stops or restarts
 /// (`KillMode=control-group`) kills all it started, in whatever session. `systemd-run` becomes
-/// `exe`, with the same pid. `None` out of a service (a terminal) or with no `systemd-run`.
+/// `exe`, with the same pid. `None` out of a service (a terminal), with no `systemd-run` or where it
+/// can make no scope.
 pub(crate) fn out_of_service(exe: &Path) -> Option<clio_core::child::Command> {
     if !in_a_service(&std::fs::read_to_string("/proc/self/cgroup").ok()?) {
         return None;
     }
-    let mut c = clio_core::child::command(super::tool()?);
-    c.args(["--user", "--scope", "--quiet", "--collect", "--"])
-        .arg(exe);
-    Some(c)
+    scoped(&super::tool()?, exe)
+}
+
+/// `exe` in a scope that `systemd_run` makes, tried first: with no user session (a system service,
+/// a container) it starts nothing, and what was to run would be lost with no word.
+fn scoped(systemd_run: &Path, exe: &Path) -> Option<clio_core::child::Command> {
+    let run = |program: &Path| {
+        let mut c = clio_core::child::command(systemd_run);
+        c.args(["--user", "--scope", "--quiet", "--collect", "--"])
+            .arg(program);
+        c
+    };
+    run(Path::new("/bin/true"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|st| st.success())
+        .then(|| run(exe))
 }
 
 /// Whether the innermost unit of a `/proc/<pid>/cgroup` is a service: every user unit, scopes
@@ -91,6 +107,25 @@ pub(crate) fn start_detached(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Where no scope can be made (GitHub's machines, a container) the caller is told, so it starts the
+    // program without one: the summary of a closed conversation was lost there.
+    #[test]
+    fn a_scope_that_cannot_be_made_is_known_before_anything_is_started() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let fake = |name: &str, body: &str| {
+            let p = t.path().join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let exe = Path::new("/bin/false");
+        assert!(scoped(&fake("no-bus", "exit 1"), exe).is_none());
+        assert!(scoped(&t.path().join("none"), exe).is_none());
+        let works = fake("works", "shift 5; exec \"$@\"");
+        assert!(!scoped(&works, exe).unwrap().status().unwrap().success());
+    }
 
     #[test]
     fn only_a_process_whose_own_unit_is_a_service_is_in_one() {

@@ -213,11 +213,26 @@ def pi_procs():
 
 def gone(timeout=20.0):
     end = time.time() + timeout
+    clear = 0
     while time.time() < end:
-        if not pi_procs():
+        # Twice in a row: a process that is changing its program (`exec`) has no environment to read.
+        clear = 0 if pi_procs() else clear + 1
+        if clear == 2:
             return True
         time.sleep(0.2)
     return False
+
+
+def page_state(change):
+    """Changes the channel's state file as the page's server does, under its folder's lock: the chat
+    reads it every second, and would set aside one half written."""
+    with open(os.path.join(os.path.dirname(cfg["state"]), ".lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with open(cfg["state"]) as f:
+            state = json.load(f)
+        state.update(change)
+        with open(cfg["state"], "w") as f:
+            json.dump(state, f)
 
 
 def open_new_chat(fd):
@@ -989,11 +1004,7 @@ elif scenario == "page_sigkill":
     # The page leaves a message (its state file, as its server writes it) for the channel this chat
     # has open: the chat takes it, and is killed once the model has it (the fake provider's log).
     out["opened"] = open_new_chat(fd) and ask(fd, "hola", cfg["answer"]) and idle(fd)
-    with open(cfg["state"]) as f:
-        state = json.load(f)
-    state["queue"] = [{"client_id": "c1", "text": cfg["page"], "at_ms": 1}]
-    with open(cfg["state"], "w") as f:
-        json.dump(state, f)
+    page_state({"queue": [{"client_id": "c1", "text": cfg["page"], "at_ms": 1}]})
     end = time.time() + 30
     while time.time() < end and cfg["page"] not in open(cfg["log"]).read():
         pump(fd)
@@ -1007,12 +1018,10 @@ elif scenario == "page_new":
     # answer show here, with what is being typed still in the composer. Then leave.
     out["opened"] = open_new_chat(fd) and ask(fd, "hola", cfg["first"]) and idle(fd)
     type_text(fd, "a medias")
-    with open(cfg["state"]) as f:
-        state = json.load(f)
-    state["left"] = os.listdir(cfg["runs"])
-    state["queue"] = [{"client_id": "c1", "text": cfg["page"], "at_ms": 1}]
-    with open(cfg["state"], "w") as f:
-        json.dump(state, f)
+    page_state({
+        "left": os.listdir(cfg["runs"]),
+        "queue": [{"client_id": "c1", "text": cfg["page"], "at_ms": 1}],
+    })
     out["line"] = wait_screen(fd, "new session", 30)
     out["answered"] = wait_screen(fd, cfg["answer"], 60) and idle(fd)
     seen = screen()

@@ -854,6 +854,7 @@ pub(crate) fn hand_summary(reference: &str) {
         .spawn();
     // Reaped while this `clio` goes on (after `/new`); once it is gone, by init.
     if let Ok(mut c) = child {
+        clio_core::child::wait_apart(&mut c);
         std::thread::spawn(move || {
             let _ = c.wait();
         });
