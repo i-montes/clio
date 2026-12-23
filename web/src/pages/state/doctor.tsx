@@ -8,7 +8,7 @@ import { Separator } from "../../components/ui/separator";
 import { fill, useT } from "../../i18n";
 import { when } from "../../lib/format";
 import { cn } from "../../lib/utils";
-import { Failed, Loading, StatePage } from "./tabs";
+import { Failed, Loading, StatePage, StateTabs } from "./tabs";
 
 type Check = NonNullable<DoctorReport["report"]>["checks"][number];
 
@@ -52,6 +52,7 @@ export function DoctorPage() {
   const r = data?.report;
   return (
     <StatePage
+      nav={<StateTabs />}
       title={w.title}
       subtitle={w.subtitle}
       aside={data?.made_ms ? <span className="text-xs text-muted-foreground">{fill(t.updated, { time: when(data.made_ms) })}</span> : undefined}

@@ -3,8 +3,25 @@ import { test } from "node:test";
 
 import { ChannelsSchema, type ChatEvent, EventsSchema, MessagesSchema, SentSchema } from "../api/contract.ts";
 import { mockFetch } from "../api/mock.ts";
-import { ConfigSchema, PendingSchema, StateSchema, TasksSchema } from "../api/schemas.ts";
-import { apply, current, type Draft, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, type Page, retried, settled } from "./chat.ts";
+import {
+  ActionsSchema,
+  AwaySchema,
+  BypassSchema,
+  ConfigSchema,
+  DoctorReportSchema,
+  GrantSchema,
+  JobSchema,
+  KeysSchema,
+  McpListSchema,
+  PendingSchema,
+  RoundsSchema,
+  RunsSchema,
+  StateSchema,
+  TasksSchema,
+  VaultSchema,
+  WakesSchema,
+} from "../api/schemas.ts";
+import { apply, current, type Draft, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, type Page, retried, settled, suggested } from "./chat.ts";
 
 // The browser's storage, before the store reads it.
 const disk = new Map<string, string>();
@@ -139,6 +156,31 @@ test("the mock answers what the page reads, in the shapes it checks", async () =
   PendingSchema.parse(await get("/api/pending"));
   TasksSchema.parse(await get("/api/tasks"));
   ConfigSchema.parse(await get("/api/config"));
+  GrantSchema.parse(await get("/api/grant"));
+  BypassSchema.parse(await get("/api/bypass"));
+  KeysSchema.parse(await get("/api/keys"));
+  VaultSchema.parse(await get("/api/vault"));
+  DoctorReportSchema.parse(await get("/api/doctor"));
+  ActionsSchema.parse(await get("/api/actions"));
+  RunsSchema.parse(await get("/api/runs"));
+  RoundsSchema.parse(await get("/api/rounds"));
+  JobSchema.parse(await get("/api/parts/round"));
+  WakesSchema.parse(await get("/api/parts/wakes"));
+  AwaySchema.parse(await get("/api/parts/away"));
+});
+
+test("the mock connects a server: its proposal, the yes to it, and its sign-in", async () => {
+  const list = async () => McpListSchema.parse(await get("/api/parts/mcp"));
+  const waits = async () => PendingSchema.parse(await get("/api/pending")).items.map((i) => i.id);
+  const stripe = (await list()).catalog.find((c) => c.name === "stripe");
+  assert.ok(stripe?.waiting && (await waits()).includes(stripe.waiting));
+  assert.equal((await post("/api/parts/mcp/add", { name: "stripe" })).id, stripe.waiting);
+  await post("/api/pending/approve", { items: [{ id: stripe.waiting, digest: "d" }] });
+  assert.ok(!(await waits()).includes(stripe.waiting));
+  const needs = async () => (await list()).servers.find((s) => s.name === "stripe")?.needs;
+  assert.equal(await needs(), "sign_in");
+  await get("/api/parts/mcp/stripe/login");
+  assert.equal(await needs(), null);
 });
 
 test("a message sent through the mock streams its turn and ends in the messages", async () => {
@@ -258,6 +300,18 @@ test("words drawn from their turn_start are their message: a turn that waits or 
     { seq: 3, kind: "turn_end", turn: 1, outcome: "not_run" },
   ]);
   assert.deepEqual(shown(failed)[0], ["person", "desde el celular", 1, true]);
+});
+
+test("words the page suggests go after what is being written, once", () => {
+  assert.deepEqual(suggested({ text: "" }, "conecta mi Google"), { text: "conecta mi Google" });
+  const d = suggested({ text: "a medias" }, "conecta mi Google");
+  assert.equal(d.text, "a medias\n\nconecta mi Google");
+  assert.equal(suggested(d, "conecta mi Google"), d);
+  // A message that came back keeps its id: once its turn has it, only its own words go.
+  const failed = { id: "a", text: "hola", files: [] };
+  const back = suggested({ text: "hola", failed }, "conecta mi Google");
+  const start: ChatEvent = { seq: 1, kind: "turn_start", turn: 1, client_ids: ["a"], text: "hola" };
+  assert.deepEqual(settled(back, [start]), { text: "conecta mi Google" });
 });
 
 test("each channel keeps its draft, with the id of a message that did not go, in the browser", async () => {

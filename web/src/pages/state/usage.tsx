@@ -123,7 +123,7 @@ function Spending({ spend }: { spend: ReturnType<typeof UsageSchema.parse>["spen
   const day = (d: string) => new Date(`${d}T00:00`).toLocaleDateString([], { day: "numeric", month: "short" });
   return (
     <>
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid gap-4 @xl:grid-cols-3">
         <Total title={t.today} spent={spend.today} />
         <Total title={t.week} spent={spend.last_7_days} />
         <Total title={t.month} spent={spend.month} />
@@ -131,7 +131,7 @@ function Spending({ spend }: { spend: ReturnType<typeof UsageSchema.parse>["spen
       {totals.some((s) => s.value_micro_usd > 0) && totals.every((s) => s.paid_micro_usd === 0) && (
         <p className="text-sm text-muted-foreground">{t.covered}</p>
       )}
-      <div className="grid items-start gap-4 lg:grid-cols-2">
+      <div className="grid items-start gap-4 @3xl:grid-cols-2">
         <Bars title={t.byDay} help={t.byDayHelp} rows={days.map(([d, s]) => [day(d), s])} />
         {spend.month.messages > 0 && (
           <div className="flex flex-col gap-4">

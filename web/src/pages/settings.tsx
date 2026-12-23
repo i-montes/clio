@@ -1,5 +1,6 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import {
+  Activity,
   Bot,
   Brain,
   CircleAlert,
@@ -8,6 +9,7 @@ import {
   Gauge,
   Globe,
   Hand,
+  KeyRound,
   type LucideIcon,
   MessagesSquare,
   Moon,
@@ -18,11 +20,12 @@ import {
   Search,
   Server,
   ShieldAlert,
+  SlidersHorizontal,
   SquareTerminal,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Controller, type Resolver, useForm, useWatch } from "react-hook-form";
-import { NavLink, Navigate, useParams } from "react-router";
+import { Navigate, NavLink, Outlet, useParams } from "react-router";
 import { useSWRConfig } from "swr";
 import { z } from "zod";
 
@@ -43,6 +46,7 @@ import { toast } from "../components/ui/toast";
 import { fill, useT } from "../i18n";
 import { cn } from "../lib/utils";
 import { useUi } from "../store/ui";
+import { Failed, useOwnInSight } from "./state/tabs";
 
 type Words = ReturnType<typeof useT>["settings"];
 type Section = Config["sections"][number];
@@ -409,7 +413,7 @@ function SectionForm({
       <Card className="gap-0 py-0">
         <div className="flex items-start gap-3 border-b px-5 py-4">
           <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <h2 className="text-lg font-semibold tracking-tight">{title}</h2>
+            <h1 className="text-lg font-semibold tracking-tight">{title}</h1>
             <p className="text-sm text-muted-foreground">
               {w.sections[section.id as keyof Words["sections"]]?.[1]}
             </p>
@@ -523,7 +527,8 @@ function SectionForm({
             );
           })}
         </ul>
-        <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-3 rounded-b-xl border-t bg-card/95 px-5 py-3 backdrop-blur">
+        {/* Past the page's own padding: over the phone's tab bar, and at the foot of a wide screen. */}
+        <div className="sticky -bottom-6 flex flex-wrap items-center justify-between gap-3 rounded-b-xl border-t bg-card/95 px-5 py-3 backdrop-blur md:-bottom-12">
           <span className="text-sm text-muted-foreground">
             {dirty.length ? fill(w.changes, { n: String(dirty.length) }) : w.noChanges}
           </span>
@@ -581,74 +586,80 @@ function SectionForm({
   );
 }
 
-/** Every setting of config.json: a list of sections and the form of the one chosen. */
+/** Ajustes: its menu (its own pages, then config.json's sections) and the page chosen. */
 export function Settings() {
   const t = useT();
   const w = t.settings;
+  const sections = useConfig().data?.sections ?? [];
+  const nav = useOwnInSight(sections.length);
+  const entry = (to: string, Icon: LucideIcon, label: string) => (
+    <NavLink
+      key={to}
+      to={to}
+      end={to === "/settings"}
+      className={({ isActive }) =>
+        cn(
+          "flex shrink-0 items-center gap-2.5 rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground",
+          isActive && "bg-accent text-accent-foreground",
+        )
+      }
+    >
+      <Icon className="size-4" />
+      {label}
+    </NavLink>
+  );
+  return (
+    <div className="flex flex-col gap-6 @3xl:grid @3xl:grid-cols-[13rem_1fr] @3xl:items-start">
+      <nav
+        ref={nav}
+        aria-label={w.title}
+        className="-mx-[18px] flex gap-1 overflow-x-auto px-[18px] pb-1 @3xl:sticky @3xl:top-0 @3xl:mx-0 @3xl:max-h-[calc(100svh-74px)] @3xl:flex-col @3xl:px-0"
+      >
+        {entry("/settings", SlidersHorizontal, w.menu.general)}
+        {entry("/settings/permissions", ShieldAlert, w.menu.permissions)}
+        {entry("/settings/keys", KeyRound, w.menu.keys)}
+        {entry("/settings/state", Activity, w.menu.state)}
+        <h2 className="shrink-0 self-center px-3 text-[11px] font-medium tracking-[0.1em] text-muted-foreground uppercase @3xl:mt-4 @3xl:mb-1 @3xl:self-start">
+          {w.menu.advanced}
+        </h2>
+        {sections.map((s) =>
+          entry(`/settings/${s.id}`, icons[s.id] ?? Server, w.sections[s.id as keyof Words["sections"]]?.[0] ?? s.id),
+        )}
+      </nav>
+      <div className="@container min-w-0">
+        <Outlet />
+      </div>
+    </div>
+  );
+}
+
+/** A section of config.json: its form. */
+export function ConfigSection() {
+  const w = useT().settings;
   const { section: id } = useParams();
   const { data, error } = useConfig();
-  if (error) {
+  if (error) return <Failed error={error} />;
+  if (!data) return <Skeleton className="h-96 rounded-xl" />;
+  if (data.error) {
     return (
       <Alert variant="destructive">
         <CircleAlert />
-        <AlertTitle>{t.error.title}</AlertTitle>
-        <AlertDescription className="break-all">{error instanceof Error ? error.message : String(error)}</AlertDescription>
+        <AlertTitle>{w.loadError}</AlertTitle>
+        <AlertDescription className="break-all">
+          <span>{data.error}</span>
+          <span>{w.loadErrorBody}</span>
+        </AlertDescription>
       </Alert>
     );
   }
-  const section = data?.sections.find((s) => s.id === id);
-  if (data && !section) return <Navigate to={`/settings/${data.sections[0]?.id ?? "model"}`} replace />;
+  const section = data.sections.find((s) => s.id === id);
+  if (!section) return <Navigate to="/settings" replace />;
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-col gap-1">
-        <h1 className="text-2xl font-semibold tracking-tight">{w.title}</h1>
-        <p className="text-sm text-muted-foreground">{w.subtitle}</p>
-      </div>
-      {data?.error && (
-        <Alert variant="destructive">
-          <CircleAlert />
-          <AlertTitle>{w.loadError}</AlertTitle>
-          <AlertDescription className="break-all">
-            <span>{data.error}</span>
-            <span>{w.loadErrorBody}</span>
-          </AlertDescription>
-        </Alert>
-      )}
-      <div className="flex flex-col gap-6 lg:grid lg:grid-cols-[13rem_1fr] lg:items-start">
-        <nav
-          aria-label={w.title}
-          className="-mx-4 flex gap-1 overflow-x-auto px-4 pb-1 lg:sticky lg:top-6 lg:mx-0 lg:flex-col lg:overflow-visible lg:px-0"
-        >
-          {(data?.sections ?? []).map((s) => {
-            const Icon = icons[s.id] ?? Server;
-            return (
-              <NavLink
-                key={s.id}
-                to={`/settings/${s.id}`}
-                className={({ isActive }) =>
-                  cn(
-                    "flex shrink-0 items-center gap-2.5 rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground",
-                    isActive && "bg-accent text-accent-foreground",
-                  )
-                }
-              >
-                <Icon className="size-4" />
-                {w.sections[s.id as keyof Words["sections"]]?.[0] ?? s.id}
-              </NavLink>
-            );
-          })}
-        </nav>
-        {section && data && !data.error ? (
-          <SectionForm
-            key={section.id}
-            section={section}
-            connectors={data.connectors}
-            active={String(data.sections.find((s) => s.id === "model")?.fields.find((f) => f.name === "provider")?.value ?? "")}
-          />
-        ) : (
-          !data?.error && <Skeleton className="h-96 rounded-xl" />
-        )}
-      </div>
-    </div>
+    <SectionForm
+      key={section.id}
+      section={section}
+      connectors={data.connectors}
+      active={String(data.sections.find((s) => s.id === "model")?.fields.find((f) => f.name === "provider")?.value ?? "")}
+    />
   );
 }

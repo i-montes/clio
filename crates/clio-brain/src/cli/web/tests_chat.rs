@@ -1230,6 +1230,19 @@ fn the_tasks_of_a_channel_and_the_closed_ones() {
     assert_eq!(status, 200);
     assert!(titles("channel=contador").is_empty());
     assert_eq!(titles("channel=contador&all=1"), ["facturas"]);
+    // The task made only for what waits for a yes says so: the page lists the item, not both.
+    store::pending_saved(&tasks::dir(&d), "ab12", "r9", "exec", None, 2);
+    let v = parts::tasks_route(&d, "GET", "/api/tasks", "all=1")
+        .unwrap()
+        .1;
+    let aside: Vec<_> = v["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["aside"] == true)
+        .collect();
+    assert_eq!(aside.len(), 1, "{v}");
+    assert_eq!(aside[0]["pending"], json!(["ab12"]));
 }
 
 // A file goes up in pieces, is kept whole in `~/Adjuntos` under a free name, and the message that

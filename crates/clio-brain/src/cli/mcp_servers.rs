@@ -43,7 +43,7 @@ use super::{Res, io_err, mkdir_private, write_private};
 use crate::tr;
 
 /// A catalog text in the screen's language.
-fn said(t: &clio_toolhost::catalog::Text) -> &str {
+pub(crate) fn said(t: &clio_toolhost::catalog::Text) -> &str {
     if super::words::lang() == super::setup::text::Lang::Es {
         &t.es
     } else {
@@ -5017,7 +5017,11 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
     /// A vault on this test's sockets (unlocked, empty): the gateway the jail's runner reads
     /// from, and the person's socket the secret box stores through.
     pub(crate) fn vault_up(e: &Env) {
-        let rt = e.d().runtime.clone().unwrap();
+        vault_in(e.d());
+    }
+
+    pub(crate) fn vault_in(d: &Dirs) {
+        let rt = d.runtime.clone().unwrap();
         let (v, _) =
             Vault::init(None, "correct horse battery staple", Arc::new(SystemClock)).unwrap();
         let (g, p) = (rt.join("vault-gateway.sock"), rt.join("vault-person.sock"));

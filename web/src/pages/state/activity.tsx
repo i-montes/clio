@@ -10,7 +10,7 @@ import { Input } from "../../components/ui/input";
 import { Select } from "../../components/ui/select";
 import { fill, useT } from "../../i18n";
 import { when } from "../../lib/format";
-import { Failed, Loading, StatePage } from "./tabs";
+import { Failed, Loading, StatePage, StateTabs } from "./tabs";
 
 const tones: [RegExp, "success" | "warning" | "destructive"][] = [
   [/^(allow|ok|done|ran|approved|granted)/, "success"],
@@ -154,7 +154,7 @@ function Runs() {
 export function ActivityPage() {
   const t = useT().estado.activity;
   return (
-    <StatePage title={t.title} subtitle={t.subtitle}>
+    <StatePage nav={<StateTabs />} title={t.title} subtitle={t.subtitle}>
       <Actions />
       <Runs />
     </StatePage>

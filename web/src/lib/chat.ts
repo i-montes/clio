@@ -111,6 +111,10 @@ export const giveBack = (d: Draft, failed: NonNullable<Draft["failed"]>): Draft 
   failed,
 });
 
+/** `words` put in the box for the person to send, after what they are writing; once. */
+export const suggested = (d: Draft, words: string): Draft =>
+  d.text.includes(words) ? d : { ...d, text: [d.text, words].filter((t) => t.trim()).join("\n\n") };
+
 /** The box once `events` say what came of its `failed` message. A turn has it (only the answer was
  * lost): its words go. Its turn did not run: they stay, as a new message. */
 export function settled(d: Draft, events: ChatEvent[]): Draft {

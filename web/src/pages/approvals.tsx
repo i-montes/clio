@@ -5,10 +5,9 @@ import { useSWRConfig } from "swr";
 import type { z } from "zod";
 
 import { send, useChannels } from "../api/channels";
-import { api, ApiError, useClioState, useLive } from "../api/client";
+import { api, ApiError, useLive } from "../api/client";
 import {
   ApprovedSchema,
-  BypassSchema,
   type PendingItem,
   PendingSchema,
   type Row,
@@ -16,20 +15,20 @@ import {
   type Task,
   TasksSchema,
 } from "../api/schemas";
-import { btn, chip, Empty, Group, Head, Opt, press, Ring } from "../components/design";
+import { btn, chip, focus, Group, Head, Ring } from "../components/design";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Dialog } from "../components/ui/dialog";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
-import { Switch } from "../components/ui/switch";
 import { toast } from "../components/ui/toast";
 import { fill, useT } from "../i18n";
 import { when } from "../lib/format";
+import { waits } from "../lib/tasks";
 import { cn } from "../lib/utils";
 import { useUi } from "../store/ui";
-import { Confirm, useAct } from "./parts/common";
+import { useAct } from "./parts/common";
 import { Failed, Loading } from "./state/tabs";
 
 /** An item's rows as the chat's box draws them: the text whole, never cut. */
@@ -506,61 +505,14 @@ function TaskRow({ task, name }: { task: Task; name: (k: string) => string }) {
   );
 }
 
-/** Bypass and the permission window, as `/bypass` and the window's yes leave them. */
-function Permissions() {
-  const t = useT();
-  const w = t.web.ap;
-  const s = useClioState().data;
-  const b = useLive("/api/bypass", BypassSchema).data;
-  const { busy, run } = useAct();
-  const [asking, setAsking] = useState(false);
-  const refresh = ["/api/bypass", "/api/state", "/api/grant"];
-  if (!s) return null;
-  return (
-    <>
-      <Group>{w.permissions}</Group>
-      <div className="divide-y border-b">
-        <Opt title={w.bypass} sub={s.bypass ? w.bypassOn : b && !b.judge ? t.delicado.bypassJudge : w.bypassOff}>
-          <Switch
-            aria-label={w.bypass}
-            checked={!!s.bypass}
-            disabled={busy !== null || (!s.bypass && !b?.judge)}
-            onCheckedChange={(on) => (on ? setAsking(true) : void run("/api/bypass", { on: false }, refresh))}
-          />
-        </Opt>
-        <Opt title={w.window} sub={s.window ? fill(w.windowOpen, { time: when(s.window.ends_ms) }) : w.windowClosed}>
-          {s.window && (
-            <button
-              type="button"
-              className={cn("rounded-[10px] border px-3.5 py-1.5 text-[13px] font-medium text-ink2", press)}
-              disabled={busy !== null}
-              onClick={() => void run("/api/grant/off", {}, refresh)}
-            >
-              {w.close}
-            </button>
-          )}
-        </Opt>
-      </div>
-      <Confirm
-        open={asking && !!b}
-        onClose={() => setAsking(false)}
-        title={t.delicado.bypassTitle}
-        yes={t.delicado.bypassYes}
-        destructive
-        busy={busy !== null}
-        className="max-w-2xl"
-        onYes={() => void run("/api/bypass", { on: true }, refresh).then(() => setAsking(false))}
-      >
-        <p className="text-sm break-words">{b?.box}</p>
-        <p className="text-sm break-words text-muted-foreground">{b?.keeps}</p>
-      </Confirm>
-    </>
-  );
-}
+/** A section with nothing: one quiet line. */
+const Quiet = ({ children }: { children: string }) => (
+  <p className="py-2 text-[13.5px] text-muted-foreground">{children}</p>
+);
 
 /**
- * The Aprobaciones tab: what waits for the person (items and tasks), the permissions, and the
- * tasks by state, filtered by channel.
+ * The Tareas tab: what waits for the person (items and tasks), and the tasks by state, filtered by
+ * channel. Each section is always there; the task made for an approval on screen is not listed.
  */
 export function Approvals() {
   const t = useT();
@@ -572,18 +524,21 @@ export function Approvals() {
   const [asking, setAsking] = useState<PendingItem[] | null>(null);
   const error = pending.error ?? board.error;
   const p = pending.data;
-  const tasks = board.data?.tasks;
+  // Without the ones made only for an approval: the item is what the person answers.
+  const tasks = board.data?.tasks.filter((x) => !x.aside);
   if (error) return <Failed error={error} />;
   if (!p || !tasks) return <Loading />;
 
   const name = (k: string) => channels?.find((c) => c.key === k)?.name ?? k;
+  const items = p.items.filter((i) => !only || i.channel === only);
+  const ids = p.items.map((i) => i.id);
   const shown = tasks.filter((x) => !only || x.channel === only);
   const of = (...s: Task["state"][]) => shown.filter((x) => s.includes(x.state));
-  const ready = of("listo_para_ti");
-  const items = p.items.filter((i) => !only || i.channel === only);
+  const ready = shown.filter((x) => waits(x, ids));
+  // A ready task whose approval is in the list above goes with the work in hand, not counted twice.
+  const running = [...of("trabajando", "siguiente"), ...of("listo_para_ti").filter((x) => !waits(x, ids))];
   const askable = items.filter((i) => !i.secret);
-  // An item and its task are one thing that waits, as the server counts them.
-  const waiting = items.length + ready.filter((x) => !x.pending.some((id) => items.some((i) => i.id === id))).length;
+  const waiting = items.length + ready.length;
   const used = [...new Set([...p.items.map((i) => i.channel), ...tasks.map((x) => x.channel)])].filter(
     (k): k is string => !!k,
   );
@@ -591,17 +546,14 @@ export function Approvals() {
   const resolved = of("resuelta", "cerrada")
     .sort((a, b) => b.updated_ms - a.updated_ms)
     .slice(0, 10);
-  const list = (title: string, ts: Task[]) =>
-    ts.length > 0 && (
-      <>
-        <Group>
-          {title} · {ts.length}
-        </Group>
-        {ts.map((x) => (
-          <TaskRow key={x.id} task={x} name={name} />
-        ))}
-      </>
-    );
+  const rows = (ts: Task[]) => ts.map((x) => <TaskRow key={x.id} task={x} name={name} />);
+  const label = (title: string, n: number) => <Group>{n ? `${title} · ${n}` : title}</Group>;
+  const list = (title: string, ts: Task[], none: string) => (
+    <>
+      {label(title, ts.length)}
+      {ts.length ? rows(ts) : <Quiet>{none}</Quiet>}
+    </>
+  );
 
   return (
     <>
@@ -625,39 +577,21 @@ export function Approvals() {
           ))}
         </div>
       )}
-      {waiting === 0 ? (
-        <Empty title={w.upToDate}>
-          <span>{w.nothing}</span>
-        </Empty>
-      ) : (
-        <>
-          <Group>
-            {t.web.waits} · {waiting}
-          </Group>
-          {askable.length > 1 && (
-            <button type="button" className={cn(btn(), "mt-0.5 mb-1.5 w-full")} onClick={() => setAsking(askable)}>
-              {fill(w.approveAll, { n: String(askable.length) })}
-            </button>
-          )}
-          {items.map((i) => (
-            <Fold
-              key={i.id}
-              ring="wait"
-              title={headOf(i)}
-              sub={`${t.web.waits} · ${i.class}`}
-              mono={!i.rows && !i.secret}
-            >
-              <PendingBody item={i} hours={p.window_hours} />
-            </Fold>
-          ))}
-          {ready.map((x) => (
-            <TaskRow key={x.id} task={x} name={name} />
-          ))}
-        </>
+      {label(w.waits, waiting)}
+      {waiting === 0 && <Quiet>{w.none.waits}</Quiet>}
+      {askable.length > 1 && (
+        <button type="button" className={cn(btn(), "mt-0.5 mb-1.5 w-full")} onClick={() => setAsking(askable)}>
+          {fill(w.approveAll, { n: String(askable.length) })}
+        </button>
       )}
-      <Permissions />
-      {list(w.running, of("trabajando", "siguiente"))}
-      {list(w.scheduled, of("detenida"))}
+      {items.map((i) => (
+        <Fold key={i.id} ring="wait" title={headOf(i)} sub={`${t.web.waits} · ${i.class}`} mono={!i.rows && !i.secret}>
+          <PendingBody item={i} hours={p.window_hours} />
+        </Fold>
+      ))}
+      {rows(ready)}
+      {list(w.running, running, w.none.running)}
+      {list(w.scheduled, of("detenida"), w.none.scheduled)}
       {p.interrupted.length > 0 && (
         <>
           <Group>
@@ -671,7 +605,22 @@ export function Approvals() {
           ))}
         </>
       )}
-      {list(w.resolved, resolved)}
+      {resolved.length ? (
+        <details className="group/done">
+          <summary
+            className={cn(
+              "flex cursor-pointer list-none items-end justify-between rounded-lg [&::-webkit-details-marker]:hidden",
+              focus,
+            )}
+          >
+            {label(w.resolved, resolved.length)}
+            <ChevronRight className="mb-1.5 size-4 text-muted-foreground transition-transform group-open/done:rotate-90" />
+          </summary>
+          {rows(resolved)}
+        </details>
+      ) : (
+        list(w.resolved, [], w.none.resolved)
+      )}
       {asking && <ApproveDialog items={asking} data={p} onClose={() => setAsking(null)} />}
     </>
   );

@@ -95,7 +95,7 @@ function ModelCard({ keys }: { keys: Keys }) {
           <CardTitle>{w.model}</CardTitle>
           <CardDescription>{w.modelHelp}</CardDescription>
         </div>
-        <KeyRound className="size-4 text-muted-foreground" />
+        <KeyRound className="size-4 shrink-0 text-muted-foreground" />
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         {keys.provider && (
@@ -173,7 +173,7 @@ function VaultCard({ vault }: { vault: Vault }) {
           <CardTitle>{w.vault}</CardTitle>
           <CardDescription>{w.vaultHelp}</CardDescription>
         </div>
-        <VaultIcon className="size-4 text-muted-foreground" />
+        <VaultIcon className="size-4 shrink-0 text-muted-foreground" />
       </CardHeader>
       <CardContent className="flex flex-col gap-5">
         <div className="flex flex-wrap gap-2">
@@ -308,7 +308,7 @@ export function KeysPage() {
       ) : !keys.data || !vault.data ? (
         <Loading />
       ) : (
-        <div className="grid gap-4 lg:grid-cols-2 lg:items-start">
+        <div className="flex flex-col gap-4">
           <ModelCard keys={keys.data} />
           <VaultCard vault={vault.data} />
         </div>

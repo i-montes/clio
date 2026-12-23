@@ -1,14 +1,16 @@
-import { DoorClosed, DoorOpen, Power, ShieldAlert } from "lucide-react";
+import { DoorOpen, ShieldAlert } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
-import { useLive } from "../../api/client";
+import { useClioState, useLive } from "../../api/client";
 import { BypassSchema, GrantSchema } from "../../api/schemas";
+import { Opt, press } from "../../components/design";
 import { Badge } from "../../components/ui/badge";
-import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
+import { Switch } from "../../components/ui/switch";
 import { fill, useT } from "../../i18n";
-import { Confirm, useAct } from "../parts/common";
 import { when } from "../../lib/format";
+import { cn } from "../../lib/utils";
+import { Confirm, useAct } from "../parts/common";
 import { Failed, Loading, StatePage } from "./tabs";
 
 type History = { head: string; acts: string[] }[];
@@ -64,25 +66,73 @@ function Part({ title, icon: Icon, children }: { title: string; icon: typeof Doo
   );
 }
 
-/** The permission window and bypass: whether they are open, and what each one approved. */
+/** Bypass and the permission window, as `/bypass` and the window's yes leave them. */
+function Controls() {
+  const t = useT();
+  const w = t.web.ap;
+  const s = useClioState().data;
+  const b = useLive("/api/bypass", BypassSchema).data;
+  const { busy, run } = useAct();
+  const [asking, setAsking] = useState(false);
+  const refresh = ["/api/bypass", "/api/state", "/api/grant"];
+  if (!s) return null;
+  return (
+    <>
+      <div className="divide-y border-y">
+        <Opt title={w.bypass} sub={s.bypass ? w.bypassOn : b && !b.judge ? t.delicado.bypassJudge : w.bypassOff}>
+          <Switch
+            aria-label={w.bypass}
+            checked={!!s.bypass}
+            disabled={busy !== null || (!s.bypass && !b?.judge)}
+            onCheckedChange={(on) => (on ? setAsking(true) : void run("/api/bypass", { on: false }, refresh))}
+          />
+        </Opt>
+        <Opt title={w.window} sub={s.window ? fill(w.windowOpen, { time: when(s.window.ends_ms) }) : w.windowClosed}>
+          {s.window && (
+            <button
+              type="button"
+              className={cn("rounded-[10px] border px-3.5 py-1.5 text-[13px] font-medium text-ink2", press)}
+              disabled={busy !== null}
+              onClick={() => void run("/api/grant/off", {}, refresh)}
+            >
+              {w.close}
+            </button>
+          )}
+        </Opt>
+      </div>
+      <Confirm
+        open={asking && !!b}
+        onClose={() => setAsking(false)}
+        title={t.delicado.bypassTitle}
+        yes={t.delicado.bypassYes}
+        destructive
+        busy={busy !== null}
+        className="max-w-2xl"
+        onYes={() => void run("/api/bypass", { on: true }, refresh).then(() => setAsking(false))}
+      >
+        <p className="text-sm break-words">{b?.box}</p>
+        <p className="text-sm break-words text-muted-foreground">{b?.keeps}</p>
+      </Confirm>
+    </>
+  );
+}
+
+/** The permission window and bypass: their controls, and what each one approved. */
 export function PermissionsPage() {
   const t = useT().estado.permissions;
   const grant = useLive("/api/grant", GrantSchema);
   const bypass = useLive("/api/bypass", BypassSchema);
   const g = grant.data;
   const b = bypass.data;
-  const w = useT().delicado;
-  const { busy, run } = useAct();
-  const [asking, setAsking] = useState(false);
-  const refresh = ["/api/grant", "/api/bypass", "/api/state"];
   return (
     <StatePage title={t.title} subtitle={t.subtitle}>
+      <Controls />
       {grant.error || bypass.error ? (
         <Failed error={grant.error ?? bypass.error} />
       ) : !g || !b ? (
         <Loading />
       ) : (
-        <div className="grid gap-4 lg:grid-cols-2 lg:items-start">
+        <div className="grid gap-4 @2xl:grid-cols-2 @2xl:items-start">
           <Part title={t.window} icon={DoorOpen}>
             <div className="flex flex-wrap gap-2">
               <Badge variant={g.open ? "warning" : "secondary"}>
@@ -92,16 +142,6 @@ export function PermissionsPage() {
               {!g.judge && <Badge variant="destructive">{t.judgeOff}</Badge>}
             </div>
             <p className="text-sm text-muted-foreground">{g.line}</p>
-            {g.open && (
-              <Button
-                variant="outline"
-                className="w-fit"
-                disabled={busy !== null}
-                onClick={() => void run("/api/grant/off", {}, refresh)}
-              >
-                <DoorClosed /> {w.windowClose}
-              </Button>
-            )}
             <HistoryList title={t.windows} list={g.windows} />
           </Part>
           <Part title={t.bypass} icon={ShieldAlert}>
@@ -109,37 +149,6 @@ export function PermissionsPage() {
               {b.on ? fill(t.on, { time: when(b.on.since_ms) }) : t.off}
             </Badge>
             <p className="text-sm text-muted-foreground">{b.line}</p>
-            {b.on ? (
-              <Button
-                variant="outline"
-                className="w-fit"
-                disabled={busy !== null}
-                onClick={() => void run("/api/bypass", { on: false }, refresh)}
-              >
-                <Power /> {w.bypassOff}
-              </Button>
-            ) : b.judge ? (
-              <Button variant="destructive" className="w-fit" onClick={() => setAsking(true)}>
-                <ShieldAlert /> {w.bypassOn}
-              </Button>
-            ) : (
-              <p className="text-sm text-muted-foreground">{w.bypassJudge}</p>
-            )}
-            <Confirm
-              open={asking}
-              onClose={() => setAsking(false)}
-              title={w.bypassTitle}
-              yes={w.bypassYes}
-              destructive
-              busy={busy !== null}
-              className="max-w-2xl"
-              onYes={() => {
-                void run("/api/bypass", { on: true }, refresh).then(() => setAsking(false));
-              }}
-            >
-              <p className="text-sm break-words">{b.box}</p>
-              <p className="text-sm break-words text-muted-foreground">{b.keeps}</p>
-            </Confirm>
             <HistoryList title={t.bypasses} list={b.history} />
           </Part>
         </div>

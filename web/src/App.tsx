@@ -1,22 +1,21 @@
-import { CircleAlert, LoaderCircle } from "lucide-react";
+import { LoaderCircle } from "lucide-react";
 import { lazy, Suspense, useEffect, useState } from "react";
-import { Navigate, Route, Routes } from "react-router";
+import { Navigate, Outlet, Route, Routes } from "react-router";
 import { SWRConfig } from "swr";
 
 import { api, ApiError, offline, reads, useClioState } from "./api/client";
 import { OkSchema } from "./api/schemas";
 import { Boundary } from "./components/boundary";
 import { Closed } from "./components/closed";
-import { Layout } from "./components/layout";
 import { Notices, PushAsk } from "./components/notices";
 import { Frame, Page } from "./components/shell";
 import { useApplyTheme } from "./components/theme";
-import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert";
 import { Toaster } from "./components/ui/toast";
 import { useT } from "./i18n";
 import { Approvals } from "./pages/approvals";
 import { Chat } from "./pages/chat";
 import { Create } from "./pages/create";
+import { General } from "./pages/general";
 import { KeysPage } from "./pages/keys";
 import { Login } from "./pages/login";
 import { AwayPage } from "./pages/parts/away";
@@ -25,17 +24,28 @@ import { PartsRoundPage } from "./pages/parts/round";
 import { ServicesPage } from "./pages/parts/services";
 import { SkillsPage } from "./pages/parts/skills";
 import { WakesPage } from "./pages/parts/wakes";
-import { Settings } from "./pages/settings";
+import { ConfigSection, Settings } from "./pages/settings";
 import { ActivityPage } from "./pages/state/activity";
 import { DoctorPage } from "./pages/state/doctor";
 import { PermissionsPage } from "./pages/state/permissions";
-import { RoundPage } from "./pages/state/round";
+import { Failed } from "./pages/state/tabs";
 import { UsagePage } from "./pages/state/usage";
 import { Status } from "./pages/status";
 import { useUi } from "./store/ui";
 
 // The memory's map brings WebGL and its layout: loaded only when it is opened.
 const Memory = lazy(() => import("./pages/memory").then((m) => ({ default: m.Memory })));
+
+/** The addresses of before, and where each one's page is now. */
+const moved = {
+  keys: "/settings/keys",
+  state: "/settings/state",
+  "state/doctor": "/settings/state/doctor",
+  "state/activity": "/settings/state/activity",
+  "state/permissions": "/settings/permissions",
+  "state/usage": "/usage",
+  "state/round": "/parts/round",
+};
 
 /** Everything but the login: the page while there is a server and a session. */
 function Shell() {
@@ -71,7 +81,7 @@ function Shell() {
       )}
     </div>
     <Routes>
-      <Route element={<Frame onStop={stop} />}>
+      <Route element={<Frame />}>
         <Route index element={<Chat />} />
         <Route
           path="approvals"
@@ -101,39 +111,34 @@ function Shell() {
             </div>
           }
         />
-      </Route>
-      <Route element={<Layout />}>
         <Route
-          path="state"
           element={
-            error && !cut ? (
-              <Alert variant="destructive">
-                <CircleAlert />
-                <AlertTitle>{t.error.title}</AlertTitle>
-                <AlertDescription className="break-all">
-                  {t.error.body} {error instanceof Error ? error.message : String(error)}
-                </AlertDescription>
-              </Alert>
-            ) : (
-              <Status />
-            )
+            <Page wide>
+              <Outlet />
+            </Page>
           }
-        />
-        <Route path="settings" element={<Settings />} />
-        <Route path="settings/:section" element={<Settings />} />
-        <Route path="parts" element={<McpPage />} />
-        <Route path="parts/skills" element={<SkillsPage />} />
-        <Route path="parts/services" element={<ServicesPage />} />
-        <Route path="parts/wakes" element={<WakesPage />} />
-        <Route path="parts/round" element={<PartsRoundPage />} />
-        <Route path="parts/away" element={<AwayPage />} />
-        <Route path="state/doctor" element={<DoctorPage />} />
-        <Route path="state/activity" element={<ActivityPage />} />
-        <Route path="state/round" element={<RoundPage />} />
-        <Route path="state/permissions" element={<PermissionsPage />} />
-        <Route path="state/usage" element={<UsagePage />} />
-        <Route path="keys" element={<KeysPage />} />
+        >
+          <Route path="parts" element={<McpPage />} />
+          <Route path="parts/skills" element={<SkillsPage />} />
+          <Route path="parts/services" element={<ServicesPage />} />
+          <Route path="parts/wakes" element={<WakesPage />} />
+          <Route path="parts/round" element={<PartsRoundPage />} />
+          <Route path="parts/away" element={<AwayPage />} />
+          <Route path="usage" element={<UsagePage />} />
+          <Route path="settings" element={<Settings />}>
+            <Route index element={<General onStop={stop} />} />
+            <Route path="permissions" element={<PermissionsPage />} />
+            <Route path="keys" element={<KeysPage />} />
+            <Route path="state" element={error && !cut ? <Failed error={error} /> : <Status />} />
+            <Route path="state/doctor" element={<DoctorPage />} />
+            <Route path="state/activity" element={<ActivityPage />} />
+            <Route path=":section" element={<ConfigSection />} />
+          </Route>
+        </Route>
       </Route>
+      {Object.entries(moved).map(([from, to]) => (
+        <Route key={from} path={from} element={<Navigate to={to} replace />} />
+      ))}
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
     </>

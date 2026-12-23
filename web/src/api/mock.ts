@@ -1,4 +1,7 @@
+import type { z } from "zod";
+
 import type { Channel, ChatEvent, Msg } from "./contract";
+import type { McpEntry, McpListSchema, McpServer } from "./schemas";
 
 // A fake `clio web` for `npm run dev:mock` and the tests: the chat's API as the plan's contract
 // writes it, and what the shell reads of the rest. Every name and value here is made up. It never
@@ -145,6 +148,7 @@ const task = (id: string, title: string, state: string, channel: string, extra: 
   by: "clio",
   due_ms: null,
   wake: null,
+  aside: false,
   pending: [],
   ask: null,
   run: "r-demo",
@@ -167,9 +171,264 @@ const tasks = {
     task("t3", "Ronda de la tarde", "detenida", "rondas", { due_ms: now + 4 * 60 * min }),
     task("t4", "Ordenar la carpeta de descargas", "resuelta", "principal"),
     task("t5", "Revisar los enlaces rotos", "cerrada", "lecturas"),
+    // What the server makes for an approval: the page lists the item `p1`, and neither of these.
+    task("t6", "Visto bueno: bash", "listo_para_ti", "principal", { aside: true, pending: ["p1"] }),
+    task("t7", "Visto bueno: exec", "resuelta", "principal", { aside: true }),
   ],
   suggestions: [],
 };
+
+// The connections: the catalog's own words, and made up servers of it in each state.
+type McpList = z.infer<typeof McpListSchema>;
+
+const entry = (
+  name: string,
+  title: string,
+  description: string,
+  needs: McpEntry["needs"],
+  line: string,
+  where: string | null = null,
+): McpEntry => ({
+  name,
+  title,
+  description,
+  needs,
+  where,
+  waiting: null,
+  lines: [`${name}  ${title}: ${description}`, line],
+  installed: false,
+});
+
+const tool = (name: string, description: string, extra: Partial<McpServer["tools"][number]> = {}) => ({
+  name,
+  description,
+  free: false,
+  flagged: false,
+  read_only: false,
+  means: "pregunta",
+  ...extra,
+});
+
+/** `e` as its approval leaves it: on, or off until it has what it needs. */
+const installed = (e: McpEntry, extra: Partial<McpServer> = {}): McpServer => ({
+  name: e.name,
+  title: e.title,
+  catalog: e.name,
+  needs: e.needs,
+  update: false,
+  state: e.needs ? "needs sign-in" : "activo",
+  on: !e.needs,
+  confirmed: true,
+  remote: e.needs === "sign_in" || e.needs === "chat",
+  signs_in: e.needs === "sign_in" || e.needs === "chat",
+  source: e.lines[1] ?? "",
+  hosts: `${e.name}.example.com`,
+  description: e.description,
+  tools: [],
+  last_error: null,
+  ...extra,
+});
+
+const mcp: McpList = {
+  servers: [],
+  catalog: [
+    entry(
+      "notion",
+      "Notion",
+      "El servidor remoto de Notion: busca, lee y edita las páginas y bases de datos del espacio de trabajo con el que inicias sesión en tu navegador.",
+      "sign_in",
+      "remoto: https://mcp.notion.com/mcp · no instalado",
+    ),
+    entry(
+      "tavily",
+      "Búsqueda web (Tavily)",
+      "El servidor de Tavily: busca en la web y lee páginas con la API de Tavily, que ve cada búsqueda y cada página pedida.",
+      "key",
+      "tavily-mcp@0.2.22 · no instalado",
+      "app.tavily.com: entra y copia tu API key (empieza por tvly-). Plan gratis: 1.000 créditos al mes; una búsqueda cuesta 1 o 2.",
+    ),
+    entry(
+      "linear",
+      "Linear",
+      "El servidor remoto de Linear: busca, lee, crea y actualiza incidencias, proyectos y comentarios del espacio de trabajo con el que inicias sesión.",
+      "sign_in",
+      "remoto: https://mcp.linear.app/mcp · no instalado",
+    ),
+    entry(
+      "gmail",
+      "Gmail",
+      "El servidor de Gmail de Google: busca, lee, redacta, envía y etiqueta el correo de la cuenta de Google con la que inicias sesión.",
+      "chat",
+      "remoto: https://gmailmcp.googleapis.com/mcp/v1 · no instalado",
+    ),
+    entry(
+      "google-calendar",
+      "Google Calendar",
+      "El servidor de Calendar de Google: lista, busca, crea y responde los eventos de la cuenta de Google con la que inicias sesión.",
+      "chat",
+      "remoto: https://calendarmcp.googleapis.com/mcp/v1 · no instalado",
+    ),
+    entry(
+      "google-drive",
+      "Google Drive",
+      "El servidor de Drive de Google: busca, lee, crea, comparte y actualiza los archivos de la cuenta de Google con la que inicias sesión.",
+      "chat",
+      "remoto: https://drivemcp.googleapis.com/mcp/v1 · no instalado",
+    ),
+    entry(
+      "github",
+      "GitHub",
+      "El servidor remoto de GitHub: lee y actúa en repositorios, issues y pull requests con lo que permite tu token de acceso personal.",
+      "key",
+      "remoto: https://api.githubcopilot.com/mcp/ · no instalado",
+      "github.com/settings/personal-access-tokens: crea un token y cópialo.",
+    ),
+    entry(
+      "stripe",
+      "Stripe",
+      "El servidor remoto de Stripe: lee y actúa en la cuenta o el entorno de pruebas de Stripe con el que inicias sesión, con los permisos que le das.",
+      "sign_in",
+      "remoto: https://mcp.stripe.com · no instalado",
+    ),
+    entry(
+      "atlassian",
+      "Atlassian (Jira y Confluence)",
+      "El servidor remoto de Atlassian: busca, lee y edita tareas de Jira y páginas de Confluence del sitio con el que inicias sesión.",
+      "sign_in",
+      "remoto: https://mcp.atlassian.com/v2/mcp · no instalado",
+    ),
+    entry(
+      "playwright",
+      "Playwright (un navegador web)",
+      "Un Chromium sin ventana que abre páginas web públicas, las lee y actúa en ellas.",
+      null,
+      "@playwright/mcp@0.0.86 · no instalado",
+    ),
+  ],
+};
+
+/** Sets catalog entry `e` aside for the person's yes, as the server does. */
+function propose(e: McpEntry) {
+  e.waiting = `mcp-${e.name}`;
+  aside(e.waiting, "mcp", `add the remote MCP server «${e.name}»: ${e.description}`, {
+    reason: "la persona lo pidió del catálogo de Clio",
+    rows: [
+      { kind: "head", text: `add the remote MCP server «${e.name}»: ${e.description}` },
+      { kind: "text", text: e.lines[1] ?? "" },
+      { kind: "text", text: "The server sees what each tool call sends it." },
+    ],
+  });
+}
+
+const aside = (id: string, kind: string, what: string, extra: object) =>
+  pending.items.push({
+    ...structuredClone(pending.items[0]!),
+    id,
+    tool: kind,
+    class: kind,
+    what,
+    created_ms: now,
+    expires_ms: now + 24 * 60 * min,
+    digest: `d-${id}`,
+    ...extra,
+  });
+
+const entryOf = (name: string) => mcp.catalog.find((e) => e.name === name)!;
+for (const [name, extra] of [
+  [
+    "notion",
+    {
+      needs: null,
+      on: true,
+      state: "activo",
+      tools: [
+        tool("notion-search", "Busca en el espacio de trabajo.", { free: true, read_only: true }),
+        tool("notion-fetch", "Lee una página o una base de datos.", { free: true, read_only: true }),
+        tool("notion-update-page", "Cambia el contenido o las propiedades de una página."),
+      ],
+    },
+  ],
+  ["gmail", {}],
+  ["linear", { last_error: "2026-12-23 10:12 UTC call failed: its sign-in could not be renewed" }],
+  [
+    "tavily",
+    {
+      needs: null,
+      on: true,
+      state: "activo",
+      tools: [
+        tool("tavily-search", "Busca en la web.", { free: true, read_only: true }),
+        tool("tavily-extract", "Lee las páginas que se le piden.", { flagged: true, read_only: true }),
+      ],
+    },
+  ],
+] as const) {
+  entryOf(name).installed = true;
+  mcp.servers.push(installed(entryOf(name), structuredClone(extra) as Partial<McpServer>));
+}
+propose(entryOf("stripe"));
+
+/** What the connections answer besides their list: `null`, it is not theirs. */
+function mcpAnswer(method: string, path: string, body: Record<string, unknown>): unknown {
+  const drop = (id: string) => {
+    pending.items = pending.items.filter((i) => i.id !== id);
+    const e = mcp.catalog.find((x) => x.waiting === id);
+    if (e) e.waiting = null;
+    return e;
+  };
+  const answer = path.match(/^\/api\/pending\/([^/]+)\/(reject|secret)$/);
+  if (path === "/api/pending/approve") {
+    const done = (body.items as { id: string }[]).map(({ id }) => {
+      const e = drop(id);
+      if (e) {
+        e.installed = true;
+        mcp.servers.push(installed(e));
+      }
+      return { id, said: "hecho" };
+    });
+    return { done, window: null };
+  }
+  if (path === "/api/parts/mcp/add") {
+    const e = entryOf(String(body.name));
+    if (!e.waiting) propose(e);
+    return { said: `apartado ${e.waiting}`, id: e.waiting, rows: [] };
+  }
+  const ready = (s: McpServer) => Object.assign(s, { needs: null, on: true, state: "activo", last_error: null });
+  if (answer) {
+    const s = mcp.servers.find((x) => answer[1] === `key-${x.name}`);
+    drop(answer[1] ?? "");
+    if (s && answer[2] === "secret") ready(s);
+    return { said: "hecho" };
+  }
+  const [, name, verb] = path.match(/^\/api\/parts\/mcp\/([^/]+)(?:\/([a-z]+))?$/) ?? [];
+  const s = mcp.servers.find((x) => x.name === name);
+  if (!s) return null;
+  if (!verb) {
+    const rows = s.tools.map((x) => ({ kind: "text", text: `${x.name}: ${x.description}` }));
+    return {
+      lines: [`«${s.name}»: ${s.description}`, `estado: ${s.state}`, s.source, `host: ${s.hosts}`],
+      logs: [],
+      confirm: { rows: [{ kind: "head", text: `Las ${rows.length} herramientas de «${s.name}»` }, ...rows], digest: "d" },
+    };
+  }
+  if (method === "GET") {
+    ready(s);
+    return { running: false, note: null, url: null, said: `«${s.name}» está activo.`, error: null };
+  }
+  if (verb === "login" && s.needs === "key") {
+    const id = `key-${s.name}`;
+    aside(id, "secret", id, { reason: null, rows: null, secret: { name: id, dest: `mcp:${s.hosts}`, why: "Its key." } });
+    return { said: "pide su llave", id };
+  }
+  if (verb === "remove") {
+    mcp.servers.splice(mcp.servers.indexOf(s), 1);
+    entryOf(s.name).installed = false;
+  } else if (verb === "confirm") for (const x of s.tools) x.flagged = false;
+  else if (verb === "mode") for (const x of s.tools) x.free = x.name === body.tool ? body.mode === "allow" : x.free;
+  else if (verb === "logout") Object.assign(s, { needs: "sign_in", on: false });
+  else if (verb !== "login") s.on = verb === "on";
+  return { said: "hecho" };
+}
 
 const field = (name: string, value: unknown, sensitive = false) => ({
   name,
@@ -195,7 +454,7 @@ const fixed: Record<string, unknown> = {
     vault_outdated: false,
     bypass: null,
     window: { ends_ms: now + 38 * min },
-    waiting: 2,
+    waiting: 3,
     doctor: { ok: 20, warn: 1, fail: 0, issues: [{ level: "warn", msg: "Un aviso de prueba", hint: null }] },
     tailnet: "https://vps.tail1234.ts.net:8443",
   },
@@ -233,42 +492,102 @@ const fixed: Record<string, unknown> = {
   "/api/bypass": {
     line: "apagado",
     on: null,
-    history: [],
+    history: [{ head: "ayer 10:00 a 11:00", acts: ["bash · npm test"] }],
     box: "Bypass deja pasar todo sin preguntar.",
     keeps: "Los secretos siguen preguntando.",
     judge: true,
   },
-  "/api/parts/mcp": {
-    servers: [
+  "/api/grant": {
+    line: "La ventana está abierta.",
+    open: { ends_ms: now + 38 * min },
+    hours: 1,
+    judge: true,
+    windows: [{ head: "hoy 08:00 a 09:00", acts: [] }],
+  },
+  "/api/keys": {
+    provider: "mock",
+    model: "modelo-de-prueba",
+    vault: true,
+    connectors: [
       {
-        name: "correo",
-        state: "en orden",
-        on: true,
-        confirmed: true,
-        remote: true,
-        signs_in: true,
-        source: "catálogo",
-        hosts: "mail.example.com",
-        description: "Correo y borradores",
-        tools: [],
-        last_error: null,
-      },
-      {
-        name: "archivos",
-        state: "sin sesión",
-        on: true,
-        confirmed: true,
-        remote: true,
-        signs_in: true,
-        source: "catálogo",
-        hosts: "files.example.com",
-        description: "Archivos y documentos",
-        tools: [],
-        last_error: "sin sesión",
+        name: "prueba",
+        provider: "mock",
+        prefix: "mk-",
+        key: true,
+        terminal: false,
+        models: ["modelo-de-prueba"],
+        chosen: "modelo-de-prueba",
       },
     ],
-    catalog: [{ name: "calendario", lines: ["Agenda y eventos"], installed: false }],
   },
+  "/api/vault": {
+    state: "open",
+    sealed: true,
+    can_seal: true,
+    outdated: false,
+    secrets: [{ name: "correo", dest: ["http_fetch:mail.example.com"], active: true }],
+  },
+  "/api/doctor": {
+    made_ms: now - 2 * min,
+    report: {
+      ok: true,
+      pass: 1,
+      warn: 1,
+      fail: 0,
+      host_script: null,
+      jail: { available: true, checks: [] },
+      checks: [
+        { level: "warn", message: "Un aviso de prueba", hint: "clio doctor" },
+        { level: "pass", message: "La configuración se lee", hint: null },
+      ],
+    },
+  },
+  "/api/actions": {
+    total: 1,
+    entries: [
+      {
+        at_ms: now - 5 * min,
+        run: "r-demo",
+        tool: "bash",
+        outcome: "ok",
+        what: "ls build/",
+        exit_code: 0,
+        network: false,
+        second: null,
+      },
+    ],
+  },
+  "/api/runs": { runs: [] },
+  "/api/rounds": {
+    setting: ["Una ronda cada 4 horas"],
+    next_ms: now + 90 * min,
+    rounds: [
+      {
+        start_ms: now - 150 * min,
+        ms: 42_000,
+        by: "timer",
+        run: "r-demo-3",
+        outcome: "Terminó y avisó.",
+        notices: ["Hay dos notas nuevas en Lecturas."],
+        aside: 1,
+        raw: null,
+      },
+      {
+        start_ms: now - 390 * min,
+        ms: 18_000,
+        by: "person",
+        run: null,
+        outcome: "Terminó sin avisos.",
+        notices: [],
+        aside: 0,
+        raw: null,
+      },
+    ],
+  },
+  "/api/parts/round": { running: false, said: null, error: null },
+  "/api/parts/wakes": { wakes: [] },
+  "/api/parts/away": { off: false, lines: ["Ninguna corrida sin ti todavía."] },
+  "/api/parts/mcp": mcp,
   "/api/parts/skills": {
     skills: [
       {
@@ -286,9 +605,15 @@ const fixed: Record<string, unknown> = {
   "/api/config": {
     error: null,
     connectors: [],
+    // Every section's name, as many as the menu of Ajustes has to hold.
     sections: [
+      ...["model", "mode", "limits", "approvals"].map((id) => ({ id, fields: [field("enabled", true)] })),
       { id: "jev", fields: [field("enabled", true, true), field("memory", true)] },
+      { id: "away", fields: [field("enabled", true)] },
+      { id: "round", fields: [field("connectors", true)] },
+      { id: "review", fields: [field("enabled", true)] },
       { id: "subagent", fields: [{ ...field("max_parallel", 3), kind: "int", default: 3 }] },
+      ...["session", "memory", "skills", "ui", "web", "workspace"].map((id) => ({ id, fields: [field("enabled", true)] })),
     ],
   },
 };
@@ -309,6 +634,8 @@ export async function mockFetch(input: RequestInfo | URL, init: RequestInit = {}
   const body = typeof init.body === "string" ? JSON.parse(init.body) : {};
   const path = url.pathname;
   if (method === "GET" && path in fixed) return json(200, fixed[path]);
+  const connection = mcpAnswer(method, path, body);
+  if (connection) return json(200, connection);
   // `window.notice(channel, text)` in the console: as if Clio notified it.
   if (path === "/api/notices") return json(200, { notices: notices.splice(0) });
   if (path === "/api/push") return json(200, { key: "BA" });

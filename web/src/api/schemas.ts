@@ -298,6 +298,8 @@ export const TasksSchema = z.object({
       said: z.string(),
       channel: z.string(),
       due_ms: Ms.nullish(),
+      /** Made only for what waits for the person's yes: `pending` are those items. */
+      aside: z.boolean(),
       pending: z.array(z.string()),
       ask: z
         .object({ question: z.string(), options: z.array(z.string()), recommended: z.string() })
@@ -326,10 +328,22 @@ export const JobSchema = z.object({
 
 export type Row = z.infer<typeof RowSchema>;
 
+/** What a server needs from the person to work: a sign-in in the browser, a key they type, or
+ * their words in the chat, where Clio makes what it signs in with (Google's). */
+const NeedsSchema = z.enum(["sign_in", "key", "chat"]).nullable();
+
 export const McpListSchema = z.object({
   servers: z.array(
     z.object({
       name: z.string(),
+      /** Its catalog entry's title, or its own name. */
+      title: z.string(),
+      /** The catalog entry it is, whatever name it was installed under. */
+      catalog: z.string().nullable(),
+      /** What it waits for now; none once it has it. */
+      needs: NeedsSchema,
+      /** The catalog has it in another version: adding it again updates it. */
+      update: z.boolean(),
       state: z.string(),
       on: z.boolean(),
       confirmed: z.boolean(),
@@ -354,12 +368,20 @@ export const McpListSchema = z.object({
   catalog: z.array(
     z.object({
       name: z.string(),
+      title: z.string(),
+      description: z.string(),
+      needs: NeedsSchema,
+      /** Where its key comes from, for one that needs a key. */
+      where: z.string().nullable(),
+      /** The item of `/api/pending` that adds it, while one waits for the person's yes. */
+      waiting: z.string().nullable(),
       lines: z.array(z.string()),
       installed: z.boolean(),
     }),
   ),
 });
 export type McpServer = z.infer<typeof McpListSchema>["servers"][number];
+export type McpEntry = z.infer<typeof McpListSchema>["catalog"][number];
 
 export const McpShowSchema = z.object({
   lines: z.array(z.string()),
@@ -374,6 +396,9 @@ export const McpAddSchema = z.object({
   id: z.string(),
   rows: z.array(z.string()),
 });
+
+/** A sign-in started, or, for a server that takes a key, the item that asks for it (`id`). */
+export const McpLoginSchema = z.object({ said: z.string(), id: z.string().optional() });
 
 export const LoginStateSchema = z.object({
   running: z.boolean(),

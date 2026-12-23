@@ -10,7 +10,7 @@ import { btn } from "./design";
  * code), to copy, to share and as a QR code for the phone's camera; without a tailnet, how else.
  */
 export function Share({ address }: { address: string | null }) {
-  const w = useT().web.panel.share;
+  const w = useT().general.share;
   const [copied, setCopied] = useState(false);
   const qr = useMemo(() => (address ? encode(address) : null), [address]);
   if (!address) return <p className="py-3 text-[12.5px] text-muted-foreground">{w.none}</p>;
