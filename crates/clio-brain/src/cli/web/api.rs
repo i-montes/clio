@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use clio_brain::connector::{self, CONNECTORS};
 use clio_brain::pi::launch::Secret;
+use clio_toolhost::tasks::TaskState;
 use clio_vault::{Scrubber, SecretValue};
 use serde_json::{Value, json};
 
@@ -14,7 +15,7 @@ use super::super::home::{Config, Dirs};
 use super::super::setup::text::Lang;
 use super::super::tui::{self, sanitize};
 use super::super::ui::Level;
-use super::super::{connect, now_ms, pending, vault, vault_seal, words};
+use super::super::{connect, now_ms, pending, tasks, vault, vault_seal, words};
 use super::status;
 
 /// How long the doctor's summary is shown before it is made again: it reads Clio's files and
@@ -114,6 +115,14 @@ pub(crate) fn state(dirs: &Dirs, doctor: Option<Value>) -> Value {
         vault::State::Locked => "locked",
         vault::State::Open => "open",
     };
+    // What waits for the person: the items set aside, and the tasks Clio left ready. The task an
+    // item made or joined is that item, not one more.
+    let items = pending::waiting(dirs);
+    let ready = tasks::open(dirs)
+        .iter()
+        .filter(|t| t.state == TaskState::ListoParaTi && !t.aside())
+        .filter(|t| !t.pending.iter().any(|id| items.iter().any(|p| p.id == *id)))
+        .count();
     json!({
         "version": env!("CARGO_PKG_VERSION"),
         "language": language.code(),
@@ -122,9 +131,10 @@ pub(crate) fn state(dirs: &Dirs, doctor: Option<Value>) -> Value {
         "provider": cfg.as_ref().ok().map(|c| &c.model.provider),
         "model": cfg.as_ref().ok().map(|c| &c.model.model),
         "vault": vault,
+        "vault_outdated": vault::outdated(dirs),
         "bypass": pending::bypass_now(dirs).map(|w| json!({"since_ms": w.opened_ms})),
         "window": pending::window_now(dirs).map(|w| json!({"ends_ms": w.ends_ms})),
-        "waiting": pending::waiting(dirs).len(),
+        "waiting": items.len() + ready,
         "doctor": doctor,
     })
 }
@@ -471,8 +481,8 @@ fn set_model(d: &Dirs, s: &Scrubber, name: &str, model: &str, key: Option<Secret
     out
 }
 
-/// `GET /api/vault`: whether it is there, open, sealed to this machine, and its secrets by name
-/// and where each may go: never a value.
+/// `GET /api/vault`: whether it is there, open, sealed to this machine, run by an earlier program
+/// than the installed one, and its secrets by name and where each may go: never a value.
 fn vault_state(d: &Dirs, s: &Scrubber) -> Value {
     let state = match vault::state(d) {
         vault::State::Missing => "missing",
@@ -492,15 +502,16 @@ fn vault_state(d: &Dirs, s: &Scrubber) -> Value {
         "state": state,
         "sealed": vault_seal::sealed(d),
         "can_seal": vault_seal::available(),
+        "outdated": vault::outdated(d),
         "secrets": secrets,
     })
 }
 
-/// `POST /api/vault/<verb>`: open (made first when missing) or seal with the passphrase, put a
-/// secret for one destination, forget one. Each through `clio vault`'s own functions.
+/// `POST /api/vault/<verb>`: open (made first when missing), restart or seal with the passphrase,
+/// put a secret for one destination, forget one. Each through `clio vault`'s own functions.
 fn vault_act(d: &Dirs, s: &Scrubber, verb: &str, v: &mut Value) -> Out {
     match verb {
-        "open" | "seal" => {
+        "open" | "restart" | "seal" => {
             let Some(pass) = take_secret(v, "passphrase").filter(|p| !p.expose().is_empty()) else {
                 return err(
                     400,
@@ -513,6 +524,19 @@ fn vault_act(d: &Dirs, s: &Scrubber, verb: &str, v: &mut Value) -> Out {
                     vault::start_with(d, &pass)
                         .map_err(vault::start_said)
                         .map(|_| crate::tr!("el baúl está abierto", "the vault is open")),
+                );
+            }
+            if verb == "restart" {
+                return said(
+                    s,
+                    vault::restart_with(d, &pass)
+                        .map_err(vault::start_said)
+                        .map(|_| {
+                            crate::tr!(
+                                "el baúl se reinició y está abierto",
+                                "the vault restarted and is open"
+                            )
+                        }),
                 );
             }
             if !vault_seal::available() {

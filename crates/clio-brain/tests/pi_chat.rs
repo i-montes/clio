@@ -339,6 +339,51 @@ fn aborting_a_turn_with_esc_leaves_the_session_usable() {
     assert_eq!(v["procs_after_quit"], json!(0), "{v:#}");
 }
 
+// S-88: the page's stop of a turn the terminal runs in the channel does there what Esc does: it is
+// cut (Pi says nothing meanwhile), the screen says so, and the conversation goes on; what the page
+// reads of it is a turn stopped.
+#[test]
+fn the_page_stops_a_turn_of_the_terminals() {
+    if can_run("page_stop", true).is_none() {
+        return;
+    }
+    let w = World::new(
+        r#"[{"hang":true,"text":"never shown"},{"text":"answer after the abort","usage":[50,4]}]"#,
+    );
+    let cfg_path = w.home().join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["mode"] = json!("host");
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+    let chat = w.home().join(".local/share/clio/web/chat");
+    let v = w.pty_with(
+        "abort",
+        json!({"page": chat.join("principal.json")}),
+        &[("CLIO_JAIL", "off")],
+        &decoy(),
+    );
+    ok(
+        &v,
+        &[
+            "opened",
+            "working",
+            "aborting_shown",
+            "idle_again",
+            "slow_text_absent",
+            "next_turn_answered",
+        ],
+    );
+    assert_eq!(v["procs_after_quit"], json!(0), "{v:#}");
+    let events = std::fs::read_to_string(chat.join("principal.events.jsonl")).unwrap();
+    let ends: Vec<Value> = events
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|e| e["kind"] == "turn_end" || e["kind"] == "error")
+        .map(|e| e["outcome"].clone())
+        .collect();
+    assert_eq!(ends, [json!("stopped"), json!("done")], "{events}");
+}
+
 // S-18 S-36: the person supervises from the chat. When the host strikes keys out of what Pi read,
 // the chat says how many, once, as a quiet note, and the keys are not on the screen.
 #[test]

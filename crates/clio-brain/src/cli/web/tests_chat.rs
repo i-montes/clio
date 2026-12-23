@@ -607,6 +607,58 @@ fn a_turns_events_come_after_their_seq() {
     assert_eq!(ev[2]["outcome"], "stopped", "{last}");
 }
 
+// A page that opens the channel starts at the last events, not at the oldest ones (drawn as if they
+// came now); with a turn running, at that turn's start, however many events it has: the next reads
+// bring the rest of it.
+#[test]
+fn a_first_read_starts_at_the_latest() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    session(&d, "20261201-aaaa", None, None, &[("user", "hola")]);
+    let lock = d.runs.join("20261201-aaaa/session.lock");
+    std::fs::write(&lock, "").unwrap();
+    let held = std::fs::File::open(&lock).unwrap();
+    assert!(lock_now(&held));
+    let events = |after: u64| {
+        let q = format!("after={after}");
+        let path = "/api/channels/principal/events";
+        chat::route(&d, "GET", path, &q, &Value::Null).unwrap().1
+    };
+    let seqs = |v: &Value| -> Vec<u64> {
+        let all = v["events"].as_array().unwrap();
+        all.iter().map(|e| e["seq"].as_u64().unwrap()).collect()
+    };
+    let long = |words: &str| {
+        let turn = chat::begin(&d, "principal", words).unwrap();
+        for _ in 0..1100 {
+            chat::push(&d, "principal", json!({"kind": "text_delta", "text": "a"}));
+        }
+        turn
+    };
+    let old = long("vieja");
+    chat::ended(&d, "principal", old, &super::super::away::Outcome::Done);
+    let first = events(0);
+    assert_eq!(first["running"], false);
+    assert_eq!(seqs(&first), (103..=1102).collect::<Vec<_>>());
+    assert_eq!(first["events"][999]["kind"], "turn_end");
+    assert_eq!(first["gap"], false);
+    // The turn running now, whole from its start.
+    let _now = long("nueva");
+    let first = events(0);
+    assert_eq!(
+        (&first["running"], &first["gap"]),
+        (&json!(true), &json!(false))
+    );
+    assert_eq!(
+        first["events"][0]["text"], "nueva",
+        "{}",
+        first["events"][0]
+    );
+    assert_eq!(seqs(&first), (1103..=2102).collect::<Vec<_>>());
+    assert_eq!(seqs(&events(2102)), (2103..=2203).collect::<Vec<_>>());
+}
+
 // A turn of the terminal's own in a channel's conversation (the person typed, or Clio goes on)
 // writes the page's events as the page's turn does: its words in `turn_start`, Clio's text scrubbed,
 // its end; the page sees it run while the terminal holds the conversation. A run that is not the
@@ -705,6 +757,56 @@ fn a_terminal_turn_writes_the_pages_events() {
         chat::channel_of(&d, "20261201-cccc").as_deref(),
         Some("principal")
     );
+}
+
+// The page's stop cuts the turn the terminal runs in the channel, while it runs and with nothing
+// said in it, in a session just begun (`/new`: no Pi file yet) too. One that came as its turn ended stays
+// behind and never cuts a later turn, and with no turn running the page is told so.
+#[test]
+fn the_pages_stop_cuts_the_terminals_turn_and_no_later_one() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    session(&d, "20261130-aaaa", None, None, &[("user", "hola")]);
+    let file = session(&d, "20261201-aaaa", None, None, &[("user", "hola")]);
+    std::fs::remove_file(file).unwrap();
+    let lock = d.runs.join("20261201-aaaa/session.lock");
+    std::fs::write(&lock, "").unwrap();
+    let held = std::fs::File::open(&lock).unwrap();
+    assert!(lock_now(&held));
+    let stop = || {
+        let path = "/api/channels/principal/stop";
+        chat::route(&d, "POST", path, "", &Value::Null).unwrap().1
+    };
+    let none = json!({"stopped": false, "dropped": 0});
+    let asked = json!({"stopped": true, "dropped": 0});
+    let done = |t| chat::ended(&d, "principal", t, &super::super::away::Outcome::Done);
+    // Runs `turn` until it is cut, `max` at most: whether it was.
+    let run = |turn: &chat::Taken, max: Duration, first: &dyn Fn()| {
+        let cut = AtomicBool::new(false);
+        let work = || {
+            first();
+            let began = Instant::now();
+            while !cut.load(Ordering::SeqCst) && began.elapsed() < max {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let end = || cut.store(true, Ordering::SeqCst);
+        chat::stoppable(&d, ("principal", turn.turn), end, work);
+        cut.into_inner()
+    };
+    assert_eq!(stop(), none, "no turn runs");
+    let one = chat::begin(&d, "principal", "uno").unwrap();
+    let cut = run(&one, Duration::from_secs(20), &|| assert_eq!(stop(), asked));
+    assert!(cut);
+    done(one);
+    let two = chat::begin(&d, "principal", "dos").unwrap();
+    assert_eq!(stop(), asked);
+    done(two);
+    assert_eq!(stop(), none, "it ended");
+    let three = chat::begin(&d, "principal", "tres").unwrap();
+    assert!(!run(&three, Duration::from_millis(2500), &|| {}));
 }
 
 // A terminal opening the channel while the page's turn runs follows it from its `turn_start` (an
@@ -836,46 +938,132 @@ fn an_unanswered_message_not_sent_again_still_shows() {
     );
 }
 
-// While a turn runs, the newest page leaves the person's words to the live turn, whose
-// `turn_start` draws them (Pi wrote them to the file first): not twice. Not when no turn runs.
+/// Adds `message` to the end of the Pi file at `file`, written now, as its entry `id`.
+fn append(file: &str, id: &str, message: Value) {
+    let text = std::fs::read_to_string(file).unwrap();
+    let last: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    let mut message = message;
+    message["timestamp"] = json!(super::super::now_ms());
+    let e = json!({"type": "message", "id": id, "parentId": last["id"], "message": message});
+    std::fs::write(file, format!("{text}{e}\n")).unwrap();
+}
+
+/// What the newest page of principal's messages shows: each line's role and text, a tool that
+/// failed with a mark.
+fn newest(d: &Dirs) -> Vec<String> {
+    let path = "/api/channels/principal/messages";
+    let p = chat::route(d, "GET", path, "", &Value::Null).unwrap().1;
+    let mark = |m: &Value| if m["failed"] == true { " failed" } else { "" };
+    p["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            let (role, text) = (m["role"].as_str().unwrap(), m["text"].as_str().unwrap());
+            format!("{role} {text}{}", mark(m))
+        })
+        .collect()
+}
+
+// The history keeps the tools Clio used, as the terminal does: each by its name and whether it
+// failed, never its arguments nor what it gave (S-88).
 #[test]
-fn the_running_turns_words_are_drawn_once() {
+fn the_history_has_the_tools_by_name_alone() {
     let t = tempfile::tempdir().unwrap();
     let d = dirs_in(t.path());
     person_channels::all(&d);
-    session(
+    let file = session(&d, "20261201-aaaa", None, None, &[("user", "mira")]);
+    let call = |id: &str, name: &str| {
+        json!({"type": "toolCall", "id": id, "name": name,
+            "arguments": {"command": "cat SECRETO", "reason": "SECRETO"}})
+    };
+    let result = |id: &str, name: &str, error: bool| {
+        json!({"role": "toolResult", "toolCallId": id, "toolName": name, "isError": error,
+            "content": [{"type": "text", "text": "SALIDA"}]})
+    };
+    let text = json!({"type": "text", "text": "Voy."});
+    let calls = json!([text, call("t1", "bash"), call("t2", "fs_read")]);
+    append(&file, "e1", json!({"role": "assistant", "content": calls}));
+    append(&file, "e2", result("t1", "bash", true));
+    append(&file, "e3", result("t2", "fs_read", false));
+    append(
+        &file,
+        "e4",
+        json!({"role": "assistant", "content": [call("t3", "bash")]}),
+    );
+    append(&file, "e5", result("t3", "bash", false));
+    append(
+        &file,
+        "e6",
+        json!({"role": "assistant", "content": "Listo."}),
+    );
+    assert_eq!(
+        newest(&d),
+        [
+            "person mira",
+            "clio Voy.",
+            "tool bash failed",
+            "tool fs_read",
+            "tool bash",
+            "clio Listo."
+        ]
+    );
+    let path = "/api/channels/principal/messages";
+    let p = chat::route(&d, "GET", path, "", &Value::Null).unwrap().1;
+    let all = p.to_string();
+    assert!(!all.contains("SECRETO") && !all.contains("SALIDA"), "{all}");
+    let ids: std::collections::HashSet<&str> = p["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 6, "each line its own id: {all}");
+}
+
+// While a turn runs, the newest page leaves all of it to the live turn, which draws it from its
+// events (Pi writes the words, the tools and the texts to the file as they end): not twice. An
+// earlier turn with the same words stays. Once it ended, the history has it.
+#[test]
+fn the_running_turn_is_drawn_once() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    let file = session(
         &d,
         "20261201-aaaa",
         None,
         None,
-        &[("user", "antes"), ("assistant", "ok"), ("user", "hola")],
+        &[("user", "sigue"), ("assistant", "ok")],
     );
     let lock = d.runs.join("20261201-aaaa/session.lock");
     std::fs::write(&lock, "").unwrap();
     let held = std::fs::File::open(&lock).unwrap();
     assert!(lock_now(&held));
-    let texts = || -> Vec<String> {
-        let p = chat::route(
-            &d,
-            "GET",
-            "/api/channels/principal/messages",
-            "",
-            &Value::Null,
-        )
+    let turn = chat::begin(&d, "principal", "sigue").unwrap();
+    let before = ["person sigue", "clio ok"];
+    assert_eq!(newest(&d), before, "Pi has not written it yet");
+    append(&file, "e1", json!({"role": "user", "content": "sigue"}));
+    assert_eq!(newest(&d), before);
+    let call = json!({"type": "toolCall", "id": "t1", "name": "bash", "arguments": {}});
+    append(&file, "e2", json!({"role": "assistant", "content": [call]}));
+    assert_eq!(newest(&d), before);
+    // Nor in an earlier page, when it is long enough to reach there.
+    let path = "/api/channels/principal/messages";
+    let query = "before=20261201-aaaa:99";
+    let p = chat::route(&d, "GET", path, query, &Value::Null).unwrap().1;
+    let texts: Vec<_> = p["items"]
+        .as_array()
         .unwrap()
-        .1;
-        p["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|m| m["text"].as_str().unwrap_or("").to_owned())
-            .collect()
-    };
-    assert_eq!(texts(), ["antes", "ok", "hola"]);
-    let turn = chat::begin(&d, "principal", "hola").unwrap();
-    assert_eq!(texts(), ["antes", "ok"]);
+        .iter()
+        .map(|m| &m["text"])
+        .collect();
+    assert_eq!(texts, ["sigue", "ok"]);
     chat::ended(&d, "principal", turn, &super::super::away::Outcome::Done);
-    assert_eq!(texts(), ["antes", "ok", "hola"]);
+    assert_eq!(
+        newest(&d),
+        ["person sigue", "clio ok", "person sigue", "tool bash"]
+    );
 }
 
 // The history crosses the channel's sessions (`meta.previous`), the person's words without

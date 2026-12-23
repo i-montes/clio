@@ -2,9 +2,9 @@
 //! sockets in `$XDG_RUNTIME_DIR/clio/`. Values and the passphrase come from stdin (echo off on a
 //! terminal) and are never printed.
 
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use clio_vault::proto::Request;
@@ -163,6 +163,33 @@ fn call(args: &[String], stdin: Option<&str>) -> Res<()> {
 fn running(p: &Paths) -> Option<u32> {
     let pid: u32 = std::fs::read_to_string(&p.pid).ok()?.trim().parse().ok()?;
     (clio_core::sys::process_name(pid)? == "clio-vault").then_some(pid)
+}
+
+/// Whether the running server is another program than the one installed: an update replaces the
+/// file, not the server. `false` where the system does not tell.
+pub(crate) fn outdated(dirs: &Dirs) -> bool {
+    let told = || {
+        let runs = clio_core::sys::process_program(running(&paths(dirs).ok()?)?)?;
+        let installed = std::fs::File::open(vault_bin().ok()?).ok()?;
+        differ(runs, installed).ok()
+    };
+    told().unwrap_or(false)
+}
+
+fn differ(mut a: std::fs::File, mut b: std::fs::File) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let (x, y) = (a.metadata()?, b.metadata()?);
+    // The same file, as it is but after an update: nothing to read (the page asks every 5 s).
+    if (x.dev(), x.ino()) == (y.dev(), y.ino()) {
+        return Ok(false);
+    }
+    if x.len() != y.len() {
+        return Ok(true);
+    }
+    let (mut x, mut y) = (Vec::new(), Vec::new());
+    a.read_to_end(&mut x)?;
+    b.read_to_end(&mut y)?;
+    Ok(x != y)
 }
 
 /// Where the vault is: `clio setup` decides from this whether to ask for a new passphrase or the
@@ -529,14 +556,18 @@ pub(crate) fn seal_checked(
     seal: impl FnOnce(&Dirs, &SecretValue) -> Res<()>,
 ) -> Res<()> {
     if state(dirs) == State::Missing {
-        return Err(pick(
-            "aún no hay baúl: clio vault start crea uno",
-            "there is no vault yet: clio vault start makes one",
-        )
-        .into());
+        return Err(no_vault());
     }
     start_with(dirs, pass).map_err(start_said)?;
     seal(dirs, pass)
+}
+
+fn no_vault() -> String {
+    pick(
+        "aún no hay baúl: clio vault start crea uno",
+        "there is no vault yet: clio vault start makes one",
+    )
+    .into()
 }
 
 /// `clio vault recovery`: shows the sealed passphrase, to take the vault to another machine.
@@ -591,7 +622,8 @@ fn start_lock(dir: &std::path::Path) -> Res<std::fs::File> {
         .mode(0o600)
         .open(&path)
         .map_err(|e| io_err(&path, &e))?;
-    // A start takes up to 10 s to come up and 30 s to unlock: well past that is a lock gone wrong.
+    // A start takes up to 10 s to come up (20 s when its scope fails) and 30 s to unlock: past
+    // that is a lock gone wrong.
     if clio_toolhost::locks::try_lock(&f, false, Duration::from_secs(60)) {
         Ok(f)
     } else {
@@ -613,8 +645,42 @@ pub fn start_with(dirs: &Dirs, pass: &SecretValue) -> Res<u32> {
     // server and spawn one, and `clio-vault` rebinds its sockets without asking: one stays alive
     // out of reach. Held from the check below to the pid file; the second then finds the first.
     let _one_start = start_lock(&p.dir)?;
+    start_held(&p, pass)
+}
+
+/// Stops the vault's server and starts the installed one, open with `pass`. The passphrase is
+/// checked first, against the server and against the file the new one will read: with a wrong one
+/// the server goes on as it was, because a vault stopped with a passphrase nobody remembers is
+/// its keys lost. Never makes a vault. Returns the server's pid.
+pub fn restart_with(dirs: &Dirs, pass: &SecretValue) -> Res<u32> {
+    let p = paths(dirs)?;
+    let before = running(&p);
+    mkdir_private(&p.dir)?;
+    let _one_start = start_lock(&p.dir)?;
+    if !p.vault.exists() {
+        return Err(no_vault());
+    }
+    // Another pid by now is a server someone else just started: it is opened, not stopped.
+    if before.is_some() && running(&p) == before {
+        unlock(&p.person, pass).map_err(|_| WRONG_PASSPHRASE.to_owned())?;
+        clio_vault::Vault::open(&p.vault, std::sync::Arc::new(clio_core::SystemClock))
+            .and_then(|v| v.unlock_lazy(pass.expose(), &[]))
+            .map_err(|e| {
+                tr!(
+                    "el archivo del baúl no abre con esa contraseña ({e}): el baúl sigue como estaba",
+                    "the vault's file does not open with that passphrase ({e}): the vault is as it was"
+                )
+            })?;
+        vault_bin()?;
+        stop_held(&p)?;
+    }
+    start_held(&p, pass)
+}
+
+/// `start_with`, by who holds the start's lock.
+fn start_held(p: &Paths, pass: &SecretValue) -> Res<u32> {
     let wrong = || WRONG_PASSPHRASE.to_owned();
-    if let Some(pid) = running(&p) {
+    if let Some(pid) = running(p) {
         // Running but locked (a mistyped passphrase, a `lock`): unlock it here, so every "the vault
         // is locked: clio vault start" is an answer.
         unlock(&p.person, pass).map_err(|_| wrong())?;
@@ -647,27 +713,8 @@ pub fn start_with(dirs: &Dirs, pass: &SecretValue) -> Res<u32> {
         .append(true)
         .open(&log)
         .map_err(|e| io_err(&log, &e))?;
-    // The server must outlive this terminal: a session of its own (`child::command`: setsid(1) on
-    // Linux; macOS has none, so there its own process group, out of reach of Ctrl-C and hangup).
-    let mut cmd = clio_core::child::command(&bin);
-    let mut child = cmd
-        .args([
-            "serve",
-            "--vault",
-            &s(&p.vault),
-            "--gateway-sock",
-            &s(&p.gateway),
-            "--person-sock",
-            &s(&p.person),
-        ])
-        .stdin(Stdio::null())
-        .stdout(logf.try_clone().map_err(|e| e.to_string())?)
-        .stderr(logf)
-        .spawn()
-        .map_err(|e| format!("starting {}: {e}", bin.display()))?;
-    write_private(&p.pid, child.id().to_string().as_bytes())?;
     // A server that did not come up or did not unlock is stopped: no locked orphan stays behind.
-    let mut abort = |why: String| {
+    let abort = |mut child: Child, why: String| {
         let _ = child.kill();
         let _ = child.wait();
         for f in [&p.gateway, &p.person, &p.pid] {
@@ -675,20 +722,62 @@ pub fn start_with(dirs: &Dirs, pass: &SecretValue) -> Res<u32> {
         }
         why
     };
-    let t = Instant::now();
-    // Up means it accepts: the socket file exists a moment before the server listens on it.
-    while std::os::unix::net::UnixStream::connect(&p.person).is_err() {
-        if t.elapsed() > Duration::from_secs(10) {
-            return Err(abort(tr!(
-                "el baúl no arrancó; mira {}",
-                "the vault did not come up; see {}",
-                log.display()
-            )));
+    let serve = |mut cmd: clio_core::child::Command| -> Res<Child> {
+        let mut child = cmd
+            .args([
+                "serve",
+                "--vault",
+                &s(&p.vault),
+                "--gateway-sock",
+                &s(&p.gateway),
+                "--person-sock",
+                &s(&p.person),
+            ])
+            .stdin(Stdio::null())
+            .stdout(logf.try_clone().map_err(|e| e.to_string())?)
+            .stderr(logf.try_clone().map_err(|e| e.to_string())?)
+            .spawn()
+            .map_err(|e| format!("starting {}: {e}", bin.display()))?;
+        write_private(&p.pid, child.id().to_string().as_bytes())?;
+        let t = Instant::now();
+        // Up means it accepts: the socket file exists a moment before the server listens on it.
+        while !answers(p) {
+            if t.elapsed() > Duration::from_secs(10) || !matches!(child.try_wait(), Ok(None)) {
+                return Err(abort(
+                    child,
+                    tr!(
+                        "el baúl no arrancó; mira {}",
+                        "the vault did not come up; see {}",
+                        log.display()
+                    ),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
-        std::thread::sleep(Duration::from_millis(50));
+        Ok(child)
+    };
+    // The server must outlive this terminal: a session of its own (`child::command`: setsid(1) on
+    // Linux; macOS has none, so there its own process group, out of reach of Ctrl-C and hangup).
+    let plain = || serve(clio_core::child::command(&bin));
+    // And outlive the service that starts it (the page's). Without its scope it starts all the
+    // same: better a vault that goes with the service than none.
+    let mut child = match super::outside::out_of_service(&bin) {
+        Some(scoped) => serve(scoped).or_else(|_| plain()),
+        None => plain(),
+    }?;
+    if unlock(&p.person, pass).is_err() {
+        return Err(abort(child, wrong()));
     }
-    unlock(&p.person, pass).map_err(|_| abort(wrong()))?;
-    Ok(child.id())
+    let pid = child.id();
+    // Reaped when it ends: the page and the chat live on, and a dead child nobody waited for still
+    // has its name, so `running` would count it.
+    std::thread::spawn(move || child.wait());
+    Ok(pid)
+}
+
+/// Whether a server takes connections on the person's socket.
+fn answers(p: &Paths) -> bool {
+    std::os::unix::net::UnixStream::connect(&p.person).is_ok()
 }
 
 /// Unlocks the vault on `sock` with `pass`; the request is wiped once sent.
@@ -737,7 +826,17 @@ fn stop(dirs: &Dirs) -> Res<()> {
 /// Stops the vault's server when it runs; returns whether it did.
 pub fn stop_server(dirs: &Dirs) -> Res<bool> {
     let p = paths(dirs)?;
-    let Some(pid) = running(&p) else {
+    if running(&p).is_none() {
+        return Ok(false);
+    }
+    // Not in the middle of a start or a restart: it would take away the new server's sockets.
+    let _one_start = start_lock(&p.dir)?;
+    stop_held(&p)
+}
+
+/// `stop_server`, by who holds the start's lock.
+fn stop_held(p: &Paths) -> Res<bool> {
+    let Some(pid) = running(p) else {
         return Ok(false);
     };
     let _ = clio_core::child::command("kill")
@@ -747,7 +846,14 @@ pub fn stop_server(dirs: &Dirs) -> Res<bool> {
         .stderr(Stdio::null())
         .status();
     let t = Instant::now();
-    while clio_core::sys::process_name(pid).is_some() && t.elapsed() < Duration::from_secs(5) {
+    // One that died and nobody reaped still has its name, but takes no connections.
+    while clio_core::sys::process_name(pid).is_some() && answers(p) {
+        if t.elapsed() > Duration::from_secs(5) {
+            return Err(tr!(
+                "el baúl (pid {pid}) no se detuvo",
+                "the vault (pid {pid}) did not stop"
+            ));
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
     for f in [&p.gateway, &p.person, &p.pid] {

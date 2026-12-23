@@ -81,7 +81,12 @@ export function ClioPanel({ open, onClose, onStop }: { open: boolean; onClose: (
             <Group>{w.state}</Group>
             <Box>
               <div className="divide-y">
-                <Go to="/keys" onGo={onClose} title={w.vault} sub={t.delicado.keys.states[s.vault]} />
+                <Go
+                  to="/keys"
+                  onGo={onClose}
+                  title={w.vault}
+                  sub={t.delicado.keys.states[s.vault] + (s.vault_outdated ? ` · ${t.delicado.keys.toRestart}` : "")}
+                />
                 <Go
                   to="/state/permissions"
                   onGo={onClose}

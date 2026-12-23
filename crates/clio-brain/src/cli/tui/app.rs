@@ -465,6 +465,8 @@ pub enum Bg {
     ChatEvent(clio_brain::pi::rpc::Event),
     /// What the page left for the open conversation's channel, taken (`Cmd::WebTake`).
     WebTaken(Option<(String, crate::cli::web::chat::Taken)>),
+    /// The page asked to stop the turn that runs, which is being cut (`web::chat::stoppable`).
+    WebStop,
     /// An event of the page's turn that chat `seq` shows while it waits to open (`web::chat::follow`).
     WebEvent {
         seq: u64,
@@ -2094,6 +2096,12 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
         }
         Bg::WebTaken(taken) => {
             taken.map_or_else(Vec::new, |(key, t)| super::chat::web_taken(app, key, t))
+        }
+        Bg::WebStop => {
+            if !app.chat.aborting {
+                super::chat::stopping(&mut app.chat);
+            }
+            vec![]
         }
         Bg::WebEvent { seq, ev } => {
             if seq == app.chat.seq {

@@ -438,6 +438,42 @@ fn every_answer_carries_the_security_headers() {
     );
 }
 
+// The page's text files go compressed to a browser that takes Brotli, and whole to one that does
+// not; the API never does, whatever is asked (its size would tell of what it holds).
+#[test]
+fn only_the_pages_files_go_compressed() {
+    let t = tempfile::tempdir().unwrap();
+    let r = start(&dirs_in(t.path()));
+    let (cookie, csrf) = login(&r);
+    let takes = ("Accept-Encoding", "gzip, deflate, br, zstd");
+    let texts = assets::ASSETS.iter().filter(|(p, _)| {
+        p.starts_with("assets/") && (p.ends_with(".js") || p.ends_with(".css"))
+            || *p == "index.html"
+    });
+    for (p, whole) in texts {
+        let small = assets::find(&format!("{p}.br"))
+            .unwrap_or_else(|| panic!("{p} has no compressed copy: npm run build in web/"));
+        assert!(small.len() < whole.len(), "{p}");
+        let path = format!("/{p}");
+        let got = call(r.port, "GET", &path, &[takes], "");
+        assert_eq!(got.header("Content-Encoding"), Some("br"), "{p}");
+        assert_eq!(got.body, String::from_utf8_lossy(small), "{p}");
+        assert_eq!(got.header("Content-Type"), Some(assets::mime(p)));
+        for h in [&[][..], &[("Accept-Encoding", "gzip, br;q=0")]] {
+            let got = call(r.port, "GET", &path, h, "");
+            assert_eq!(got.header("Content-Encoding"), None, "{p}");
+            assert_eq!(got.header("Vary"), Some("Accept-Encoding"), "{p}");
+            assert_eq!(got.body, String::from_utf8_lossy(whole), "{p}");
+        }
+    }
+    for path in ["/api/state", "/api/config", "/api/nothing"] {
+        let auth = [("Cookie", cookie.as_str()), (auth::HEADER, &csrf), takes];
+        let got = call(r.port, "GET", path, &auth, "");
+        assert_eq!(got.header("Content-Encoding"), None, "{path}");
+        assert!(serde_json::from_str::<Value>(&got.body).is_ok(), "{path}");
+    }
+}
+
 // `/api/state` says what Clio is, never a key: not the one in the model's command, nor the one
 // in what waits for approval.
 #[test]

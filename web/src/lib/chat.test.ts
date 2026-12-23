@@ -4,13 +4,25 @@ import { test } from "node:test";
 import { ChannelsSchema, type ChatEvent, EventsSchema, MessagesSchema, SentSchema } from "../api/contract.ts";
 import { mockFetch } from "../api/mock.ts";
 import { ConfigSchema, PendingSchema, StateSchema, TasksSchema } from "../api/schemas.ts";
-import { apply, current, filesOf, type Item, lastSeq } from "./chat.ts";
+import { apply, current, type Draft, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, type Page, retried, settled } from "./chat.ts";
+
+// The browser's storage, before the store reads it.
+const disk = new Map<string, string>();
+Object.defineProperty(globalThis, "localStorage", {
+  value: {
+    getItem: (k: string) => disk.get(k) ?? null,
+    setItem: (k: string, v: string) => void disk.set(k, v),
+    removeItem: (k: string) => void disk.delete(k),
+  },
+});
+const { useDrafts } = await import("../store/ui.ts");
 
 const get = async (path: string) => (await mockFetch(path)).json();
 const post = async (path: string, body: unknown) =>
   (await mockFetch(path, { method: "POST", body: JSON.stringify(body) })).json();
 
 const mine = (client_id: string, text = "hola"): Item => ({ id: `local:${client_id}`, role: "person", text, client_id });
+const failure = (status: number) => Object.assign(new Error(`${status}`), { status });
 const shown = (items: Item[]) => items.map((m) => [m.role, m.text, m.turn ?? null, m.failed ?? false]);
 
 test("a turn's deltas join its last Clio line; tools, cards and notes are lines of their own", () => {
@@ -150,8 +162,8 @@ test("a message sent through the mock streams its turn and ends in the messages"
   assert.match(streamed, /^Entendido\. /);
   const msgs = MessagesSchema.parse(await get(`${base}/messages`)).items;
   assert.deepEqual(
-    msgs.slice(-2).map((m) => m.role),
-    ["person", "clio"],
+    msgs.slice(-3).map((m) => m.role),
+    ["person", "tool", "clio"],
   );
   assert.equal(msgs.filter((m) => m.text === "¿qué hay?").length, 1);
   assert.match(msgs[msgs.length - 1]?.text ?? "", /^Entendido\. .*de verdad$/s);
@@ -184,4 +196,136 @@ test("the files a message carries are told from its words", () => {
 test("the fake server takes files as the real one does", async () => {
   assert.deepEqual(await post("/api/channels/principal/files", { upload: "u", name: "a.png", size: 4, offset: 0, data: "YWI=" }), { name: null });
   assert.deepEqual(await post("/api/channels/principal/files", { upload: "u", name: "a.png", size: 4, offset: 2, data: "YWI=" }), { name: "a.png" });
+});
+
+test("a message is sent again by itself after a cut, a few times, and never after a no", async () => {
+  const run = async (answers: (number | "ok")[]) => {
+    let n = 0;
+    const go = async () => {
+      const a = answers[n++];
+      if (a !== "ok") throw failure(a ?? 0);
+      return n;
+    };
+    const end = await retried(go, [0, 0]).catch((e: { status: number }) => `no ${e.status}`);
+    return [end, n];
+  };
+  assert.deepEqual(await run([0, 503, "ok"]), [3, 3]);
+  assert.deepEqual(await run([0, 0, 0, "ok"]), ["no 0", 3]);
+  assert.deepEqual(await run([429, "ok"]), ["no 429", 1]);
+  // An answer that is not Clio's says nothing about the message: the person decides.
+  assert.deepEqual(await run([-1, "ok"]), ["no -1", 1]);
+});
+
+test("a message that did not go comes back to the box, and goes again as the same one", () => {
+  const back = giveBack({ text: "" }, { id: "a", text: "hola", files: ["x.png"] });
+  assert.equal(back.text, "hola");
+  assert.equal(idOf(back, "hola", ["x.png"]), "a");
+  // Changed, it is another message; so is any that did not fail.
+  assert.notEqual(idOf(back, "hola!", ["x.png"]), "a");
+  assert.notEqual(idOf(back, "hola", []), "a");
+  assert.match(idOf({ text: "hola" }, "hola", []), /^[a-z0-9]+-[a-z0-9]+$/);
+});
+
+test("what is being written stays when a message comes back, and two come back in their order", () => {
+  const one = giveBack({ text: "a medias" }, { id: "a", text: "primero", files: [] });
+  assert.equal(one.text, "primero\n\na medias");
+  const both = giveBack(giveBack({ text: "" }, { id: "a", text: "primero", files: [] }), { id: "b", text: "segundo", files: [] });
+  assert.equal(both.text, "primero\n\nsegundo");
+});
+
+test("a message given back that had gone after all leaves the box when its turn starts", () => {
+  const failed: Draft["failed"] = { id: "a", text: "hola", files: [] };
+  const start: ChatEvent = { seq: 1, kind: "turn_start", turn: 1, client_ids: ["a"], text: "hola" };
+  assert.deepEqual(settled({ text: "hola", failed }, [start]), { text: "" });
+  assert.deepEqual(settled({ text: "hola\n\ny algo más", failed }, [start]), { text: "y algo más" });
+  // Edited since: the words are the person's.
+  assert.deepEqual(settled({ text: "hola, Clio", failed }, [start]), { text: "hola, Clio" });
+  // Its turn did not run: the server never takes that id again, so it goes as a new message.
+  const no: ChatEvent = { seq: 2, kind: "error", turn: 1, text: "el juez está apagado", client_ids: ["a"] };
+  assert.deepEqual(settled({ text: "hola", failed }, [start, no]), { text: "hola" });
+  // Another's turn says nothing of it.
+  const same = { text: "hola", failed };
+  assert.equal(settled(same, [{ ...start, client_ids: ["b"] }]), same);
+});
+
+test("words drawn from their turn_start are their message: a turn that waits or fails keeps them once", () => {
+  const start: ChatEvent = { seq: 1, kind: "turn_start", turn: 1, client_ids: ["z"], text: "desde el celular" };
+  const waits = apply([], [start, { seq: 2, kind: "turn_end", turn: 1, outcome: "waiting" }]);
+  assert.deepEqual(shown(apply(waits, [{ ...start, seq: 3, turn: 2 }])), [["person", "desde el celular", 2, false]]);
+  const failed = apply([], [
+    start,
+    { seq: 2, kind: "error", turn: 1, text: "el juez está apagado", client_ids: ["z"] },
+    { seq: 3, kind: "turn_end", turn: 1, outcome: "not_run" },
+  ]);
+  assert.deepEqual(shown(failed)[0], ["person", "desde el celular", 1, true]);
+});
+
+test("each channel keeps its draft, with the id of a message that did not go, in the browser", async () => {
+  const { setDraft } = useDrafts.getState();
+  setDraft("principal", { text: "a medias" });
+  setDraft("lecturas", giveBack({ text: "" }, { id: "a", text: "hola", files: [] }));
+  setDraft("principal", { text: "a medias, y más" });
+  // The page opened again: what it reads is what was kept.
+  const kept = disk.get("clio-drafts");
+  useDrafts.setState({ drafts: {} });
+  disk.set("clio-drafts", kept ?? "");
+  await useDrafts.persist.rehydrate();
+  const { drafts } = useDrafts.getState();
+  assert.equal(drafts["principal"]?.text, "a medias, y más");
+  assert.equal(idOf(drafts["lecturas"] ?? { text: "" }, "hola", []), "a");
+});
+
+/** A channel whose sessions hold these turns, read as the server gives it: a page of `size` lines,
+ * never across two sessions, each older one behind its own cursor. */
+const history = (sessions: string[][], size: number, cards: string[] = []) => async (before?: string): Promise<Page> => {
+  const [run, line] = before?.split(":").map(Number) ?? [sessions.length - 1];
+  const all = sessions[run ?? 0] ?? [];
+  const from = Math.max(0, (line ?? all.length) - size);
+  const items: Page["items"] = all.slice(from, line).map((id) => ({ id, role: "person", text: id }));
+  if (!from && run) items.unshift({ id: `sep:${run}`, role: "separator" });
+  if (!before) items.push(...cards.map((id) => ({ id: `card:${id}`, role: "card" as const, card: { pending_id: id } })));
+  return { items, before: from ? `${run}:${from}` : run ? `${run - 1}` : null };
+};
+const turns = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, n) => `q${from + n}`);
+const ids = (p: Page) => p.items.map((m) => m.id);
+/** What the page does with each reading of the newest messages. */
+const again = async (drawn: Page | undefined, read: (before?: string) => Promise<Page>) =>
+  joined(drawn, await newest(read, drawn?.items ?? []));
+
+test("new turns push nothing out of the conversation once older pages are drawn", async () => {
+  const read = history([turns(1, 20)], 5);
+  let drawn = await again(undefined, read);
+  assert.deepEqual(ids(drawn), turns(16, 20));
+  const older = await read(drawn.before ?? "");
+  drawn = { items: [...older.items, ...drawn.items], before: older.before };
+  drawn = await again(drawn, history([turns(1, 23)], 5));
+  assert.deepEqual(ids(drawn), turns(11, 23));
+  assert.equal(drawn.before, "0:10");
+  // More than a page since the last reading: those between are read too.
+  drawn = await again(drawn, history([turns(1, 40)], 5));
+  assert.deepEqual(ids(drawn), turns(11, 40));
+  // The same again changes nothing.
+  assert.deepEqual(await again(drawn, history([turns(1, 40)], 5)), drawn);
+});
+
+test("a session renewed goes on after the one before, with nothing missing", async () => {
+  let drawn = await again(undefined, history([turns(1, 8)], 5));
+  // The old session got two more turns before the new one began.
+  drawn = await again(drawn, history([turns(1, 10), ["n1"]], 5));
+  assert.deepEqual(ids(drawn), [...turns(4, 10), "sep:1", "n1"]);
+  assert.equal(drawn.before, "0:3");
+});
+
+test("a card that still waits does not join two pages with a hole between, and goes once answered", async () => {
+  let drawn = await again(undefined, history([turns(1, 8)], 3, ["p1"]));
+  drawn = await again(drawn, history([turns(1, 16)], 3, ["p1"]));
+  assert.deepEqual(ids(drawn), [...turns(6, 16), "card:p1"]);
+  drawn = await again(drawn, history([turns(1, 16)], 3));
+  assert.deepEqual(ids(drawn), turns(6, 16));
+});
+
+test("too far behind, the conversation starts over from what was read, and its cursor with it", async () => {
+  const drawn = await again(await again(undefined, history([turns(1, 5)], 2)), history([turns(1, 90)], 2));
+  assert.deepEqual(ids(drawn), turns(69, 90));
+  assert.equal(drawn.before, "0:68");
 });

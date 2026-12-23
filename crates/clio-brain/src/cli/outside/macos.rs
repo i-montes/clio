@@ -13,6 +13,11 @@ pub(super) fn tool() -> Option<PathBuf> {
     std::env::current_exe().ok()
 }
 
+/// launchd ends only its job's own process group, and what Clio starts has one of its own.
+pub(crate) fn out_of_service(_exe: &Path) -> Option<clio_core::child::Command> {
+    None
+}
+
 /// Starts `<exe> <args>` under the guard and does not wait for it: `Ok` once the guard started
 /// (it then leaves this session, so the timer's job may end without stopping it); `stop_after`:
 /// seconds past which the guard kills the run's whole group. `Err`: nothing started.

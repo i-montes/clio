@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router";
 
 import { App } from "./App";
+import { Boundary } from "./components/boundary";
 
 function start() {
   const root = document.getElementById("root");
@@ -12,7 +13,9 @@ function start() {
     createRoot(root).render(
       <StrictMode>
         <BrowserRouter>
-          <App />
+          <Boundary>
+            <App />
+          </Boundary>
         </BrowserRouter>
       </StrictMode>,
     );

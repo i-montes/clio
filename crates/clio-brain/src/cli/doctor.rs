@@ -1693,6 +1693,20 @@ pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_
     let sys = super::setup::Sys::from_env();
     let gap = restart_gap(dirs, sys.linger_off(), sys.user.as_deref());
     vault_opens_line(&mut o, dirs, gap);
+    if super::vault::outdated(dirs) {
+        o.say(
+            Level::Warn,
+            pick(
+                "baúl: corre con un programa anterior al instalado",
+                "vault: it runs an earlier program than the one installed",
+            )
+            .into(),
+            Some(pick(
+                "Reinícialo en la página («Llaves y baúl»), o con `clio vault stop && clio vault start`.",
+                "Restart it on the page (Keys and vault), or with `clio vault stop && clio vault start`.",
+            ).into()),
+        );
+    }
     t.next(
         &o,
         Some(pick(

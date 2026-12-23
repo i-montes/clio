@@ -1,12 +1,14 @@
-import useSWR from "swr";
+import useSWR, { SWRConfig, type SWRConfiguration, type SWRResponse } from "swr";
 import type { z } from "zod";
 
+import { say } from "../i18n";
+import { ask } from "../lib/ask";
 import { useSession } from "../store/ui";
 import { ConfigSchema, StateSchema } from "./schemas";
 
 /**
- * A failed call. `status` is the HTTP one, `0` when `clio web` is not running, and `-1` when its
- * answer did not fit the page's schema.
+ * A failed call. `status` is the HTTP one, `0` when no answer of `clio web` came, and `-1` when
+ * its answer did not fit the page's schema.
  */
 export class ApiError extends Error {
   readonly status: number;
@@ -19,8 +21,36 @@ export class ApiError extends Error {
   }
 }
 
-/** Whether the error means the page cannot talk to Clio: no server, or no session. */
-export const closed = (e: unknown) => e instanceof ApiError && (e.status === 0 || e.status === 401);
+/** Whether the error means Clio did not answer: a cut, or `clio web` starting again. */
+export const offline = (e: unknown) => e instanceof ApiError && e.status === 0;
+
+/** Each read's next try after a cut. */
+const again = new Map<string, number>();
+
+/**
+ * What every read of the page does when it fails: after a cut it asks again every 4 s until Clio
+ * answers; without a session it does not ask. With the page hidden SWR leaves that to its return,
+ * and forgets a return within 5 s of the last one: hence no throttle.
+ */
+export const reads: SWRConfiguration = {
+  focusThrottleInterval: 0,
+  shouldRetryOnError: (e) => !(e instanceof ApiError && e.status === 401),
+  onErrorRetry: (e, key, config, revalidate, opts) => {
+    if (!offline(e)) return SWRConfig.defaultValue.onErrorRetry?.(e, key, config, revalidate, opts);
+    clearTimeout(again.get(key));
+    again.set(key, window.setTimeout(() => void revalidate(opts), 4000));
+  },
+};
+
+const silent = () => new ApiError(0, say().error.silent);
+
+function parse(text: string): unknown {
+  try {
+    return text ? JSON.parse(text) : null;
+  } catch {
+    return null;
+  }
+}
 
 /** The one ask for a session in flight, shared by the calls that found none. */
 let asking: Promise<boolean> | null = null;
@@ -30,21 +60,16 @@ let asking: Promise<boolean> | null = null;
  * says who asks); on 127.0.0.1 it gives none, and an empty ask never counts as a use of the code.
  */
 function askSession(): Promise<boolean> {
-  asking ??= fetch("/api/login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "same-origin",
-    cache: "no-store",
-    body: "{}",
-  })
-    .then(async (res) => {
-      if (!res.ok) return false;
-      const csrf: unknown = ((await res.json()) as { csrf?: unknown }).csrf;
+  const headers = { "Content-Type": "application/json" };
+  asking ??= ask("/api/login", { method: "POST", headers, body: "{}" }, true)
+    .then((got) => {
+      if (!got) throw silent();
+      if (!got.res.ok) return false;
+      const csrf: unknown = (parse(got.text) as { csrf?: unknown } | null)?.csrf;
       if (typeof csrf !== "string" || !/^[0-9a-f]{64}$/.test(csrf)) return false;
       useSession.getState().setCsrf(csrf);
       return true;
     })
-    .catch(() => false)
     .finally(() => {
       asking = null;
     });
@@ -54,12 +79,13 @@ function askSession(): Promise<boolean> {
 /**
  * One call to the API: the session's cookie goes by itself, its key as `X-Clio-Web`, and what
  * is not a GET goes as JSON. The answer is checked against `schema`. Without a session it asks
- * for one once (`askSession`) and, given one, calls again.
+ * for one once (`askSession`) and, given one, calls again. `quick`: a write with nothing to wait
+ * for, cut as soon as a read (`ask`).
  */
 export async function api<S extends z.ZodType>(
   path: string,
   schema: S,
-  init: { method?: string; body?: unknown } = {},
+  init: { method?: string; body?: unknown; quick?: boolean } = {},
   retried = false,
 ): Promise<z.infer<S>> {
   const method = init.method ?? "GET";
@@ -67,25 +93,11 @@ export async function api<S extends z.ZodType>(
   const csrf = useSession.getState().csrf;
   if (csrf) headers["X-Clio-Web"] = csrf;
   if (method !== "GET") headers["Content-Type"] = "application/json";
-  let res: Response;
-  try {
-    res = await fetch(path, {
-      method,
-      headers,
-      credentials: "same-origin",
-      cache: "no-store",
-      body: method === "GET" ? undefined : JSON.stringify(init.body ?? {}),
-    });
-  } catch {
-    throw new ApiError(0, "clio web is not running");
-  }
-  const text = await res.text();
-  let data: unknown;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    data = null;
-  }
+  const body = method === "GET" ? undefined : JSON.stringify(init.body ?? {});
+  const got = await ask(path, { method, headers, body }, method === "GET" || !!init.quick);
+  if (!got) throw silent();
+  const { res } = got;
+  const data = parse(got.text);
   if (!res.ok) {
     if (res.status === 401) {
       useSession.getState().setCsrf(null);
@@ -104,24 +116,20 @@ export async function api<S extends z.ZodType>(
 
 /** Clio's state, again every 5 s while the page is visible (SWR stops while it is hidden). */
 export function useClioState() {
-  return useSWR("/api/state", (p: string) => api(p, StateSchema), {
-    refreshInterval: 5000,
-    shouldRetryOnError: (e) => !closed(e),
-  });
+  return useSWR("/api/state", (p: string) => api(p, StateSchema), { refreshInterval: 5000 });
+}
+
+/** What was read stays through a cut (the page says «Reconectando…»): its error is not told. */
+function kept<T>({ data, error, mutate }: SWRResponse<T, unknown>) {
+  return { data, error: data !== undefined && offline(error) ? undefined : error, mutate };
 }
 
 /** `config.json` with its schema. Not refreshed on a timer: a form being edited must not move. */
 export function useConfig() {
-  return useSWR("/api/config", (p: string) => api(p, ConfigSchema), {
-    revalidateOnFocus: false,
-    shouldRetryOnError: (e) => !closed(e),
-  });
+  return kept(useSWR("/api/config", (p: string) => api(p, ConfigSchema), { revalidateOnFocus: false }));
 }
 
 /** A read-only part of the Estado, again every 5 s while the page is visible. */
 export function useLive<S extends z.ZodType>(path: string, schema: S) {
-  return useSWR(path, (p: string) => api(p, schema), {
-    refreshInterval: 5000,
-    shouldRetryOnError: (e) => !closed(e),
-  });
+  return kept(useSWR(path, (p: string) => api(p, schema), { refreshInterval: 5000 }));
 }

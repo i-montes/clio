@@ -139,6 +139,10 @@ const es = {
       passphrase: "Frase del baúl",
       open: "Abrir",
       create: "Crear y abrir",
+      restart: "Reiniciar",
+      restartHelp: "Reiniciar pide la frase: una equivocada no apaga el baúl.",
+      outdated: "El baúl corre con un programa anterior al instalado. Reinícialo aquí con su frase.",
+      toRestart: "hay que reiniciarlo",
       seal: "Sellar a esta máquina",
       sealHelp: "Con la frase sellada, el baúl se abre solo tras un reinicio.",
       cannotSeal: "Esta máquina no puede sellar (hace falta systemd-creds 256 o más).",
@@ -264,6 +268,7 @@ const es = {
     write: "Escribe a Clio…",
     send: "Enviar",
     stop: "Detener",
+    stopLate: "No hay nada que detener: el turno ya terminó",
     options: "Opciones",
     jump: "Ir al final",
     older: "Ver anteriores",
@@ -276,12 +281,16 @@ const es = {
       drop: "Suelta aquí los archivos",
       going: "Subiendo {n} %",
       ready: "Listo",
+      unreadable: "Este navegador no pudo leer el archivo",
       remove: "Quitar {name}",
       tooMany: "Un mensaje lleva hasta {n} archivos",
       tooBig: "Pasa de {n} MB",
+      left: "Los archivos no se guardaron",
+      leftSub: "Al salir del canal se quitan los que no enviaste. Lo escrito sigue ahí.",
     },
     empty: "Todavía no hay mensajes en este canal.",
     thinking: "Clio está escribiendo",
+    you: "Tú",
     waits: "Espera tu visto bueno",
     exact: "Solo se aprueba exactamente lo que ves; si cambia, no se aprueba nada.",
     opts: {
@@ -322,6 +331,7 @@ const es = {
       updated: "Actualizada",
       due: "Para {time}",
       recommended: "recomendada",
+      answered: "Respuesta enviada",
     },
     make: {
       sub: "Pídele a Clio un documento, una tabla o una página.",
@@ -379,7 +389,8 @@ const es = {
   closed: {
     title: "Abre clio web en la terminal",
     body: "Esta página es de Clio y solo funciona mientras clio web corre en tu máquina. Ejecútalo y entra con la dirección que imprime.",
-    offline: "clio web no está corriendo.",
+    offline: "clio web no está corriendo. En cuanto vuelva, la página sigue sola.",
+    again: "Reconectando…",
     session: "Tu sesión terminó o se cerró.",
     stopped: "Apagaste la página. Vuelve a abrirla cuando quieras.",
     retry: "Reintentar",
@@ -388,7 +399,16 @@ const es = {
     entering: "Entrando…",
     refused: "Ese código ya no sirve: se usa una vez y durante 2 minutos. Vuelve a ejecutar clio web.",
   },
-  error: { title: "Algo no cuadra", body: "La respuesta de Clio no es la esperada:" },
+  error: {
+    title: "Algo no cuadra",
+    body: "La respuesta de Clio no es la esperada:",
+    silent: "Clio no respondió: se cortó la conexión o clio web no está corriendo.",
+  },
+  broken: {
+    title: "Esta parte de la página falló",
+    body: "Puede que Clio se haya actualizado con la página abierta, o que se haya cortado la conexión. Al recargar llega la versión de ahora.",
+    reload: "Recargar",
+  },
   state: {
     title: "Estado",
     subtitle: "Cómo está Clio ahora. Se actualiza cada 5 segundos.",
@@ -1005,6 +1025,10 @@ const en: Words = {
       passphrase: "Vault passphrase",
       open: "Open",
       create: "Create and open",
+      restart: "Restart",
+      restartHelp: "Restarting asks for the passphrase: a wrong one does not stop the vault.",
+      outdated: "The vault runs an earlier program than the one installed. Restart it here with its passphrase.",
+      toRestart: "needs a restart",
       seal: "Seal to this machine",
       sealHelp: "With the passphrase sealed, the vault opens by itself after a restart.",
       cannotSeal: "This machine cannot seal (it needs systemd-creds 256 or newer).",
@@ -1129,6 +1153,7 @@ const en: Words = {
     write: "Write to Clio…",
     send: "Send",
     stop: "Stop",
+    stopLate: "Nothing to stop: the turn already ended",
     options: "Options",
     jump: "Go to the end",
     older: "See earlier",
@@ -1141,12 +1166,16 @@ const en: Words = {
       drop: "Drop the files here",
       going: "Uploading {n}%",
       ready: "Ready",
+      unreadable: "This browser could not read the file",
       remove: "Remove {name}",
       tooMany: "A message carries up to {n} files",
       tooBig: "Over {n} MB",
+      left: "The files were not kept",
+      leftSub: "Leaving the channel takes out the ones you had not sent. What you wrote is still there.",
     },
     empty: "No messages in this channel yet.",
     thinking: "Clio is writing",
+    you: "You",
     waits: "Waits for your yes",
     exact: "Only exactly what you see is approved; if it changes, nothing is.",
     opts: {
@@ -1187,6 +1216,7 @@ const en: Words = {
       updated: "Updated",
       due: "For {time}",
       recommended: "recommended",
+      answered: "Answer sent",
     },
     make: {
       sub: "Ask Clio for a document, a table or a page.",
@@ -1244,7 +1274,8 @@ const en: Words = {
   closed: {
     title: "Run clio web in the terminal",
     body: "This page is Clio's and works only while clio web runs on your machine. Run it and come in with the address it prints.",
-    offline: "clio web is not running.",
+    offline: "clio web is not running. As soon as it is back, the page goes on by itself.",
+    again: "Reconnecting…",
     session: "Your session ended or was closed.",
     stopped: "You stopped the page. Open it again whenever you like.",
     retry: "Try again",
@@ -1253,7 +1284,16 @@ const en: Words = {
     entering: "Coming in…",
     refused: "That code no longer works: it is good once and for 2 minutes. Run clio web again.",
   },
-  error: { title: "Something does not fit", body: "Clio's answer is not what the page expects:" },
+  error: {
+    title: "Something does not fit",
+    body: "Clio's answer is not what the page expects:",
+    silent: "Clio did not answer: the connection was cut or clio web is not running.",
+  },
+  broken: {
+    title: "This part of the page failed",
+    body: "Clio may have been updated with the page open, or the connection was cut. Reloading brings the current version.",
+    reload: "Reload",
+  },
   state: {
     title: "Status",
     subtitle: "How Clio stands now. Refreshed every 5 seconds.",
@@ -1733,6 +1773,9 @@ const words = { es, en };
 export function useT(): Words {
   return words[useUi((s) => s.lang)];
 }
+
+/** The same outside a component. */
+export const say = (): Words => words[useUi.getState().lang];
 
 /** `text` with `{name}` replaced by `values.name`. */
 export function fill(text: string, values: Record<string, string>): string {

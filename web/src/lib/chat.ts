@@ -7,8 +7,7 @@ import type { ChatEvent, Msg } from "../api/contract";
  * and notes.
  */
 export type Item = Omit<Msg, "role"> & {
-  role: Msg["role"] | "note" | "tool";
-  failed?: boolean;
+  role: Msg["role"] | "note";
   client_id?: string;
   turn?: number;
 };
@@ -32,9 +31,10 @@ export function apply(items: Item[], events: ChatEvent[]): Item[] {
         out = out
           .filter((m) => m.role !== "note" && !(m.role === "person" && m.failed))
           .map((m) => (has(e.client_ids, m) ? { ...m, turn: e.turn ?? undefined } : m));
-        // Words this page did not send (the terminal's, another device's): drawn from the event.
+        // Words this page did not send (the terminal's, another device's): drawn from the event, with
+        // their id, so what comes next (it waits again, it did not run) finds them.
         if (e.text && !out.some((m) => has(e.client_ids, m)))
-          out.push({ id, role: "person", text: e.text, ts, turn: e.turn ?? undefined });
+          out.push({ id, role: "person", text: e.text, ts, turn: e.turn ?? undefined, client_id: e.client_ids?.[0] });
         break;
       case "text_delta":
         if (last?.role === "clio" && last.id.startsWith("live:")) {
@@ -93,3 +93,71 @@ export function filesOf(text: string): { text: string; files: string[] } {
 
 /** The last sequence number seen. */
 export const lastSeq = (events: ChatEvent[], after: number) => events.reduce((m, e) => Math.max(m, e.seq), after);
+
+/** What is written in a channel's box. `failed`: the message that did not go and came back to it,
+ * with its `client_id`: sent again as it was, it is the same message. */
+export type Draft = { text: string; failed?: { id: string; text: string; files: string[] } };
+
+/** The `client_id` a message goes with. */
+export const idOf = ({ failed }: Draft, text: string, files: string[]): string =>
+  failed && failed.text === text && failed.files.join("\n") === files.join("\n")
+    ? failed.id
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+
+/** A message that did not go, back in the box: over what is being written, after one that came back
+ * before it. */
+export const giveBack = (d: Draft, failed: NonNullable<Draft["failed"]>): Draft => ({
+  text: (d.failed ? [d.text, failed.text] : [failed.text, d.text]).filter((t) => t.trim()).join("\n\n"),
+  failed,
+});
+
+/** The box once `events` say what came of its `failed` message. A turn has it (only the answer was
+ * lost): its words go. Its turn did not run: they stay, as a new message. */
+export function settled(d: Draft, events: ChatEvent[]): Draft {
+  const f = d.failed;
+  const its = f ? events.filter((e) => e.client_ids?.includes(f.id)) : [];
+  if (!f || !its.length) return d;
+  if (its.some((e) => e.kind === "error")) return { text: d.text };
+  if (d.text.trim() === f.text) return { text: "" };
+  return { text: d.text.startsWith(`${f.text}\n\n`) ? d.text.slice(f.text.length + 2) : d.text };
+}
+
+/** `go`, and again after each wait when Clio did not answer; what she refuses is refused. */
+export async function retried<T>(go: () => Promise<T>, waits = [1000, 2000, 4000]): Promise<T> {
+  for (const ms of waits) {
+    try {
+      return await go();
+    } catch (e) {
+      const status = (e as { status?: number }).status ?? 0;
+      if (status !== 0 && status < 500) throw e;
+    }
+    await new Promise((r) => setTimeout(r, ms));
+  }
+  return go();
+}
+
+/** The conversation as far as it is read, and the cursor of what is before it. */
+export type Page = { items: Msg[]; before: string | null };
+
+/** What tells a page from another: an approval card goes along at the end of the newest one. */
+const idsOf = (items: Msg[]) => new Set(items.filter((m) => m.role !== "card").map((m) => m.id));
+
+/** The newest page, and as many before it as it takes to reach something `drawn`: more turns than a
+ * page holds, or a new session of the channel, leave no hole between the two. */
+export async function newest(read: (before?: string) => Promise<Page>, drawn: Msg[]): Promise<Page> {
+  const ids = idsOf(drawn);
+  let page = await read();
+  // shortcut: at most 10 pages; further behind, the conversation starts over from what was read.
+  for (let n = 0; n < 10 && ids.size && page.before && !page.items.some((m) => ids.has(m.id)); n++) {
+    const r = await read(page.before);
+    page = { items: [...r.items, ...page.items], before: r.before };
+  }
+  return page;
+}
+
+/** What is drawn, with the newest page in the place of its end. */
+export function joined(drawn: Page | undefined, page: Page): Page {
+  const ids = idsOf(page.items);
+  const at = drawn?.items.findIndex((m) => ids.has(m.id)) ?? -1;
+  return drawn && at > 0 ? { items: [...drawn.items.slice(0, at), ...page.items], before: drawn.before } : page;
+}
