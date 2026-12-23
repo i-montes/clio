@@ -4997,8 +4997,9 @@ fn a_due_wake_with_the_chat_open_runs_once_in_the_chat() {
 }
 
 // S-82: a wake's note is read again, strictly, when the wake runs, also in the open chat: with a
-// judge that takes the request and never answers, no model ever sees the note; the wake is dropped
-// as not judged clean, and the chat says so; the conversation is not marked (nothing was read).
+// judge that takes the request and never answers, no model ever sees the note; the chat says why, and
+// the wake waits for another try (the silence is no word on the note); the conversation is not marked
+// (nothing was read).
 #[test]
 fn a_wake_whose_judge_hangs_reaches_no_model() {
     if can_run("wake_judge_hangs", true).is_none() {
@@ -5026,7 +5027,7 @@ fn a_wake_whose_judge_hangs_reaches_no_model() {
     std::fs::write(&cfg_path, cfg.to_string()).unwrap();
     let v = w.pty_with(
         "wake_chat",
-        json!({"answer": "its note was not judged clean"}),
+        json!({"answer": "the judge did not answer"}),
         &[("CLIO_JAIL", "off")],
         &decoy(),
     );
@@ -5041,13 +5042,8 @@ fn a_wake_whose_judge_hangs_reaches_no_model() {
         "{requests:#?}"
     );
     let store = w.home().join(".local/share/clio/wakes");
-    let dropped = clio_toolhost::wakes::get(&store, "w1").unwrap();
-    assert_eq!(
-        dropped.state,
-        clio_toolhost::wakes::WakeState::Dropped {
-            why: "its note was not judged clean".into()
-        }
-    );
+    let wake = clio_toolhost::wakes::get(&store, "w1").unwrap();
+    assert_eq!(wake.state, clio_toolhost::wakes::WakeState::Waiting);
     // Nothing of the note was read: the person's conversation is not marked for it.
     let marks = std::fs::read_to_string(
         w.home()
