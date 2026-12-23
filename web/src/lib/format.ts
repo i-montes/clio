@@ -10,6 +10,10 @@ export function when(ms: number): string {
 /** Micro-USD as dollars. */
 export const usd = (micro: number) => `$${(micro / 1_000_000).toFixed(micro && micro < 10_000 ? 4 : 2)}`;
 
+/** What a sum of the register is worth; messages with no known price alone are not `$0`. */
+export const worth = (s: { value_micro_usd: number; unpriced_messages: number }) =>
+  s.value_micro_usd === 0 && s.unpriced_messages > 0 ? "—" : usd(s.value_micro_usd);
+
 /** A length of time in ms, short: `850 ms`, `12 s`, `3 min 5 s`. */
 export function took(ms: number): string {
   if (ms < 1000) return `${ms} ms`;

@@ -1,6 +1,6 @@
 import { CircleAlert } from "lucide-react";
-import type { ReactNode } from "react";
-import { NavLink } from "react-router";
+import { type ReactNode, useLayoutEffect, useRef } from "react";
+import { NavLink, useLocation } from "react-router";
 
 import { Alert, AlertDescription, AlertTitle } from "../../components/ui/alert";
 import { Skeleton } from "../../components/ui/skeleton";
@@ -16,10 +16,15 @@ const tabs = [
   { to: "/state/usage", key: "usage" },
 ] as const;
 
-/** A row of tabs under a page's title: it scrolls sideways on a phone. */
+/** A row of tabs under a page's title: it scrolls sideways on a phone, and opens with its own in sight. */
 export function TabRow({ label, items }: { label: string; items: readonly { to: string; label: string }[] }) {
+  const nav = useRef<HTMLElement>(null);
+  const { pathname } = useLocation();
+  useLayoutEffect(() => {
+    nav.current?.querySelector("[aria-current=page]")?.scrollIntoView({ block: "nearest", inline: "center" });
+  }, [pathname]);
   return (
-    <nav aria-label={label} className="-mx-4 flex gap-1 overflow-x-auto border-b px-4 md:mx-0 md:px-0">
+    <nav ref={nav} aria-label={label} className="-mx-4 flex gap-1 overflow-x-auto border-b px-4 md:mx-0 md:px-0">
       {items.map(({ to, label }) => (
         <NavLink
           key={to}

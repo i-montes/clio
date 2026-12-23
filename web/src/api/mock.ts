@@ -36,6 +36,18 @@ const msg = (id: string, role: Msg["role"], text: string | null, ago: number, ex
   ...extra,
 });
 
+/** A sum of the register: what a plan covers. */
+const spent = (value: number, messages: number, unpriced = 0) => ({
+  messages,
+  unpriced_messages: unpriced,
+  value_micro_usd: value,
+  paid_micro_usd: 0,
+  input_tokens: messages * 5,
+  output_tokens: messages * 1_100,
+  cache_read_tokens: messages * 60_000,
+  cache_write_tokens: messages * 8_000,
+});
+
 const messages: Record<string, Msg[]> = {
   principal: [
     msg("m1", "separator", null, 30),
@@ -190,9 +202,32 @@ const fixed: Record<string, unknown> = {
   "/api/tasks": tasks,
   "/api/usage": {
     host: true,
-    today: { cost_micro_usd: 1_200_000, steps: 80 },
+    today: { cost_micro_usd: 0, steps: 80 },
     caps: { cost_micro_usd: 10_000_000, steps: 500 },
     run: { cost_micro_usd: 2_000_000, steps: 60 },
+    spend: {
+      today: spent(675_989, 3),
+      last_7_days: spent(5_228_576, 41, 1),
+      month: spent(38_391_600, 310, 2),
+      by_source: {
+        chat: spent(20_582_983, 160, 2),
+        round: spent(2_551, 1),
+        service: spent(3_163_024, 40),
+        subagent: spent(14_643_042, 109),
+      },
+      by_model: {
+        "claude-haiku-5-5": spent(2_551, 1),
+        "claude-nuevo-con-un-nombre-larguisimo-que-no-cabe-en-la-tarjeta-20261201-preview": spent(0, 2, 2),
+        "claude-opus-5-6": spent(33_133_019, 260),
+        "claude-sonnet-5-6": spent(5_256_030, 47),
+      },
+      days: Object.fromEntries(
+        [675_989, 2_551, 0, 1_550_036, 3_000_000, 860_000, 90_000, 4_163_024, 7_200_000, 640_000].map((v, i) => [
+          new Date(now - i * 24 * 60 * min).toLocaleDateString("sv"),
+          spent(v, 9, v ? 0 : 1),
+        ]),
+      ),
+    },
   },
   "/api/bypass": {
     line: "apagado",
