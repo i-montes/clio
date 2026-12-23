@@ -204,6 +204,35 @@ fn an_mcp_server_is_confirmed_only_as_it_was_shown() {
     assert_eq!(p.get("/api/parts/mcp")["servers"], json!([]));
 }
 
+// A failure is the card's only while nothing of the server worked since: neither a stop nor the look
+// at a proposal under its name counts. Its words stay whole in the log its view shows.
+#[test]
+fn a_failure_is_told_until_the_server_works_again() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    installed_server(&d);
+    let root = mcp_servers::root(&d);
+    let p = Page::new(&d);
+    let last = || p.get("/api/parts/mcp")["servers"][0]["last_error"].clone();
+    let log = |what: &str, outcome: &str, why: &str| m::log_event(&root, "srv", what, outcome, why);
+    assert_eq!(last(), Value::Null);
+    log("call read_it", "failed", "the connection broke");
+    let told = |s: &str| last().as_str().is_some_and(|l| l.ends_with(s));
+    assert!(told("UTC call read_it failed: the connection broke"));
+    log("stop", "ok", "idle, or no longer what was started");
+    assert!(told("the connection broke"));
+    for (what, outcome) in [("start", "ok"), ("call read_it", "tool error")] {
+        log(what, outcome, "1 s");
+        assert_eq!(last(), Value::Null, "{what} {outcome}");
+    }
+    log("look", "failed", "a proposal's");
+    assert_eq!(last(), Value::Null);
+    log("start", "refused", "its installed files changed");
+    assert!(told("start refused: its installed files changed"));
+    let logs = p.get("/api/parts/mcp/srv")["logs"].to_string();
+    assert!(logs.contains("the connection broke"), "{logs}");
+}
+
 /// A proposal of server `mf`, marked as catalog entry `catalog`, set aside by a chat's run.
 fn proposal(d: &Dirs, mf: &m::Manifest, catalog: &str) -> clio_toolhost::pending::Pending {
     let text = m::compose(mf);
@@ -345,7 +374,8 @@ fn a_google_server_without_its_client_goes_to_the_chat() {
 // listens, and the address the browser stopped at comes in a body of its own, to the sign-in that
 // waits for it, which checks it as the box's. Another sign-in's is refused and nothing is stored,
 // giving it up ends the wait at once, and the right one signs in. Its code is in the token
-// exchange alone: no answer, log line or file of Clio's holds it.
+// exchange alone: no answer, log line or file of Clio's holds it. One that fails says its kind,
+// which the page has words for.
 #[test]
 fn a_pasted_address_finishes_the_sign_in_from_another_device() {
     let Some(e) = bridge_env() else { return };
@@ -353,6 +383,8 @@ fn a_pasted_address_finishes_the_sign_in_from_another_device() {
     let d = e.d();
     let url = "https://notes.example.com/mcp";
     add_remote(&e, &remote_manifest("notes", url, RemoteAuth::Oauth, 30)).unwrap();
+    let url = "https://gone.example.com/mcp";
+    add_remote(&e, &remote_manifest("gone", url, RemoteAuth::Oauth, 30)).unwrap();
     // Clio's bridge, in canned words; what its token exchange was given.
     let given = Arc::new(Mutex::new(String::new()));
     let (port, noted) = (e.port.clone(), given.clone());
@@ -360,7 +392,9 @@ fn a_pasted_address_finishes_the_sign_in_from_another_device() {
         let noted = noted.clone();
         mcp_look::SERVE.set(Some(Box::new(move |job, _, input| {
             let command = job.job.command.trim_end_matches('\'');
-            let says = if command.ends_with(" sign-in") {
+            let says = if String::from_utf8_lossy(input).contains("gone.example.com") {
+                json!({"error": {"kind": "unreachable", "detail": "ENOTFOUND"}})
+            } else if command.ends_with(" sign-in") {
                 json!({"state": "st-0123456789", "code_verifier": "cv-0123456789",
                     "client": {"id": "client-1"},
                     "authorize_url": "https://auth.example.com/authorize?state=st-0123456789"})
@@ -414,7 +448,9 @@ fn a_pasted_address_finishes_the_sign_in_from_another_device() {
 
     start();
     // One at a time, as always; and an address is for the server whose sign-in waits.
-    assert_eq!(p.post(sign, &json!({ "pasted": true })).status, 422);
+    let second = p.post(sign, &json!({ "pasted": true }));
+    assert_eq!(second.status, 422);
+    assert!(second.body.contains(r#""kind":"busy""#), "{}", second.body);
     let other = "/api/parts/mcp/other/login/address";
     assert_eq!(send(other, back("st-0123456789")), 422);
     assert_eq!(send(&paste, back("st-another")), 200);
@@ -423,11 +459,13 @@ fn a_pasted_address_finishes_the_sign_in_from_another_device() {
         s["error"].to_string().contains("its state is another"),
         "{s}"
     );
+    assert_eq!(s["kind"], "wrong-address");
     assert_eq!(send(&paste, back("st-0123456789")), 422, "it ended");
     start();
     assert_eq!(send(&paste, Value::Null), 200);
     let s = ended();
     assert!(s["error"].to_string().contains("nothing was pasted"), "{s}");
+    assert_eq!(s["kind"], "", "none the page has words for");
     assert_eq!(kept(), Ok(false));
     assert_eq!(*given.lock().unwrap(), "", "no code was redeemed");
 
@@ -435,6 +473,7 @@ fn a_pasted_address_finishes_the_sign_in_from_another_device() {
     assert_eq!(send(&paste, back("st-0123456789")), 200);
     let s = ended();
     assert!(s["said"].to_string().contains("signed in"), "{s}");
+    assert_eq!(s["kind"], Value::Null);
     assert_eq!(kept(), Ok(true));
     assert!(given.lock().unwrap().contains(code));
     assert!(!holds_part(&said.borrow(), code));
@@ -445,6 +484,17 @@ fn a_pasted_address_finishes_the_sign_in_from_another_device() {
         let text = String::from_utf8_lossy(&fs::read(&f).unwrap_or_default()).into_owned();
         assert!(!holds_part(&text, code), "{}", f.display());
     }
+
+    let gone = "/api/parts/mcp/gone/login";
+    p.ok(gone, &json!({ "pasted": true }));
+    let s = (0..600)
+        .map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            p.get(gone)
+        })
+        .find(|s| s["running"] == false)
+        .unwrap();
+    assert_eq!(s["kind"], "unreachable", "{s}");
 }
 
 // S-68: the page shows every file of a skill before the person's yes, and the yes adds exactly

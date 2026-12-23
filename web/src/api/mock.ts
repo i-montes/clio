@@ -341,6 +341,7 @@ for (const [name, extra] of [
       needs: null,
       on: true,
       state: "activo",
+      last_error: "2026-12-23 09:40 UTC call notion-search failed: clio-bridge: could not reach the server (ENOTFOUND)",
       tools: [
         tool("notion-search", "Busca en el espacio de trabajo.", { free: true, read_only: true }),
         tool("notion-fetch", "Lee una página o una base de datos.", { free: true, read_only: true }),
@@ -349,7 +350,7 @@ for (const [name, extra] of [
     },
   ],
   ["gmail", {}],
-  ["linear", { last_error: "2026-12-23 10:12 UTC call failed: its sign-in could not be renewed" }],
+  ["linear", { last_error: "2026-12-23 10:12 UTC refresh refused: its sign-in could not be renewed" }],
   [
     "tavily",
     {
@@ -411,7 +412,7 @@ function mcpAnswer(method: string, path: string, body: Record<string, unknown>):
       ? `that is not the address the browser stopped at (it starts with ${BACK}): nothing was stored`
       : "nothing was pasted: nothing was stored";
     if (given.startsWith(`${BACK}?`)) delete pasting[back];
-    else pasting[back] = { running: false, note: null, url: null, said: null, error };
+    else pasting[back] = { running: false, note: null, url: null, said: null, error, kind: given && "wrong-address" };
     return { said: "recibida: Clio la comprueba ahora" };
   }
   const [, name, verb] = path.match(/^\/api\/parts\/mcp\/([^/]+)(?:\/([a-z]+))?$/) ?? [];
@@ -421,14 +422,14 @@ function mcpAnswer(method: string, path: string, body: Record<string, unknown>):
     const rows = s.tools.map((x) => ({ kind: "text", text: `${x.name}: ${x.description}` }));
     return {
       lines: [`«${s.name}»: ${s.description}`, `estado: ${s.state}`, s.source, `host: ${s.hosts}`],
-      logs: [],
+      logs: s.last_error ? [s.last_error] : [],
       confirm: { rows: [{ kind: "head", text: `Las ${rows.length} herramientas de «${s.name}»` }, ...rows], digest: "d" },
     };
   }
   if (method === "GET") {
     if (pasting[s.name]) return pasting[s.name];
     ready(s);
-    return { running: false, note: null, url: null, said: `«${s.name}» está activo.`, error: null };
+    return { running: false, note: null, url: null, said: `«${s.name}» está activo.`, error: null, kind: null };
   }
   if (verb === "login" && s.needs === "key") {
     const id = `key-${s.name}`;
@@ -438,7 +439,7 @@ function mcpAnswer(method: string, path: string, body: Record<string, unknown>):
   if (verb === "login" && body.pasted) {
     const url = `https://${s.hosts}/authorize?client_id=x&state=${"y".repeat(80)}`;
     const note = `Sign in to «${s.name}» at ${s.hosts}: open this address in a browser, and paste in the box the whole address it ends on (it starts with ${BACK}; the page may not load).\n${url}`;
-    pasting[s.name] = { running: true, note, url, said: null, error: null };
+    pasting[s.name] = { running: true, note, url, said: null, error: null, kind: null };
   }
   if (verb === "remove") {
     mcp.servers.splice(mcp.servers.indexOf(s), 1);

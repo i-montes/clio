@@ -1011,11 +1011,13 @@ fn tool_line(t: &Tool) -> String {
     )
 }
 
+/// How `name`'s last start, call or sign-in failed; `None` once anything of it worked since. A stop
+/// (always `ok`) and the look at a proposal under its name say nothing of whether it works.
 fn last_error(root: &Path, name: &str) -> Option<String> {
     m::events(root, name)
         .into_iter()
-        .rev()
-        .find(|e| e.outcome == "failed" || e.outcome == "refused")
+        .rfind(|e| !matches!(e.what.as_str(), "stop" | "look" | "npm view"))
+        .filter(|e| e.outcome == "failed" || e.outcome == "refused")
         .map(|e| {
             format!(
                 "{} UTC {} {}: {}",

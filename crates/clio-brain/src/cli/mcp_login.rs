@@ -67,6 +67,9 @@ pub type Asked<'a> = (&'a str, &'a str, &'a str);
 pub struct Person<'a> {
     pub show: &'a mut dyn FnMut(&str, &str),
     pub ask: &'a mut dyn FnMut(Asked<'_>) -> Option<SecretValue>,
+    /// The kind of the sign-in's failure (`bridge`'s, or `wrong-address`; empty: another), for the
+    /// page, which says each in words of its own: Clio's are for the terminal and the chat.
+    pub kind: String,
 }
 
 /// `login`'s words (`mcp_args::parse_login`) signed in through `person`: what the person is told
@@ -271,7 +274,15 @@ fn oauth(
         asked["authorize_params"] = params;
     }
     let req = json!({"url": r.url, "redirect_url": redirect, "oauth": asked, "client": client});
-    let signed = bridge(port, name, "sign-in", &req, &network, &auth_host)?;
+    let signed = bridge(
+        port,
+        name,
+        "sign-in",
+        &req,
+        &network,
+        &auth_host,
+        &mut person.kind,
+    )?;
     let state = signed["state"].as_str().unwrap_or_default().to_owned();
     let verifier = SecretValue::new(signed["code_verifier"].as_str().unwrap_or_default().into());
     let client = signed["client"].clone();
@@ -309,7 +320,7 @@ fn oauth(
                 &why,
             ))
             .ok_or("nothing was pasted: nothing was stored")?;
-            pasted(&v, &redirect, &state)?
+            pasted(&v, &redirect, &state).inspect_err(|_| person.kind = "wrong-address".into())?
         }
     };
     if param(callback.expose(), "code").is_none_or(str::is_empty) {
@@ -326,6 +337,7 @@ fn oauth(
         &req,
         std::slice::from_ref(&token_net),
         &token_host,
+        &mut person.kind,
     )?;
     let secret = |k: &str| {
         tokens[k]
@@ -565,7 +577,7 @@ fn note(name: &str, host: &str, address: &str, way: Way, redirect: &str) -> Stri
 
 /// One start of the bridge as `mode` (`sign-in`, `token`), reaching `network` only, `request` on
 /// its input; its answer. Its failure in Clio's words (`host`: the one it reached), its own (and
-/// the authorization server's) in the server's log, cleaned.
+/// the authorization server's) in the server's log, cleaned; the bridge's kind of it in `failed`.
 fn bridge(
     port: &Port,
     name: &str,
@@ -573,8 +585,12 @@ fn bridge(
     request: &Value,
     network: &[String],
     host: &str,
+    failed: &mut String,
 ) -> Res<Value> {
-    bridge_said(port, name, mode, request, network, host).map_err(|(_, words)| words)
+    bridge_said(port, name, mode, request, network, host).map_err(|(kind, words)| {
+        *failed = kind;
+        words
+    })
 }
 
 /// `bridge`, a failure with the bridge's kind of it too (`timeout`; empty when it gave no answer).
@@ -1175,6 +1191,7 @@ pub fn cli(d: &Dirs, words: &[&str]) -> Res<()> {
         &mut Person {
             show: &mut show,
             ask: &mut ask,
+            kind: String::new(),
         },
     )?;
     println!("{}", sanitize::multiline(&done));
@@ -1215,17 +1232,20 @@ pub(super) static ON_WORKER: std::sync::Mutex<Option<OnWorker>> = std::sync::Mut
 /// to open (the page opens it in a tab of its own); a key's box is not the page's, so a server
 /// that signs in with a key is told to sign in at the terminal or in the chat. With `pasted` (the
 /// person's browser is on another device) nothing listens: the address it stopped at comes there,
-/// within `WAIT`. One at a time, as the chat's.
+/// within `WAIT`. One at a time, as the chat's. A failure: its kind (`Person::kind`, or `busy`) and
+/// Clio's words.
 pub(crate) fn from_page(
     d: &Dirs,
     name: &str,
     show: &mut dyn FnMut(&str, &str),
     pasted: Option<&Answer>,
-) -> Res<String> {
+) -> Result<String, (String, String)> {
     let _one = match ONE.try_lock() {
         Ok(g) => g,
         Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => return Err(ONE_AT_A_TIME.into()),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            return Err(("busy".into(), ONE_AT_A_TIME.into()));
+        }
     };
     let mut words = vec![name];
     if pasted.is_some() {
@@ -1243,15 +1263,17 @@ pub(crate) fn from_page(
             let answer = pasted.filter(|_| shown.get())?;
             answer.recv_timeout(WAIT).ok().flatten()
         },
+        kind: String::new(),
     };
     #[cfg(test)]
     {
         let port = ON_WORKER.lock().ok().and_then(|p| p.as_ref().map(|f| f()));
         if let Some(port) = port.filter(|p| p.dirs.data == d.data) {
-            return run_at(&port, &words, &mut person, (REDIRECT_PORT, WAIT));
+            return run_at(&port, &words, &mut person, (REDIRECT_PORT, WAIT))
+                .map_err(|e| (person.kind, e));
         }
     }
-    run(d, &words, &mut person)
+    run(d, &words, &mut person).map_err(|e| (person.kind, e))
 }
 
 /// Clio opens the sign-in (or the key's box) of remote server `name` by herself, as `/mcp login
@@ -1333,6 +1355,7 @@ fn in_chat<S: AsRef<str>>(
         &mut Person {
             show: &mut show,
             ask: &mut ask,
+            kind: String::new(),
         },
         (at, wait),
     )
@@ -1550,6 +1573,7 @@ mod tests {
             &mut Person {
                 show: &mut show,
                 ask: &mut ask,
+                kind: String::new(),
             },
             (0, Duration::from_secs(120)),
         )
@@ -1656,6 +1680,7 @@ mod tests {
             &mut Person {
                 show: &mut show,
                 ask: &mut ask,
+                kind: String::new(),
             },
             (port, Duration::from_secs(5)),
         )
@@ -1717,6 +1742,7 @@ mod tests {
         let mut person = Person {
             show: &mut show,
             ask: &mut ask,
+            kind: String::new(),
         };
         let err = login_at(
             &e.port,
@@ -1734,6 +1760,7 @@ mod tests {
                 && err.contains("http://127.0.0.1:47823/callback"),
             "{err}"
         );
+        assert_eq!(person.kind, "no-registration");
 
         let address = RefCell::new(String::new());
         let pasted_state = RefCell::new("state=other");
@@ -1750,6 +1777,7 @@ mod tests {
         let mut person = Person {
             show: &mut show,
             ask: &mut ask,
+            kind: String::new(),
         };
         let err = login_at(
             &e.port,
@@ -1762,6 +1790,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("its state is another"), "{err}");
+        assert_eq!(person.kind, "wrong-address");
         assert!(starts.borrow().iter().all(|s| s.mode != "token"));
         let access = remote::vault_name("byhand", "access");
         assert_eq!(vault::lets(e.d(), &access, "mcp", "127.0.0.1"), Ok(false));
@@ -1825,6 +1854,7 @@ mod tests {
             &mut Person {
                 show: &mut show,
                 ask: &mut ask,
+                kind: String::new(),
             },
             (0, Duration::from_secs(5)),
         )
@@ -1854,6 +1884,7 @@ mod tests {
             &mut Person {
                 show: &mut show,
                 ask: &mut ask,
+                kind: String::new(),
             },
             (1, Duration::from_secs(5)),
         )
@@ -1880,6 +1911,7 @@ mod tests {
             &mut Person {
                 show: &mut show,
                 ask: &mut ask,
+                kind: String::new(),
             },
             (1, Duration::from_secs(5)),
         )
@@ -1964,6 +1996,7 @@ mod tests {
         let mut person = Person {
             show: &mut show,
             ask: &mut ask,
+            kind: String::new(),
         };
         let said = login_at(
             &e.port,
@@ -2232,7 +2265,17 @@ mod tests {
                 "callback": format!("code={code}&state=s")}),
             json!({"url": url, "client": {"id": "c", "secret": secret}, "refresh_token": refresh}),
         ] {
-            let err = bridge(&e.port, "echo", "token", &req, &[], "auth.example.com").unwrap_err();
+            let host = "auth.example.com";
+            let err = bridge(
+                &e.port,
+                "echo",
+                "token",
+                &req,
+                &[],
+                host,
+                &mut String::new(),
+            )
+            .unwrap_err();
             assert!(err.contains("nothing was stored"), "{err}");
         }
         let log = fs::read_to_string(e.root().join("logs/echo.json")).unwrap();
@@ -2268,6 +2311,7 @@ mod tests {
             &mut Person {
                 show: &mut show,
                 ask: &mut ask,
+                kind: String::new(),
             },
             (REDIRECT_PORT, Duration::from_secs(5)),
         )
@@ -2286,6 +2330,7 @@ mod tests {
             &req,
             &["auth.example.com".into()],
             "auth.example.com",
+            &mut String::new(),
         )
         .unwrap_err();
         assert!(err.contains("nothing was stored"), "{err}");
@@ -2316,6 +2361,7 @@ mod tests {
             &mut Person {
                 show: &mut show,
                 ask: &mut ask,
+                kind: String::new(),
             },
             (REDIRECT_PORT, Duration::from_secs(5)),
         )
@@ -2573,6 +2619,7 @@ mod tests {
         let mut person = Person {
             show: &mut show,
             ask: &mut ask,
+            kind: String::new(),
         };
         assert!(
             login_at(
@@ -2677,6 +2724,7 @@ mod tests {
         let mut person = Person {
             show: &mut show,
             ask: &mut ask,
+            kind: String::new(),
         };
         assert!(
             login_at(
@@ -3814,6 +3862,7 @@ mod tests {
         let mut person = Person {
             show: &mut show,
             ask: &mut ask,
+            kind: String::new(),
         };
         let said = login_at(
             &e.port,
@@ -3875,6 +3924,7 @@ mod tests {
         let mut person = Person {
             show: &mut show,
             ask: &mut ask,
+            kind: String::new(),
         };
         let r = login_at(
             &e.port,
@@ -3897,6 +3947,7 @@ mod tests {
         let mut person = Person {
             show: &mut show,
             ask: &mut ask,
+            kind: String::new(),
         };
         let said = login_at(
             &e.port,

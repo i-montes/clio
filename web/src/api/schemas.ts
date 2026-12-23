@@ -362,6 +362,8 @@ export const McpListSchema = z.object({
           description: z.string(),
         }),
       ),
+      /** The log's line of its last failure, while nothing of it worked since: that it is there is
+       * what the page tells; its words are read in the log. */
       last_error: z.string().nullable(),
     }),
   ),
@@ -405,7 +407,9 @@ export const LoginStateSchema = z.object({
   note: z.string().nullable(),
   url: z.string().nullable(),
   said: z.string().nullable(),
+  /** Clio's words for the terminal: the page says its own (`signInErrors`), by `kind`. */
   error: z.string().nullable(),
+  kind: z.string().nullable(),
 });
 
 const RecordSchema = z.object({

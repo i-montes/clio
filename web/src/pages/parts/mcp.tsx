@@ -19,7 +19,7 @@ import { useNavigate } from "react-router";
 import useSWR, { useSWRConfig } from "swr";
 
 import { send } from "../../api/channels";
-import { api, useLive } from "../../api/client";
+import { api, ApiError, useClioState, useLive } from "../../api/client";
 import { MAIN } from "../../api/contract";
 import {
   LoginStateSchema,
@@ -61,6 +61,13 @@ const AWAY = !["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
 const toReview = (s: McpServer) =>
   !s.confirmed || s.tools.some((x) => x.flagged);
 
+/** What to do about an action that failed: with the vault closed, no key or sign-in moves. */
+function useAgain() {
+  const w = useT().piezas.mcp;
+  const vault = useClioState().data?.vault;
+  return vault && vault !== "open" ? w.openVault : w.tryAgain;
+}
+
 /** The tools to confirm, exactly as the server will check them: the yes sends what was shown. */
 function Review({
   name,
@@ -75,7 +82,7 @@ function Review({
   const { data, error } = useSWR(at(name), (p: string) =>
     api(p, McpShowSchema),
   );
-  const { busy, run } = useAct();
+  const { busy, run } = useAct(t.mcp.reviewFailed);
   return (
     <Confirm
       open
@@ -107,23 +114,27 @@ function Review({
 /**
  * A sign-in on Clio's side: the page opens its address in a tab of its own and waits; on another
  * device (`AWAY`), for the address the browser stopped at, which the person pastes here. `onClose`
- * gets whether the person signed in; `onAgain` starts another once this one ended.
+ * gets whether the person signed in; `onAgain` starts another once this one ended; `onChat`, when
+ * only Clio can go on with it, asks her in the chat.
  */
 function SignIn({
   name,
   title,
   onClose,
   onAgain,
+  onChat,
 }: {
   name: string;
   title: string;
   onClose: (done: boolean) => void;
   onAgain: () => void;
+  onChat?: () => void;
 }) {
   const t = useT().piezas;
   const { mutate } = useSWRConfig();
   const path = `${at(name)}/login`;
-  const { busy, run } = useAct();
+  const again = useAgain();
+  const { busy, run } = useAct(again);
   const [address, setAddress] = useState("");
   const [sent, setSent] = useState(false);
   const checking = busy !== null || sent;
@@ -169,17 +180,24 @@ function SignIn({
           <>
             <Alert variant="destructive">
               <CircleAlert />
-              <AlertDescription className="whitespace-pre-wrap">
-                {data.error}
+              <AlertDescription>
+                {fill(
+                  t.mcp.signInErrors[data.kind ?? ""] ??
+                    `${t.mcp.signInFailed} ${again}`,
+                  { name: title },
+                )}
               </AlertDescription>
             </Alert>
-            {AWAY && (
-              <>
-                <p>{t.mcp.signInEnded}</p>
+            {onChat ? (
+              <Button onClick={onChat}>
+                <MessageCircle /> {t.mcp.askClio}
+              </Button>
+            ) : (
+              AWAY && (
                 <Button onClick={onAgain}>
                   <LogIn /> {t.mcp.signIn}
                 </Button>
-              </>
+              )
             )}
           </>
         ) : data?.said ? (
@@ -265,7 +283,7 @@ function Waiting({
 /** A tool as the person lets Clio use it: asking each time, or not. */
 function Tool({ s, x }: { s: McpServer; x: McpServer["tools"][number] }) {
   const w = useT().piezas.mcp;
-  const { busy, run } = useAct();
+  const { busy, run } = useAct(w.modeFailed);
   return (
     <li className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center sm:justify-between">
       <div className="flex min-w-0 flex-col gap-1">
@@ -343,7 +361,7 @@ function Server({
 }) {
   const t = useT().piezas;
   const w = t.mcp;
-  const { busy, run } = useAct();
+  const { busy, run } = useAct(useAgain());
   const [open, setOpen] = useState<"show" | "remove" | "signout" | null>(null);
   const close = () => setOpen(null);
   const turn = (on: boolean) =>
@@ -359,6 +377,11 @@ function Server({
             ? { icon: ListChecks, says: w.toReview, does: w.review }
             : null;
   const Icon = going === s.name ? LoaderCircle : todo?.icon;
+  // One that waits for the chat says why already (`askClioWhy`).
+  const failed =
+    s.last_error &&
+    s.needs !== "chat" &&
+    w.lastFailed[s.needs ?? (s.on ? "on" : todo ? "review" : "off")];
   return (
     <Card className="gap-3 p-4 has-[details[open]]:col-span-full">
       <Face
@@ -402,15 +425,10 @@ function Server({
           ]}
         />
       </Face>
-      {s.last_error && (
+      {failed && (
         <p className="flex gap-1.5 text-xs text-destructive">
           <CircleAlert className="mt-px size-3.5 shrink-0" />
-          <span
-            className="line-clamp-2 min-w-0 break-words"
-            title={s.last_error}
-          >
-            {w.lastError}: {s.last_error}
-          </span>
+          {failed}
         </p>
       )}
       <div className="mt-auto flex flex-col gap-3 empty:hidden">
@@ -568,6 +586,7 @@ export function McpPage() {
   const [step, setStep] = useState<Step | null>(null);
   /** The server whose next step is being made ready. */
   const [going, setGoing] = useState<string | null>(null);
+  const again = useAgain();
 
   const open = async (name: string, make: () => Promise<Step | null>) => {
     setGoing(name);
@@ -575,10 +594,12 @@ export function McpPage() {
       setStep(await make());
     } catch (e) {
       setStep(null);
+      // The one refusal with a kind: another sign-in is open.
+      const { kind } = ((e instanceof ApiError && e.data) || {}) as { kind?: string };
       toast({
         kind: "error",
         title: t.failed,
-        body: e instanceof Error ? e.message : String(e),
+        body: w.signInErrors[kind ?? ""] ?? again,
       });
     } finally {
       setGoing(null);
@@ -624,8 +645,8 @@ export function McpPage() {
   const chat = async () => {
     try {
       await send(MAIN, w.askClioWords, askId);
-    } catch (e) {
-      toast({ kind: "error", title: t.failed, body: e instanceof Error ? e.message : String(e) });
+    } catch {
+      toast({ kind: "error", title: t.failed, body: w.tryAgain });
       return;
     }
     setChannel(MAIN);
@@ -706,6 +727,7 @@ export function McpPage() {
             setStep(null);
             next(step.name);
           }}
+          onChat={server?.needs === "chat" ? chat : undefined}
         />
       )}
       {step?.kind === "review" && (
