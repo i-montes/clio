@@ -385,6 +385,11 @@ pub(crate) mod tests {
             api.value_micro("claude-opus-5-6", &opus),
             Some(2 * 4 + 565 * 20 + 200 + 63_095 * 5)
         );
+        // A real one: Claude Code says list price $0.1466308 for these.
+        assert_eq!(
+            bridge.value_micro("claude-opus-5-6", &used(6, 2_588, 53_034, 10_530)),
+            Some(146_631)
+        );
         // The tier is chosen by all the tokens in, and only over its threshold.
         let haiku = |u| api.value_micro("claude-haiku-5-5", &u);
         assert_eq!(haiku(used(100_000, 1_000, 0, 0)), Some(10_000 + 500));
