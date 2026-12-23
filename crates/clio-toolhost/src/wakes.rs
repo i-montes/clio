@@ -485,6 +485,9 @@ pub fn me() -> Claimant {
     }
 }
 
+/// Why a wake whose claimant is gone is dropped.
+pub const CUT: &str = "it was cut";
+
 /// Wakes claimed by a process that is gone and never settled them (a crash, a stop, a closed
 /// chat): each is dropped as «it was cut» and returned, for the caller to say so. It is never
 /// fired again.
@@ -504,9 +507,7 @@ pub fn reap_stale_with(root: &Path, alive: &dyn Fn(&Claimant) -> bool) -> Vec<Wa
             && held
             && !claimant(root, &w.id).is_some_and(|c| alive(&c))
         {
-            w.state = WakeState::Dropped {
-                why: "it was cut".into(),
-            };
+            w.state = WakeState::Dropped { why: CUT.into() };
             if save(root, &w).is_ok() {
                 out.push(w);
             }

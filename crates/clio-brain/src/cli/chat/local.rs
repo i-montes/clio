@@ -176,6 +176,24 @@ pub fn previous_of(d: &Dirs, file: &str) -> Option<String> {
         .then_some(previous)
 }
 
+/// The run of the session that the one `target` starts goes on from (`previous`, its run's
+/// `meta.previous`), whoever renewed it (the terminal, the page): its waiting wakes and open tasks
+/// go along. `None` after a late flag (`clean`): they stay behind, marked.
+fn goes_on_from(d: &Dirs, target: &Target, previous: Option<&str>) -> Option<String> {
+    if matches!(
+        target,
+        Target::Existing { .. } | Target::Next { clean: true, .. }
+    ) {
+        return None;
+    }
+    let previous = previous?;
+    list_sessions(&crate::cli::pi::paths(d).sessions_dir())
+        .sessions
+        .into_iter()
+        .find(|s| s.path.display().to_string() == previous)
+        .map(|s| s.id)
+}
+
 /// A message a renewal sent again (`stuck`: the model refused the old session) shows once, where
 /// it was answered: in `entries`, the last page of session `file`, the person's messages at its
 /// end (past the model's empty replies) with the same words as the first of the session renewed
@@ -1047,12 +1065,24 @@ impl SessionSource for LocalSource {
         {
             usage::save_pi_models(d, c.provider, &usage::pi_models_of(&v, c.pi_provider));
         }
+        // Last: nothing fails to open past here.
+        let previous = meta.as_ref().and_then(|m| m.previous.as_deref());
+        let from = goes_on_from(d, target, previous);
+        if let Some(from) = &from
+            && let Err(e) = clio_toolhost::wakes::rebind(&wakes, from, &id, &id)
+        {
+            notes.push(crate::tr!(
+                "los despertares se quedaron en la sesión anterior: {e}",
+                "the wakes stayed with the earlier session: {e}"
+            ));
+        }
         let s = ChatSession {
             pi,
             toolhost,
             dirs: self.dirs.clone(),
             run_dir: run_dir.clone(),
             session_file,
+            from,
             lock: Mutex::new(Some(lock)),
             down: Mutex::new(false),
             budget: self.budget(&cfg, host),
@@ -1268,6 +1298,8 @@ struct ChatSession {
     run_dir: PathBuf,
     /// Pi's file of the session, sealed when it closes.
     session_file: Option<PathBuf>,
+    /// The run it took the wakes and tasks of (`goes_on_from`).
+    from: Option<String>,
     /// The run folder's lock, held until the session is shut down (`hold`).
     lock: Mutex<Option<std::fs::File>>,
     down: Mutex<bool>,
@@ -3512,6 +3544,11 @@ impl Session for ChatSession {
                 .is_some_and(|a| a.iter().any(is_taint));
         let all = entries["entries"].as_array().map_or(&[][..], Vec::as_slice);
         stats.usage = self.ledger.session(all);
+        if let Some(c) = &mut stats.context {
+            c.tokens = c
+                .tokens
+                .map(|t| t.max(crate::cli::tui::chat::last_charged(&entries).unwrap_or(0)));
+        }
         let masked = masked_total(all);
         let egress_denied = self
             .pi
@@ -3628,6 +3665,18 @@ impl Session for ChatSession {
             // Reaped, so nothing more reaches the file before it is sealed.
             self.pi.client.shutdown();
             self.toolhost.stop();
+            // Never answered, so Pi wrote no file: the conversation is still the session before.
+            if let Some(from) = &self.from
+                && self.session_file.as_ref().is_some_and(|f| !f.exists())
+                && let Err(e) = clio_toolhost::wakes::rebind(
+                    &crate::cli::away::wakes_dir(&self.dirs),
+                    &self.id,
+                    from,
+                    from,
+                )
+            {
+                eprintln!("clio: {e}");
+            }
             seal(&self.dirs, &self.run_dir, self.session_file.as_deref());
             // Released here, not when the last handle goes: the same conversation may reopen now.
             locked(&self.lock).take();
@@ -7483,6 +7532,22 @@ pub(crate) mod tests {
         assert_eq!(host.last(&home), Some(file("b.jsonl")));
         assert_eq!(previous_of(&d, &file("b.jsonl")), Some(file("a.jsonl")));
         assert_eq!(previous_of(&d, &file("a.jsonl")), None);
+        // Its wakes and tasks go along whoever renewed it (the terminal, the page), but after a
+        // late flag; a session opened again takes nothing.
+        let from = |t: &Target| goes_on_from(&d, t, Some(&file("a.jsonl")));
+        let next = |clean: bool| Target::Next {
+            previous: file("a.jsonl"),
+            clean,
+        };
+        let old = Some("20261101-aaaa".to_owned());
+        assert_eq!(from(&next(false)), old);
+        assert_eq!(from(&Target::First { id: id.clone() }), old);
+        assert_eq!(from(&next(true)), None);
+        let again = Target::Existing {
+            reference: file("b.jsonl"),
+        };
+        assert_eq!(from(&again), None);
+        assert_eq!(goes_on_from(&d, &Target::First { id }, None), None);
         // A late renewal starts unmarked: only the person's words go to it.
         let (clean, _) = src.next_run(&file("b.jsonl"), true).unwrap();
         assert!(!d.runs.join(&clean).join("toolhost/tainted.json").exists());
