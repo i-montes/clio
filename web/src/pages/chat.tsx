@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, Paperclip, SlidersHorizontal, Square, Wrench } from "lucide-react";
-import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { type FormEvent, memo, useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import useSWR from "swr";
 
@@ -41,7 +41,9 @@ function Card({ id }: { id: string }) {
   );
 }
 
-function Line({ m, channel, color }: { m: Item; channel: string; color?: string | null }) {
+/** One line of the conversation. Kept as drawn while it is the same: its Markdown is read once, not
+ * at every key the person types. */
+const Line = memo(function Line({ m, channel, color }: { m: Item; channel: string; color?: string | null }) {
   const t = useT().web;
   if (m.role === "separator")
     return <p className="mt-0.5 mb-[18px] text-center text-xs text-muted-foreground">{m.text || (m.ts ? when(m.ts) : "")}</p>;
@@ -91,7 +93,7 @@ function Line({ m, channel, color }: { m: Item; channel: string; color?: string 
       {markdown(m.text ?? "")}
     </div>
   );
-}
+});
 
 /** Whether the error says the channel is not there. */
 const gone = (e: unknown) => e instanceof ApiError && e.status === 404;
