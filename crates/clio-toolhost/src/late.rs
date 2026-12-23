@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use crate::host::{now_ms, private_dir};
 use crate::judge::{PACE, ToJudge, UNJUDGED, verdict_paced};
-use crate::{TextVerdict, ToolHost, lock};
+use crate::{MemoryPort, TextVerdict, ToolHost, lock};
 
 /// Texts kept for the judge's later reading, at most; past it not everything is kept (`over`),
 /// and the judge can no longer settle the conversation's mark.
@@ -233,6 +233,7 @@ impl ToolHost {
                 continue;
             };
             let source = head["source"].as_str().unwrap_or_default();
+            let began = Instant::now();
             match verdict_paced(&port, &text, source, PACE, &stopping, &|_, _| {}) {
                 TextVerdict::Clean => {
                     let _ = fs::remove_file(&file);
@@ -252,6 +253,7 @@ impl ToolHost {
                         self.late.state.store(IDLE, Ordering::SeqCst);
                         return None;
                     }
+                    self.log_silent(&port, began);
                     let first = self.late.misses.fetch_add(1, Ordering::SeqCst) == 0;
                     self.late.state.store(PAUSED, Ordering::SeqCst);
                     return Some(if first {
@@ -321,6 +323,20 @@ impl ToolHost {
         }
         // Last: once `late` shows, its log line and its note are there too.
         self.mark(session, LATE);
+    }
+
+    /// The judge asked since `began` gave no answer: how long it was waited for and why, in the
+    /// action log. Neither the text nor where it came from.
+    pub(crate) fn log_silent(&self, port: &Arc<dyn MemoryPort>, began: Instant) {
+        self.log_late(
+            "judge/unanswered",
+            "unanswered",
+            &format!(
+                "no answer in {:.1} s: {}",
+                began.elapsed().as_secs_f64(),
+                port.judge_trouble(began)
+            ),
+        );
     }
 
     fn log_late(&self, rule: &str, outcome: &str, what: &str) {

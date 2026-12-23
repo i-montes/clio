@@ -372,6 +372,11 @@ pub trait MemoryPort: Send + Sync {
     fn judge_refusing(&self) -> bool {
         false
     }
+    /// Why the judge gave no answer since `_since`, for the action log: Clio's own fixed words,
+    /// never a text nor an error that may quote one.
+    fn judge_trouble(&self, _since: std::time::Instant) -> String {
+        "it did not say why".into()
+    }
     /// The person turned a judge on for this service (Jev): without one no permission window or
     /// bypass acts (`grant`), and an open one closes.
     fn judge_on(&self) -> bool {

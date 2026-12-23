@@ -482,6 +482,12 @@ impl MemoryPort for LinkPort {
         self.judge.as_ref().is_some_and(|j| j.refusing())
     }
 
+    fn judge_trouble(&self, since: std::time::Instant) -> String {
+        self.judge
+            .as_ref()
+            .map_or_else(String::new, |j| j.trouble(since))
+    }
+
     fn search(&self, query: &str, limit: usize) -> Result<Found, String> {
         self.with_link(|link| {
             // The engine's own message may repeat the query; the model gets a fixed one.

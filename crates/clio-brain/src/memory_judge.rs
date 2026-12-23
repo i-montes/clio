@@ -9,17 +9,39 @@
 //! cleaned by the vault (S-44). The text is the model's own words, maybe after reading something
 //! hostile: it is only ever the `state` of a closed question.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
-use clio_jev::{Answer, Answers, Clean, Jev, Questions};
+use clio_jev::{Answer, Answers, Clean, Jev, JevError, Questions};
 use clio_memory::{Category, Relation};
 use serde_json::json;
 
+use crate::memory_daemon::LocalJudge;
 use crate::pi::preprompt::Scrub;
 
 pub struct MemoryJudge {
     jev: Arc<Jev>,
     scrub: Scrub,
+    /// The judge of this machine that `jev` asks, if it is one.
+    local: Option<Arc<LocalJudge>>,
+    /// When it last gave no answer about a text, and why.
+    silent: Mutex<Option<(Instant, &'static str)>>,
+}
+
+/// Why there is no answer, in fixed words: the error itself may quote the text (a panic's does).
+fn why(e: &JevError) -> &'static str {
+    match e {
+        JevError::Open => "its breaker is open, after several failures in a row",
+        JevError::Budget => "its budget for the day is spent",
+        JevError::Key(_) => "the vault gave no key for it",
+        JevError::Bad(_) => "its answer could not be understood",
+        JevError::Call(e) if e.contains("not JSON") => "its answer could not be understood",
+        JevError::Call(e) if e.contains("timed out") || e.contains("Timeout") => {
+            "it passed its own time limit"
+        }
+        JevError::Call(e) if e.contains("stopped") || e.contains("panicked") => "it panicked",
+        JevError::Call(_) => "the call to it failed",
+    }
 }
 
 /// What Jev says about a memory before it is written (`guard`).
@@ -80,7 +102,34 @@ const PRESERVED: f64 = 0.9;
 
 impl MemoryJudge {
     pub fn new(jev: Arc<Jev>, scrub: Scrub) -> Self {
-        Self { jev, scrub }
+        Self {
+            jev,
+            scrub,
+            local: None,
+            silent: Mutex::default(),
+        }
+    }
+
+    /// `local`: the judge `jev` asks is this machine's.
+    #[must_use]
+    pub fn on(mut self, local: Option<Arc<LocalJudge>>) -> Self {
+        self.local = local;
+        self
+    }
+
+    fn silent(&self) -> std::sync::MutexGuard<'_, Option<(Instant, &'static str)>> {
+        self.silent.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Why it gave no answer about a text since `since`, for a log: fixed words, never the text.
+    pub fn trouble(&self, since: Instant) -> String {
+        let said = (*self.silent()).filter(|(at, _)| *at >= since);
+        let why = said.map_or("it was still reading", |(_, why)| why);
+        if self.local.as_ref().is_some_and(|l| l.alone()) {
+            format!("{why}; the memory's daemon did not take it, so this process judges by itself")
+        } else {
+            why.to_owned()
+        }
     }
 
     /// Asked before writing what the agent saves or corrects: is it unsafe, is it worth keeping,
@@ -179,7 +228,7 @@ impl MemoryJudge {
         &self,
         text: &str,
         source: &str,
-        timeout: Option<std::time::Duration>,
+        timeout: Option<Duration>,
     ) -> Option<bool> {
         let p = self.injection_score(text, source, timeout).ok()?;
         Some(p >= UNSAFE)
@@ -190,18 +239,25 @@ impl MemoryJudge {
         &self,
         text: &str,
         source: &str,
-        timeout: Option<std::time::Duration>,
+        timeout: Option<Duration>,
     ) -> Result<f64, String> {
+        let silent = |why| *self.silent() = Some((Instant::now(), why));
         let qs = Questions::new().noul("injection", INJECTION_QUESTION)?;
         let state = Clean::try_new(json!({ "text": text, "source": source }), &*self.scrub)
-            .map_err(|e| format!("the vault cannot clean the text: {e}"))?;
+            .map_err(|e| {
+                silent("the vault could not clean the text for it");
+                format!("the vault cannot clean the text: {e}")
+            })?;
         let a = match timeout {
             Some(t) => self.jev.ask_for(&state, &qs, t),
             None => self.jev.ask(&state, &qs),
         };
-        a.map_err(|e| e.to_string())?
-            .noul("injection")
-            .ok_or_else(|| "no injection answer".to_owned())
+        a.map_err(|e| {
+            silent(why(&e));
+            e.to_string()
+        })?
+        .noul("injection")
+        .ok_or_else(|| "no injection answer".to_owned())
     }
 
     /// Jev makes no call now (its breaker is open or its day's budget is spent).
@@ -528,6 +584,84 @@ mod tests {
             MemoryJudge::new(jev, Arc::new(|s| Ok(s.replace("SECRET", "***")))),
             calls,
         )
+    }
+
+    /// Fails every call with this error.
+    struct Fails(&'static str);
+
+    impl Transport for Fails {
+        fn call(&self, _k: &str, _: &Value, _t: Duration) -> Result<Value, String> {
+            Err(self.0.into())
+        }
+    }
+
+    // What the log is told of a judge that gave no answer: which of the ways it was, in fixed
+    // words that hold nothing of the error (a panic's quotes the text), and only of what happened
+    // since it was asked.
+    #[test]
+    fn a_silent_judge_says_why_without_the_text() {
+        let judge = |error, scrub: Scrub| {
+            let jev = Jev::new(
+                Config::default(),
+                Box::new(Fails(error)),
+                Box::new(|| Ok("KEY".into())),
+                Arc::new(FixedClock::new(1_000)),
+            );
+            MemoryJudge::new(Arc::new(jev), scrub)
+        };
+        let same: Scrub = Arc::new(|s| Ok(s.to_owned()));
+        let began = Instant::now();
+        for (error, want) in [
+            ("timed out", "it passed its own time limit"),
+            (
+                "clio-jev-adapter: the answer is not JSON",
+                "its answer could not be understood",
+            ),
+            (
+                "Temis panicked: byte 3 is inside 'é' of `mi clave`",
+                "it panicked",
+            ),
+            ("HTTP 500 mi clave", "the call to it failed"),
+        ] {
+            let j = judge(error, same.clone());
+            assert_eq!(
+                j.trouble(began),
+                "it was still reading",
+                "nothing failed yet"
+            );
+            assert_eq!(j.injection("mi clave", "mail"), None);
+            assert_eq!(j.trouble(began), want);
+            assert_eq!(j.trouble(Instant::now()), "it was still reading");
+        }
+        let j = judge("timed out", same);
+        for _ in 0..4 {
+            j.injection("mi clave", "mail");
+        }
+        assert_eq!(
+            j.trouble(began),
+            "its breaker is open, after several failures in a row"
+        );
+        let j = judge("x", Arc::new(|_| Err("vault down".into())));
+        j.injection("mi clave", "mail");
+        assert_eq!(
+            j.trouble(began),
+            "the vault could not clean the text for it"
+        );
+        // The memory's daemon died: this process judges by itself, which takes longer.
+        let gone = LocalJudge::new(
+            Some(Box::new(|_| {
+                Err(format!("{} en /x (EOF)", clio_memory::daemon::NO_DAEMON))
+            })),
+            Box::new(|_| Err("x".into())),
+        );
+        let gone = Arc::new(gone);
+        let j = judge("timed out", Arc::new(|s| Ok(s.to_owned()))).on(Some(gone.clone()));
+        assert_eq!(j.trouble(began), "it was still reading");
+        let _ = gone.decide(&Value::Null);
+        assert_eq!(
+            j.trouble(began),
+            "it was still reading; the memory's daemon did not take it, so this process judges by itself"
+        );
     }
 
     #[test]

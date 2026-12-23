@@ -170,11 +170,13 @@ pub fn toolhost_env(dirs: &Dirs, cfg: &JevCfg) -> Vec<(String, String)> {
 /// about goes through the vault's scrubber, and without the vault there is no question.
 pub fn judge_from_env() -> Option<Arc<MemoryJudge>> {
     let socket = PathBuf::from(std::env::var_os(ENV_VAULT)?);
+    let mut local = None;
     let jev = match std::env::var_os(ENV_LOCAL) {
         // The daemon is asked if it runs, never started: this environment holds a secret.
         Some(dir) => {
             let data = PathBuf::from(std::env::var_os(ENV_DATA)?);
-            build_local(local_judge(&data, Path::new(&dir), false))
+            let judge = local.insert(local_judge(&data, Path::new(&dir), false));
+            build_local(judge.clone())
         }
         None => {
             let script = PathBuf::from(std::env::var_os(ENV_ADAPTER)?);
@@ -182,10 +184,8 @@ pub fn judge_from_env() -> Option<Arc<MemoryJudge>> {
         }
     };
     let vault = VaultClient::new(&socket).with_timeout(Duration::from_secs(2));
-    Some(Arc::new(MemoryJudge::new(
-        jev,
-        Arc::new(move |t| vault.scrub(t).map_err(|e| e.to_string())),
-    )))
+    let scrub: Scrub = Arc::new(move |t| vault.scrub(t).map_err(|e| e.to_string()));
+    Some(Arc::new(MemoryJudge::new(jev, scrub).on(local)))
 }
 
 /// The person's memory, read-only and opened per question (cheap, and the person's own writes

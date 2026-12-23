@@ -895,7 +895,8 @@ clio approve <id>              # runs it once, exactly as it was set aside (a se
 clio reject <id>               # drops it
 clio grant [off]               # the permission window and the last ones, with what each approved; off closes it
 clio bypass [off]              # bypass: on by default or by you, or why off, and everything it approved; off turns it off for good (only the chat's /bypass on turns it on again)
-clio actions [--run <id>] [--json]   # the log: every command and write, before and after
+clio actions [--run <id>] [--json]   # the log: every command and write, before and after;
+                                     # also why the judge gave no answer, and where a `clio` panicked
 clio usage [--days N] [--json]       # what Clio spent ("What Clio spends", above)
 clio undo <id>                 # in a host session: undoes the files it changed
 ```
