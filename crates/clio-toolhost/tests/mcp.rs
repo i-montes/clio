@@ -1050,9 +1050,8 @@ fn the_same_call_already_waiting_is_said_so() {
     assert!(
         r.content
             .starts_with(&format!("already waiting as {} (set aside at ", a.id))
-            && r.content.ends_with(
-                "UTC): it is not set aside twice. Go on with the rest and say so at the end."
-            ),
+            && r.content
+                .ends_with("UTC): it is not set aside twice. Go on with the rest."),
         "{}",
         r.content
     );
@@ -2001,7 +2000,7 @@ fn mcp_propose_says_what_bypass_will_do() {
     assert_eq!(
         r.content,
         format!(
-            "set aside {id}: the MCP server «github» (@example/github-mcp@1.2.3) waits for the person's approval. Nothing was downloaded. If they approve (a permission window never does), Clio installs it, lists its tools and turns it on; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest and say so at the end."
+            "set aside {id}: the MCP server «github» (@example/github-mcp@1.2.3) waits for the person's approval. Nothing was downloaded. If they approve (a permission window never does), Clio installs it, lists its tools and turns it on; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest."
         )
     );
     clio_toolhost::grant::bypass_on(&e.data.join("host")).unwrap();
@@ -3232,7 +3231,7 @@ fn a_remote_proposal_tells_the_model_what_is_true_for_it() {
     assert_eq!(
         r.content,
         format!(
-            "set aside {id}: the remote MCP server «open» (https://open.example.com/mcp) waits for the person's approval. No code of it runs on this machine. If they approve (a permission window never does), Clio opens its sign-in or its key's box on their screen when it needs one and they approve it in their browser or type the key there (never you: never ask for, see or pass on an address, a code, a token or a key, nor tell them to run a command for it), and Clio lists its tools; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest and say so at the end."
+            "set aside {id}: the remote MCP server «open» (https://open.example.com/mcp) waits for the person's approval. No code of it runs on this machine. If they approve (a permission window never does), Clio opens its sign-in or its key's box on their screen when it needs one and they approve it in their browser or type the key there (never you: never ask for, see or pass on an address, a code, a token or a key, nor tell them to run a command for it), and Clio lists its tools; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest."
         )
     );
     // Under bypass an address waits for the person all the same

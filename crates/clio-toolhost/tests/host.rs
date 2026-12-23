@@ -566,7 +566,7 @@ fn aside_id(r: &Response, class: &str) -> String {
     assert_eq!(
         r.content.strip_suffix(limit).unwrap_or(&r.content),
         format!(
-            "set aside {id}: «{class}» needs the person's approval. Do not try it another way. Go on with the rest and say so at the end."
+            "set aside {id}: «{class}» needs the person's approval. Do not try it another way. Go on with the rest."
         )
     );
     id

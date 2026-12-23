@@ -2231,7 +2231,7 @@ impl ToolHost {
             )
         } else {
             format!(
-                "set aside {}: the MCP server «{}» ({}) waits for the person's approval. Nothing was downloaded. If they approve (a permission window never does), Clio installs it, lists its tools and turns it on; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest and say so at the end.",
+                "set aside {}: the MCP server «{}» ({}) waits for the person's approval. Nothing was downloaded. If they approve (a permission window never does), Clio installs it, lists its tools and turns it on; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest.",
                 p.id,
                 m.name,
                 m.source()

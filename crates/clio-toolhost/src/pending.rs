@@ -720,7 +720,7 @@ pub(crate) fn aside_text(p: &Pending) -> String {
         String::new()
     };
     format!(
-        "set aside {}: «{}» needs the person's approval{why}. Do not try it another way. Go on with the rest and say so at the end.{limit}",
+        "set aside {}: «{}» needs the person's approval{why}. Do not try it another way. Go on with the rest.{limit}",
         p.id, p.class
     )
 }
@@ -729,7 +729,7 @@ pub(crate) fn aside_text(p: &Pending) -> String {
 pub(crate) fn already_text(p: &Pending) -> String {
     let min = p.created_ms.div_euclid(60_000);
     format!(
-        "already waiting as {} (set aside at {:02}:{:02} UTC): it is not set aside twice. Go on with the rest and say so at the end.",
+        "already waiting as {} (set aside at {:02}:{:02} UTC): it is not set aside twice. Go on with the rest.",
         p.id,
         min.div_euclid(60).rem_euclid(24),
         min.rem_euclid(60)
@@ -1857,7 +1857,7 @@ mod tests {
         p.created_ms = 3 * DAY_MS + (13 * 60 + 5) * 60_000 + 59_999;
         assert_eq!(
             already_text(&p),
-            "already waiting as ab12 (set aside at 13:05 UTC): it is not set aside twice. Go on with the rest and say so at the end."
+            "already waiting as ab12 (set aside at 13:05 UTC): it is not set aside twice. Go on with the rest."
         );
         p.state = State::Done {
             exit_code: None,

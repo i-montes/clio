@@ -574,12 +574,7 @@ fn under_bypass_a_change_to_the_persons_blocks_from_a_marked_conversation_waits_
         .unwrap();
     let r = block_edit(&h, "s", "m9", "identidad", true);
     assert!(!r.ok && r.decision.rule == "host/aside", "{r:?}");
-    assert!(
-        r.content
-            .ends_with("Go on with the rest and say so at the end."),
-        "{}",
-        r.content
-    );
+    assert!(r.content.ends_with("Go on with the rest."), "{}", r.content);
 }
 
 /// The person's own Clio commands, bare and launched inside the jail (`ask::persons_own`). The
@@ -1267,7 +1262,7 @@ fn under_bypass_the_judge_answers_in_the_persons_place_and_nothing_waits() {
     assert_eq!(
         r.content,
         format!(
-            "set aside {id}: «delete» needs the person's approval. Do not try it another way. Go on with the rest and say so at the end."
+            "set aside {id}: «delete» needs the person's approval. Do not try it another way. Go on with the rest."
         )
     );
 }
