@@ -44,9 +44,10 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
  * The person's actions: each is a POST that says what it did, told in a notice; the lists in
- * `refresh` are read again whatever it came to.
+ * `refresh` are read again whatever it came to. `failed`: what is told of one that fails, in place
+ * of the server's words.
  */
-export function useAct() {
+export function useAct(failed?: string) {
   const t = useT().piezas;
   const { mutate } = useSWRConfig();
   const [busy, setBusy] = useState<string | null>(null);
@@ -61,7 +62,7 @@ export function useAct() {
       toast({ kind: "ok", title: t.done, body: r.said });
       return true;
     } catch (e) {
-      toast({ kind: "error", title: t.failed, body: message(e) });
+      toast({ kind: "error", title: t.failed, body: failed ?? message(e) });
       return false;
     } finally {
       setBusy(null);

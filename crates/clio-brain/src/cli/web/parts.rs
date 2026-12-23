@@ -74,7 +74,8 @@ struct Login {
     url: Option<String>,
     /// Where the address the person pastes goes, once (`None`: Clio listens, or it went already).
     address: Option<Sender<Option<SecretValue>>>,
-    done: Option<Result<String, String>>,
+    /// What it said, or its failure's kind and words (`mcp_login::from_page`).
+    done: Option<Result<String, (String, String)>>,
 }
 
 /// An answer: its status and JSON.
@@ -487,7 +488,10 @@ fn login_start(live: &Live, d: &Dirs, n: &str, pasted: bool) -> Out {
     {
         let mut l = live.login.lock().unwrap_or_else(PoisonError::into_inner);
         if l.as_ref().is_some_and(|l| l.done.is_none()) {
-            return said(Err(mcp_login::ONE_AT_A_TIME.into()));
+            return (
+                422,
+                json!({ "error": mcp_login::ONE_AT_A_TIME, "kind": "busy" }),
+            );
         }
         *l = Some(Login {
             name: n.to_owned(),
@@ -537,18 +541,24 @@ pub(crate) fn login_address(live: &Live, n: &str, address: Option<SecretValue>) 
     })
 }
 
+/// `error`: Clio's words, for the terminal; the page says its own by `kind` (empty: none known).
 fn login_state(live: &Live, n: &str) -> Value {
     let l = live.login.lock().unwrap_or_else(PoisonError::into_inner);
     match l.as_ref().filter(|l| l.name == n) {
-        None => json!({ "running": false, "note": null, "url": null, "said": null, "error": null }),
-        Some(l) => json!({
-            "running": l.done.is_none(),
-            "note": l.note,
-            // Only a web address: the page opens it in a tab of its own.
-            "url": l.url.as_deref().filter(|u| u.starts_with("https://") || u.starts_with("http://")),
-            "said": l.done.as_ref().and_then(|d| d.as_ref().ok()).map(|s| sanitize::multiline(s)),
-            "error": l.done.as_ref().and_then(|d| d.as_ref().err()).map(|s| sanitize::multiline(s)),
-        }),
+        None => json!({ "running": false, "note": null, "url": null, "said": null, "error": null,
+            "kind": null }),
+        Some(l) => {
+            let failed = l.done.as_ref().and_then(|d| d.as_ref().err());
+            json!({
+                "running": l.done.is_none(),
+                "note": l.note,
+                // Only a web address: the page opens it in a tab of its own.
+                "url": l.url.as_deref().filter(|u| u.starts_with("https://") || u.starts_with("http://")),
+                "said": l.done.as_ref().and_then(|d| d.as_ref().ok()).map(|s| sanitize::multiline(s)),
+                "error": failed.map(|(_, words)| sanitize::multiline(words)),
+                "kind": failed.map(|(kind, _)| kind),
+            })
+        }
     }
 }
 
