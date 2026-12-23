@@ -1857,7 +1857,10 @@ impl Ctx {
                 }
                 // A wake's turn ended: fired, given back to wait, or dropped (said here).
                 if let Some(w) = wake {
-                    let ran = result.as_ref().map(|_| ()).map_err(String::as_str);
+                    let ran = match &result {
+                        Ok(s) if super::away::unanswered(s) => Err(super::away::MODEL_FAILED),
+                        r => r.as_ref().map(|_| ()).map_err(String::as_str),
+                    };
                     if let Some(n) = w.end(ran, crate::cli::now_ms()) {
                         let _ = tx.send(Input::Bg(Bg::WakeFired {
                             notes: vec![n],
@@ -2422,7 +2425,7 @@ impl Ctx {
                 );
                 self.spawn(
                     move |d, _| match super::away::ready(d, &of) {
-                        Ok(()) => super::round::peek_notices(d),
+                        Ok(()) => super::away::news_now(d, crate::cli::now_ms()),
                         Err(_) => 0,
                     },
                     move |r| Bg::NewsDue {
