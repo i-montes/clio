@@ -256,7 +256,7 @@ pub struct LocalSource {
     /// with `clio toolhost --away`.
     away: bool,
     /// The page's turn (`clio away web`): run as an away one, but the person is at the page, so
-    /// its tool host is not `--away`, and it has her skills as in her chat.
+    /// its tool host is not `--away`.
     web: bool,
     /// `clio close-session`: it opens a conversation only to save its summary, so it takes no
     /// notices, asks away for nothing and touches no turn mark.
@@ -310,8 +310,8 @@ impl LocalSource {
         self
     }
 
-    /// The page's turn: `away` with the person there (`nobody`), and the skills of their chat
-    /// (S-68, S-74).
+    /// The page's turn: `away` with the person there (`nobody`), and the look at their shared
+    /// skills (S-74).
     #[must_use]
     pub fn web(self) -> Self {
         let mut s = self.away();
@@ -324,9 +324,11 @@ impl LocalSource {
         self.away && !self.web
     }
 
-    /// Skills (S-68): a chat's, the page's turn's and a round's.
+    /// Skills (S-68): a chat's, the page's turn's, Clio's own going on in it and a round's. Every
+    /// turn of a conversation has them or none does: they are in the system prompt, so a turn
+    /// without them has the provider cache the whole conversation again, and so does the next.
     fn has_skills(&self) -> bool {
-        self.presentation || self.web || self.round
+        self.presentation || self.away || self.round
     }
 
     /// A round: host mode with nobody there, the prompt `clio-round@2`, the `round.*` caps and
@@ -4632,10 +4634,12 @@ pub(crate) mod tests {
             assert!(!a.iter().any(|x| x == no), "{no} in {a:?}");
         }
         assert!(!src.presentation && !src.round && src.mode == Some(Mode::Host));
-        // Clio's own away turns carry no skills; the page's turn is the person's and has hers,
-        // as her chat does; its tool host is the same (no secrets, nobody answering the guard)
-        // but for `--away`: she is at the page (S-54).
-        assert!(!src.has_skills() && !src.looks_at_shared());
+        // Clio's own away turns carry the conversation's skills, as the chat and the page's turn
+        // do: one prompt for all three, so the provider's cache holds from one to the next. Only
+        // the person's look at the shared folder; the page's tool host is the same (no secrets,
+        // nobody answering the guard) but for `--away`: she is at the page (S-54).
+        assert!(src.has_skills() && !src.looks_at_shared());
+        assert!(LocalSource::new(d.clone()).has_skills());
         let web = LocalSource::new(d.clone()).web();
         assert!(web.has_skills() && web.looks_at_shared() && !web.person_answers());
         let mut not_away = a.clone();
