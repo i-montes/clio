@@ -54,18 +54,30 @@ pub type Ask = Box<dyn Fn(&Value) -> Result<Value, String> + Send + Sync>;
 pub struct LocalJudge {
     daemon: Option<Ask>,
     own: Ask,
+    /// The last question found no daemon to take it.
+    alone: AtomicBool,
 }
 
 impl LocalJudge {
     pub fn new(daemon: Option<Ask>, own: Ask) -> Self {
-        Self { daemon, own }
+        let alone = AtomicBool::new(daemon.is_none());
+        Self { daemon, own, alone }
+    }
+
+    /// There was no daemon for the last question (it is gone, older, or did not say it is there):
+    /// this process loads Temis, which takes longer.
+    pub fn alone(&self) -> bool {
+        self.alone.load(Ordering::SeqCst)
     }
 
     /// The daemon's answer; this process' when the daemon is not there, has no judge, or cannot
     /// take a request this long. Any other error of the daemon is the answer (no answer).
     pub fn decide(&self, body: &Value) -> Result<Value, String> {
         if let Some(daemon) = &self.daemon {
-            match daemon(body) {
+            let said = daemon(body);
+            let gone = said.as_ref().is_err_and(|e| e.starts_with(NO_DAEMON));
+            self.alone.store(gone, Ordering::SeqCst);
+            match said {
                 Err(e)
                     if [NO_DAEMON, NO_JUDGE, TOO_LONG]
                         .iter()

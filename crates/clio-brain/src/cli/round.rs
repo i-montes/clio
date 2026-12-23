@@ -53,6 +53,8 @@ const KEPT: usize = 50;
 pub const ORIGIN: &str = "set aside by the round at";
 /// Why a round ended when its judge did not answer.
 pub const JUDGE_SILENT: &str = "the judge did not answer";
+/// How long after a round its judge's silence lost it runs again, once.
+const AGAIN_MS: i64 = 10 * 60_000;
 /// Clio's own notices (a failure, a cut) are cut at this many characters.
 const OWN_MAX: usize = 300;
 /// Why no round runs where no scope of its own can be made.
@@ -93,6 +95,13 @@ pub struct Rec {
 struct St {
     #[serde(default)]
     last_start_ms: Option<i64>,
+    /// The judge's silence lost the last round: when it runs again.
+    #[serde(default)]
+    again_ms: Option<i64>,
+    /// Since when the round that runs looks; it stays when the judge's silence lost it, so what
+    /// arrived before that round is not missed.
+    #[serde(default)]
+    since_ms: Option<i64>,
     /// Why rounds do not run now (told once).
     #[serde(default)]
     blocked: Option<String>,
@@ -153,7 +162,9 @@ fn is_due(cfg: &Config, st: &St, now: i64) -> bool {
     r::due(
         cfg.round.every_hours,
         quiet_hours(&cfg.round.quiet),
-        st.last_start_ms,
+        // One to run again does not count its lost start.
+        st.last_start_ms
+            .filter(|_| st.again_ms.is_none_or(|at| now < at)),
         now,
         clio_toolhost::services::local_offset(now),
     )
@@ -171,7 +182,10 @@ pub(crate) fn next_ms(d: &Dirs, now: i64) -> Option<i64> {
     }
     let every = i64::try_from(cfg.round.every_hours.saturating_mul(3_600_000)).ok()?;
     let at = match st.last_start_ms {
-        Some(l) if l <= now => l.saturating_add(every).max(now),
+        Some(l) if l <= now => l
+            .saturating_add(every)
+            .min(st.again_ms.unwrap_or(i64::MAX))
+            .max(now),
         _ => now,
     };
     let (quiet, off) = (
@@ -343,13 +357,19 @@ fn attention(d: &Dirs, since: i64) -> Vec<String> {
     out
 }
 
-/// The data of the round's message: only what Clio's own records hold, never a conversation.
-/// `st` is the state before this round started: "since your last round" is since its start.
-fn request(d: &Dirs, st: &St, now: i64) -> String {
-    let since = st
-        .last_start_ms
+/// Since when a round that starts at `now` looks.
+fn since(st: &St, now: i64) -> i64 {
+    st.since_ms
+        .or(st.last_start_ms)
         .filter(|l| *l <= now)
-        .unwrap_or(now - 24 * 3_600_000);
+        .unwrap_or(now - 24 * 3_600_000)
+}
+
+/// The data of the round's message: only what Clio's own records hold, never a conversation.
+/// `st` is the state before this round started: "since your last round" is since the start of the
+/// last one the judge's silence did not lose.
+fn request(d: &Dirs, st: &St, now: i64) -> String {
+    let since = since(st, now);
     let mut told = st.told.clone();
     r::prune(&mut told, now);
     let told: Vec<String> = told
@@ -709,14 +729,34 @@ pub(crate) fn ender<'a>(
 }
 
 /// A round starts at `now`: what it is given (since the last round's start, read before this
-/// one's is written), and its start recorded.
-fn begin(root: &Path, d: &Dirs, now: i64) -> Res<String> {
+/// one's is written), and its start recorded; whether it is one that runs again.
+fn begin(root: &Path, d: &Dirs, now: i64) -> Res<(String, bool)> {
     let data = request(d, &read_state(root), now);
-    with_state(root, |st| {
+    let again = with_state(root, |st| {
+        st.since_ms = Some(since(st, now));
         st.last_start_ms = Some(now);
         st.blocked = None;
+        st.again_ms.take().is_some()
     })?;
-    Ok(data)
+    Ok((data, again))
+}
+
+/// What `settle` said of a round, once more when the judge's silence lost it: it runs again at `at`
+/// and nobody is told; with no `at` (it was the second time) the person is.
+fn again(
+    st: &mut St,
+    said: (String, Vec<(String, String)>, Option<String>),
+    at: Option<i64>,
+) -> (String, Vec<(String, String)>, Option<String>) {
+    if said.0 != format!("ended: {JUDGE_SILENT}") {
+        st.since_ms = None;
+        return said;
+    }
+    let Some(at) = at else {
+        return said;
+    };
+    st.again_ms = Some(at);
+    (format!("{}; it runs once more", said.0), vec![], None)
 }
 
 /// Runs one round now. `by`: `timer` (only if still due once its lock is taken, and quiet when it
@@ -742,7 +782,7 @@ pub fn run(d: &Dirs, by: &str, now: i64) -> Res<Option<Rec>> {
         }
         return Err(format!("no round: {why}"));
     }
-    let data = begin(&root, d, now)?;
+    let (data, second) = begin(&root, d, now)?;
     let began = std::time::Instant::now();
     let ended = Arc::new(AtomicBool::new(false));
     let mut run_id = None;
@@ -765,7 +805,13 @@ pub fn run(d: &Dirs, by: &str, now: i64) -> Res<Option<Rec>> {
         })
         .unwrap_or_else(|e| Err(format!("it did not start: {e}")));
     let marked = run_id.as_deref().map_or((false, false), |id| marks(d, id));
-    let (outcome, mut told, raw) = with_state(&root, |st| settle(st, ran, marked, now))?;
+    let ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let at = (!second && cfg.round.every_hours > 0)
+        .then(|| now.saturating_add_unsigned(ms).saturating_add(AGAIN_MS));
+    let (outcome, mut told, raw) = with_state(&root, |st| {
+        let said = settle(st, ran, marked, now);
+        again(st, said, at)
+    })?;
     if aside > 0 {
         told.push((
             String::new(),
@@ -780,7 +826,7 @@ pub fn run(d: &Dirs, by: &str, now: i64) -> Res<Option<Rec>> {
     }
     let rec = Rec {
         start_ms: now,
-        ms: u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
+        ms,
         by: by.into(),
         run: run_id,
         outcome,

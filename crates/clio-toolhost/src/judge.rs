@@ -586,6 +586,7 @@ impl ToolHost {
         };
         let parts = windows(text);
         let unwatched = self.unwatched();
+        let began = std::time::Instant::now();
         // `MAX_WINDOWS` at once (about 350 KiB, far more than Pi or job_output hand over): that
         // much takes one judge's time, within the guard's wait. A longer text is read whole all
         // the same, the next windows after the ones before: padding never gets a text past the
@@ -636,10 +637,14 @@ impl ToolHost {
                 break;
             }
         }
-        [TextVerdict::Injection, TextVerdict::NoAnswer]
+        let verdict = [TextVerdict::Injection, TextVerdict::NoAnswer]
             .into_iter()
             .find(|v| verdicts.contains(v))
-            .unwrap_or(TextVerdict::Clean)
+            .unwrap_or(TextVerdict::Clean);
+        if verdict == TextVerdict::NoAnswer {
+            self.log_silent(&port, began);
+        }
+        verdict
     }
 
     /// Another agent's file reaches the model under Clio's notice (S-77). A sign of concealment

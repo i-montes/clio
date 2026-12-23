@@ -362,6 +362,34 @@ fn a_strict_judging_withholds_what_a_silent_or_missing_judge_did_not_read() {
     assert_eq!(r.content, "the disk is fine");
 }
 
+// S-71: why a judge gave no answer is in the action log, with how long it was waited for: never the
+// text, nor where it came from. An answer leaves no line.
+#[test]
+fn a_silent_judge_leaves_why_in_the_action_log_and_never_the_text() {
+    let e = env_with(|c| c.away = true);
+    let log = || std::fs::read_to_string(e.state.join("actions.jsonl")).unwrap_or_default();
+    let ask = |text: &str| {
+        call(
+            &e,
+            "judge",
+            json!({"text": text, "source": "mail of Marta", "strict": true}),
+        )
+    };
+    ask("the disk is fine");
+    assert_eq!(log(), "");
+    ask("SILENT: the disk is fine");
+    let line: Value = serde_json::from_str(log().trim()).unwrap();
+    assert_eq!(line["rule"], "judge/unanswered");
+    assert_eq!(line["outcome"], "unanswered");
+    assert_eq!(line["run"], "r1");
+    let what = line["what"].as_str().unwrap();
+    assert!(
+        what.starts_with("no answer in 0.") && what.ends_with(" s: it did not say why"),
+        "{what}"
+    );
+    assert!(!log().contains("disk") && !log().contains("Marta"));
+}
+
 // S-78: an agent service's run (`--child write --scope`) is watched by nobody either: a judge that
 // does not answer, or no judge at all, withholds the text and marks the run `unjudged` (which ends
 // it), as a round's.

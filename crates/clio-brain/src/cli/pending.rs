@@ -1303,6 +1303,23 @@ pub(crate) fn window_history(dirs: &Dirs, k: usize) -> Vec<(String, Vec<String>)
 /// A host-mode `ToolHost` on the run folder of `run`, as its session had it (same folders, same
 /// rules), with nothing of the session's own: an approval does not mark the running session.
 fn host_for(dirs: &Dirs, run: &str) -> Res<ToolHost> {
+    ToolHost::new(host_cfg(dirs, run)?)
+}
+
+/// `host_for` with a judge (`port`) and no commands: what reads the texts the judge did not answer
+/// for in a conversation with nobody at it (`away::read_run`, S-72).
+pub(crate) fn reader(
+    dirs: &Dirs,
+    run: &str,
+    port: std::sync::Arc<dyn clio_toolhost::MemoryPort>,
+) -> Res<ToolHost> {
+    let mut cfg = host_cfg(dirs, run)?;
+    cfg.jail = JailMode::Off;
+    cfg.memory = Some(port);
+    ToolHost::new(cfg)
+}
+
+fn host_cfg(dirs: &Dirs, run: &str) -> Res<Config> {
     if !valid_id(run) {
         return Err(format!("the session {run:?} is not valid"));
     }
@@ -1338,7 +1355,7 @@ fn host_for(dirs: &Dirs, run: &str) -> Res<ToolHost> {
         launcher: None,
         ssh,
     });
-    ToolHost::new(cfg)
+    Ok(cfg)
 }
 
 /// What an approved action did: what it was, its exit code, the tail of its output (as it

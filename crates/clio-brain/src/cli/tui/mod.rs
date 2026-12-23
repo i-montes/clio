@@ -1753,8 +1753,8 @@ impl Ctx {
         let _ = self.tx.send(Input::Bg(b));
     }
 
-    /// A turn of the open chat with `text` (empty: one Clio starts); `wake`: the wake it is the
-    /// turn of, settled when it ends; `web`: what it took from the page for its channel. A turn in
+    /// A turn of the open chat with `text` (empty: one Clio starts); `wake`: the wake or the round's
+    /// news it is the turn of, settled when it ends; `web`: what it took from the page for its channel. A turn in
     /// a channel's conversation writes its events for the page, as the page's own turn does.
     fn chat_send(
         &self,
@@ -1862,7 +1862,10 @@ impl Ctx {
                 }
                 // A wake's turn ended: fired, given back to wait, or dropped (said here).
                 if let Some(w) = wake {
-                    let ran = result.as_ref().map(|_| ()).map_err(String::as_str);
+                    let ran = match &result {
+                        Ok(s) if super::away::unanswered(s) => Err(super::away::MODEL_FAILED),
+                        r => r.as_ref().map(|_| ()).map_err(String::as_str),
+                    };
                     if let Some(n) = w.end(ran, crate::cli::now_ms()) {
                         let _ = tx.send(Input::Bg(Bg::WakeFired {
                             notes: vec![n],
@@ -2427,7 +2430,7 @@ impl Ctx {
                 );
                 self.spawn(
                     move |d, _| match super::away::ready(d, &of) {
-                        Ok(()) => super::round::peek_notices(d),
+                        Ok(()) => super::away::news_now(d, crate::cli::now_ms()),
                         Err(_) => 0,
                     },
                     move |r| Bg::NewsDue {
@@ -2452,13 +2455,14 @@ impl Ctx {
             // The tool host told the turn is Clio's own before the findings go, then the turn; the
             // chat says what she acts on, or is idle again (`Bg::WakeFired` carries both).
             Cmd::ChatNews { run } => {
-                let (started, notes) = self.current_chat().map_or((false, vec![]), |s| {
+                let (turn, notes) = self.current_chat().map_or((None, vec![]), |s| {
                     let d = &self.dirs;
                     super::away::chat_news(d, &run, &|r| super::away::ready(d, r), &*s)
                 });
+                let started = turn.is_some();
                 self.send(Bg::WakeFired { notes, started });
                 if started {
-                    self.chat_send(String::new(), None, None);
+                    self.chat_send(String::new(), turn, None);
                 }
             }
             Cmd::Wakes(args) => self.spawn(
