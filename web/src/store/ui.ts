@@ -1,6 +1,8 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
+import type { Draft } from "../lib/chat";
+
 export type Theme = "system" | "light" | "dark";
 export type Lang = "es" | "en";
 
@@ -34,6 +36,23 @@ export const useUi = create<Ui>()(
       setLang: (lang) => set({ lang }),
     }),
     { name: "clio-ui", storage: createJSONStorage(() => localStorage) },
+  ),
+);
+
+type Drafts = {
+  drafts: Record<string, Draft>;
+  setDraft: (channel: string, d: Draft) => void;
+};
+
+/** What is written and not sent in each channel. Apart from `useUi`, whose every reader would draw
+ * again at each key. */
+export const useDrafts = create<Drafts>()(
+  persist(
+    (set) => ({
+      drafts: {},
+      setDraft: (channel, d) => set((s) => ({ drafts: { ...s.drafts, [channel]: d } })),
+    }),
+    { name: "clio-drafts", storage: createJSONStorage(() => localStorage) },
   ),
 );
 

@@ -6,6 +6,17 @@ import { mockFetch } from "../api/mock.ts";
 import { ConfigSchema, PendingSchema, StateSchema, TasksSchema } from "../api/schemas.ts";
 import { apply, current, type Draft, filesOf, giveBack, idOf, type Item, lastSeq, retried, settled } from "./chat.ts";
 
+// The browser's storage, before the store reads it.
+const disk = new Map<string, string>();
+Object.defineProperty(globalThis, "localStorage", {
+  value: {
+    getItem: (k: string) => disk.get(k) ?? null,
+    setItem: (k: string, v: string) => void disk.set(k, v),
+    removeItem: (k: string) => void disk.delete(k),
+  },
+});
+const { useDrafts } = await import("../store/ui.ts");
+
 const get = async (path: string) => (await mockFetch(path)).json();
 const post = async (path: string, body: unknown) =>
   (await mockFetch(path, { method: "POST", body: JSON.stringify(body) })).json();
@@ -247,4 +258,19 @@ test("words drawn from their turn_start are their message: a turn that waits or 
     { seq: 3, kind: "turn_end", turn: 1, outcome: "not_run" },
   ]);
   assert.deepEqual(shown(failed)[0], ["person", "desde el celular", 1, true]);
+});
+
+test("each channel keeps its draft, with the id of a message that did not go, in the browser", async () => {
+  const { setDraft } = useDrafts.getState();
+  setDraft("principal", { text: "a medias" });
+  setDraft("lecturas", giveBack({ text: "" }, { id: "a", text: "hola", files: [] }));
+  setDraft("principal", { text: "a medias, y más" });
+  // The page opened again: what it reads is what was kept.
+  const kept = disk.get("clio-drafts");
+  useDrafts.setState({ drafts: {} });
+  disk.set("clio-drafts", kept ?? "");
+  await useDrafts.persist.rehydrate();
+  const { drafts } = useDrafts.getState();
+  assert.equal(drafts["principal"]?.text, "a medias, y más");
+  assert.equal(idOf(drafts["lecturas"] ?? { text: "" }, "hola", []), "a");
 });

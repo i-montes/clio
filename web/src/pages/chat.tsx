@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, Paperclip, SlidersHorizontal, Square, Wrench } from "lucide-react";
-import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import useSWR from "swr";
 
 import { events, readMessages, send, stop, useChannels } from "../api/channels";
@@ -16,7 +16,7 @@ import { apply, current, type Draft, filesOf, giveBack, idOf, type Item, lastSeq
 import { when } from "../lib/format";
 import { markdown } from "../lib/markdown";
 import { cn } from "../lib/utils";
-import { useUi } from "../store/ui";
+import { useDrafts, useUi } from "../store/ui";
 import { headOf, PendingBody } from "./approvals";
 import { Failed } from "./state/tabs";
 
@@ -107,7 +107,14 @@ function Conversation({ channel }: { channel: string }) {
   const [older, setOlder] = useState<{ items: Msg[]; before: string | null }>({ items: [], before: null });
   const [extra, setExtra] = useState<Item[]>([]);
   const [running, setRunning] = useState(false);
-  const [draft, setDraft] = useState(EMPTY);
+  const draft = useDrafts((s) => s.drafts[channel]) ?? EMPTY;
+  const setDraft = useCallback(
+    (change: (d: Draft) => Draft) => {
+      const s = useDrafts.getState();
+      s.setDraft(channel, change(s.drafts[channel] ?? EMPTY));
+    },
+    [channel],
+  );
   const [far, setFar] = useState(false);
   const [options, setOptions] = useState(false);
   const color = colorOf(useChannels().data?.channels.find((c) => c.key === channel));
@@ -131,6 +138,18 @@ function Conversation({ channel }: { channel: string }) {
     if (gone(error) && channel !== MAIN) setChannel(MAIN);
   }, [error, channel, setChannel]);
 
+  // The words stay when the person leaves the channel (`useDrafts`); the files do not: it says so.
+  const leaving = useRef<Parameters<typeof toast>[0] | null>(null);
+  useEffect(() => {
+    leaving.current = files.length ? { kind: "error", title: t.files.left, body: t.files.leftSub } : null;
+  });
+  useEffect(
+    () => () => {
+      if (leaving.current) toast(leaving.current);
+    },
+    [],
+  );
+
   // The channel's events: every second while a turn runs or messages wait (or one was just
   // sent), every 5 s if not.
   useEffect(() => {
@@ -149,7 +168,13 @@ function Conversation({ channel }: { channel: string }) {
         const first = l.after === null;
         l.after = lastSeq(r.events, l.after ?? 0);
         for (const e of r.events) e.client_ids?.forEach((id) => l.took.add(id));
-        setDraft((d) => settled(d, r.events));
+        const back = useDrafts.getState().drafts[channel];
+        const left = back && settled(back, r.events);
+        if (left && left !== back) {
+          setDraft(() => left);
+          // It had gone, files too.
+          if (left.text !== back.text || !left.text) setFiles((fs) => fs.filter((f) => !f.name || !back.failed?.files.includes(f.name)));
+        }
         if (r.gap || first) {
           // Old events were cut, or this is the first read: the history has what ended, and
           // only a turn still running is drawn from its events.
@@ -175,7 +200,7 @@ function Conversation({ channel }: { channel: string }) {
       alive = false;
       clearTimeout(timer);
     };
-  }, [channel, ready, mutate]);
+  }, [channel, ready, mutate, setDraft, setFiles]);
 
   const items: Item[] = [...older.items, ...(data?.items ?? []), ...extra];
   const last = items[items.length - 1];
@@ -212,7 +237,7 @@ function Conversation({ channel }: { channel: string }) {
     const words = draft.text.trim();
     const text = [words, names.map((n) => `[File: /Adjuntos/${n}]`).join("\n")].filter(Boolean).join("\n\n");
     const id = idOf(draft, words, names);
-    setDraft(EMPTY);
+    setDraft(() => EMPTY);
     setFiles([]);
     stick.current = true;
     setExtra((x) => [...x, { id: `local:${id}`, role: "person", text, ts: Date.now(), client_id: id }]);
@@ -230,7 +255,10 @@ function Conversation({ channel }: { channel: string }) {
       setExtra((x) => x.filter((m) => m.id !== `local:${id}`));
       setDraft((d) => giveBack(d, { id, text: words, files: names }));
       setFiles((fs) => [...files, ...fs]);
-      toast({ kind: "error", title: t.notSent, body: err instanceof Error ? err.message : String(err) });
+      const why = err instanceof Error ? err.message : String(err);
+      // Another channel is open: nowhere to put its files back.
+      const left = files.length && !box.current ? `. ${t.files.left}.` : "";
+      toast({ kind: "error", title: t.notSent, body: why + left });
     }
   };
 
