@@ -961,9 +961,11 @@ impl Server {
                 (self.voice.answer(&self.dirs, m, p, query, &body), None)
             }
             (m, _) => {
-                // A key, a passphrase or a secret's value: taken out of the body, which is then
-                // zeroed (`api::delicate`).
-                if let Some((status, v)) = api::delicate(&self.dirs, m.as_str(), path, &mut body) {
+                // A key, a passphrase, a secret's value or a sign-in's address: taken out of the
+                // body, which is then zeroed (`api::delicate`).
+                if let Some((status, v)) =
+                    api::delicate(&self.dirs, &self.parts, m.as_str(), path, &mut body)
+                {
                     return (Reply::json(status, &v), None);
                 }
                 let body = serde_json::from_slice(&body).unwrap_or(Value::Null);

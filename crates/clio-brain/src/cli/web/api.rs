@@ -16,7 +16,7 @@ use super::super::setup::text::Lang;
 use super::super::tui::{self, sanitize};
 use super::super::ui::Level;
 use super::super::{connect, now_ms, pending, tasks, vault, vault_seal, words};
-use super::status;
+use super::{parts, status};
 
 /// How long the doctor's summary is shown before it is made again: it reads Clio's files and
 /// starts the jail's self-test, far too much for every refresh of the page.
@@ -165,9 +165,16 @@ fn take_secret(v: &mut Value, k: &str) -> Option<SecretValue> {
 }
 
 /// The page's own POSTs that carry what only the person may do (`None`: none of them). The body
-/// may hold a key, a passphrase or a secret's value: each is taken out of it as a `SecretValue`,
-/// the body is zeroed, and no answer, log line or error ever holds it.
-pub(crate) fn delicate(d: &Dirs, method: &str, path: &str, body: &mut Vec<u8>) -> Option<Out> {
+/// may hold a key, a passphrase, a secret's value or the address a sign-in stopped at (its code):
+/// each is taken out of it as a `SecretValue`, the body is zeroed, and no answer, log line or
+/// error ever holds it.
+pub(crate) fn delicate(
+    d: &Dirs,
+    live: &parts::Live,
+    method: &str,
+    path: &str,
+    body: &mut Vec<u8>,
+) -> Option<Out> {
     let rest = path.strip_prefix("/api/")?;
     let w: Vec<&str> = rest.split('/').collect();
     let routed = matches!(
@@ -175,7 +182,12 @@ pub(crate) fn delicate(d: &Dirs, method: &str, path: &str, body: &mut Vec<u8>) -
         ("GET", ["keys" | "vault"])
             | (
                 "POST",
-                ["pending", ..] | ["bypass"] | ["grant", "off"] | ["keys"] | ["vault", _]
+                ["pending", ..]
+                    | ["bypass"]
+                    | ["grant", "off"]
+                    | ["keys"]
+                    | ["vault", _]
+                    | ["parts", "mcp", _, "login", "address"]
             )
     );
     if !routed {
@@ -234,6 +246,9 @@ pub(crate) fn delicate(d: &Dirs, method: &str, path: &str, body: &mut Vec<u8>) -
         }
         ("GET", ["vault"]) => (200, vault_state(d, &s)),
         ("POST", ["vault", verb]) => vault_act(d, &s, verb, &mut v),
+        ("POST", ["parts", "mcp", n, "login", "address"]) => {
+            parts::login_address(live, n, take_secret(&mut v, "address"))
+        }
         _ => err(404, &crate::tr!("no existe", "not found")),
     })
 }

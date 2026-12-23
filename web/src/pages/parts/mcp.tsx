@@ -9,6 +9,7 @@ import {
   MessageCircle,
 } from "lucide-react";
 import {
+  type FormEvent,
   type ReactNode,
   useEffect,
   useEffectEvent,
@@ -17,6 +18,7 @@ import {
 import { useNavigate } from "react-router";
 import useSWR, { useSWRConfig } from "swr";
 
+import { send } from "../../api/channels";
 import { api, useLive } from "../../api/client";
 import { MAIN } from "../../api/contract";
 import {
@@ -28,6 +30,7 @@ import {
   type McpServer,
   McpShowSchema,
   PendingSchema,
+  SaidSchema,
 } from "../../api/schemas";
 import { Brand } from "../../components/brand";
 import { Menu } from "../../components/channel-menu";
@@ -40,15 +43,19 @@ import { Select } from "../../components/ui/select";
 import { Switch } from "../../components/ui/switch";
 import { toast } from "../../components/ui/toast";
 import { fill, useT } from "../../i18n";
-import { suggested } from "../../lib/chat";
-import { useDrafts, useUi } from "../../store/ui";
+import { idOf } from "../../lib/chat";
+import { useUi } from "../../store/ui";
 import { PendingBody, RowList } from "../approvals";
+import { SecretInput } from "../keys";
 import { Failed, Loading } from "../state/tabs";
 import { Confirm, Empty, Lines, PartsPage, ShowDialog, useAct } from "./common";
 
 const LIST = "/api/parts/mcp";
 const PENDING = "/api/pending";
 const at = (name: string) => `${LIST}/${encodeURIComponent(name)}`;
+
+/** The page is open on another device than Clio's, where a sign-in cannot come back to her. */
+const AWAY = !["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
 
 /** Its tools were never confirmed, or one changed since. */
 const toReview = (s: McpServer) =>
@@ -98,22 +105,30 @@ function Review({
 }
 
 /**
- * A sign-in on Clio's side: the page opens its address in a tab of its own and waits. `onClose`
- * gets whether the person signed in.
+ * A sign-in on Clio's side: the page opens its address in a tab of its own and waits; on another
+ * device (`AWAY`), for the address the browser stopped at, which the person pastes here. `onClose`
+ * gets whether the person signed in; `onAgain` starts another once this one ended.
  */
 function SignIn({
   name,
   title,
   onClose,
+  onAgain,
 }: {
   name: string;
   title: string;
   onClose: (done: boolean) => void;
+  onAgain: () => void;
 }) {
   const t = useT().piezas;
   const { mutate } = useSWRConfig();
+  const path = `${at(name)}/login`;
+  const { busy, run } = useAct();
+  const [address, setAddress] = useState("");
+  const [sent, setSent] = useState(false);
+  const checking = busy !== null || sent;
   const { data } = useSWR(
-    `${at(name)}/login`,
+    path,
     (p: string) => api(p, LoginStateSchema),
     {
       refreshInterval: (d) => (d && !d.running ? 0 : 1000),
@@ -123,26 +138,50 @@ function SignIn({
   useEffect(() => {
     if (ended) void mutate(LIST);
   }, [ended, mutate]);
+  const send = (e: FormEvent) => {
+    e.preventDefault();
+    void run(`${path}/address`, { address }).then(setSent);
+    setAddress("");
+  };
+  const close = () => {
+    // Nobody will paste it any more: without this, the next sign-in waits for this one's time.
+    if (AWAY && !ended) {
+      const init = { method: "POST", body: { address: null } };
+      api(`${path}/address`, SaidSchema, init).catch(() => {});
+    }
+    onClose(!!data?.said);
+  };
   return (
     <Dialog
       open
-      onClose={() => onClose(!!data?.said)}
+      onClose={close}
       title={fill(t.mcp.signInTitle, { name: title })}
       closeLabel={t.close}
     >
       <div className="flex flex-col gap-3 text-sm">
-        {data?.note && (
-          <p className="whitespace-pre-wrap text-muted-foreground">
+        {/* With the address on a button, the server's note (English, the raw address) only repeats it. */}
+        {data?.note && !data.url && (
+          <p className="break-words whitespace-pre-wrap text-muted-foreground">
             {data.note}
           </p>
         )}
         {data?.error ? (
-          <Alert variant="destructive">
-            <CircleAlert />
-            <AlertDescription className="whitespace-pre-wrap">
-              {data.error}
-            </AlertDescription>
-          </Alert>
+          <>
+            <Alert variant="destructive">
+              <CircleAlert />
+              <AlertDescription className="whitespace-pre-wrap">
+                {data.error}
+              </AlertDescription>
+            </Alert>
+            {AWAY && (
+              <>
+                <p>{t.mcp.signInEnded}</p>
+                <Button onClick={onAgain}>
+                  <LogIn /> {t.mcp.signIn}
+                </Button>
+              </>
+            )}
+          </>
         ) : data?.said ? (
           <p className="whitespace-pre-wrap">{data.said}</p>
         ) : data?.url ? (
@@ -152,7 +191,23 @@ function SignIn({
                 <ExternalLink /> {t.mcp.signInOpen}
               </a>
             </Button>
-            <p className="text-muted-foreground">{t.mcp.signInHelp}</p>
+            {AWAY ? (
+              <form onSubmit={send} className="flex flex-col gap-3">
+                <p>{t.mcp.signInPaste}</p>
+                <SecretInput
+                  id="signin-address"
+                  label={t.mcp.signInAddress}
+                  value={address}
+                  onChange={setAddress}
+                />
+                <Button type="submit" disabled={checking || !address.trim()}>
+                  {checking && <LoaderCircle className="animate-spin" />}
+                  {t.mcp.signInFinish}
+                </Button>
+              </form>
+            ) : (
+              <p className="text-muted-foreground">{t.mcp.signInHelp}</p>
+            )}
           </>
         ) : (
           <p className="text-muted-foreground">{t.mcp.signInWait}</p>
@@ -508,6 +563,8 @@ export function McpPage() {
   const { data, error } = useLive(LIST, McpListSchema);
   const navigate = useNavigate();
   const setChannel = useUi((s) => s.setChannel);
+  // One id for this visit: a second click sends the same message, which the server takes once.
+  const [askId] = useState(() => idOf({ text: "" }, "", []));
   const [step, setStep] = useState<Step | null>(null);
   /** The server whose next step is being made ready. */
   const [going, setGoing] = useState<string | null>(null);
@@ -553,17 +610,24 @@ export function McpPage() {
       const s = list.servers.find((x) => x.name === name);
       if (s?.needs) {
         if (tried || s.needs === "chat") return null;
-        const init = { method: "POST" };
-        const r = await api(`${at(name)}/login`, McpLoginSchema, init);
+        const login = `${at(name)}/login`;
+        const init = { method: "POST", body: { pasted: AWAY } };
+        const r = await api(login, McpLoginSchema, init);
+        // How the last one ended is not this one's.
+        void mutate(login, undefined);
         return r.id ? item(name, r.id, true) : { kind: "signin", name };
       }
       return s && toReview(s) ? { kind: "review", name } : null;
     });
 
-  /** To the main chat, with what to ask Clio written there for the person to send. */
-  const chat = () => {
-    const { drafts, setDraft } = useDrafts.getState();
-    setDraft(MAIN, suggested(drafts[MAIN] ?? { text: "" }, w.askClioWords));
+  /** Asks Clio in the main chat, as the person's own message, and opens it. */
+  const chat = async () => {
+    try {
+      await send(MAIN, w.askClioWords, askId);
+    } catch (e) {
+      toast({ kind: "error", title: t.failed, body: e instanceof Error ? e.message : String(e) });
+      return;
+    }
     setChannel(MAIN);
     void navigate("/");
   };
@@ -638,6 +702,10 @@ export function McpPage() {
           name={step.name}
           title={title}
           onClose={(done) => (done ? next(step.name, true) : setStep(null))}
+          onAgain={() => {
+            setStep(null);
+            next(step.name);
+          }}
         />
       )}
       {step?.kind === "review" && (
