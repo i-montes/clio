@@ -12,7 +12,7 @@ import { focus, press } from "../components/design";
 import { OptionsSheet } from "../components/options";
 import { toast } from "../components/ui/toast";
 import { useT } from "../i18n";
-import { apply, current, filesOf, type Item, lastSeq } from "../lib/chat";
+import { apply, current, type Draft, filesOf, giveBack, idOf, type Item, lastSeq, retried, settled } from "../lib/chat";
 import { when } from "../lib/format";
 import { markdown } from "../lib/markdown";
 import { cn } from "../lib/utils";
@@ -95,6 +95,8 @@ function Line({ m, channel, color }: { m: Item; channel: string; color?: string 
 /** Whether the error says the channel is not there. */
 const gone = (e: unknown) => e instanceof ApiError && e.status === 404;
 
+const EMPTY: Draft = { text: "" };
+
 /** One channel's conversation: its messages, the running turn as it comes, and the composer. */
 function Conversation({ channel }: { channel: string }) {
   const words = useT();
@@ -105,7 +107,7 @@ function Conversation({ channel }: { channel: string }) {
   const [older, setOlder] = useState<{ items: Msg[]; before: string | null }>({ items: [], before: null });
   const [extra, setExtra] = useState<Item[]>([]);
   const [running, setRunning] = useState(false);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(EMPTY);
   const [far, setFar] = useState(false);
   const [options, setOptions] = useState(false);
   const color = colorOf(useChannels().data?.channels.find((c) => c.key === channel));
@@ -114,10 +116,12 @@ function Conversation({ channel }: { channel: string }) {
   const picker = useRef<HTMLInputElement>(null);
   const names = files.flatMap((f) => f.name ?? []);
   // All of them up: one still going, or refused, holds the message until it ends or is taken out.
-  const can = names.length === files.length && (!!draft.trim() || names.length > 0);
+  const can = names.length === files.length && (!!draft.text.trim() || names.length > 0);
   const box = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
-  const live = useRef({ after: null as number | null, running: false, sent: 0 });
+  // `took`: the `client_id`s the events name. `sending`: the last message on its way.
+  const live = useRef({ after: null as number | null, running: false, sent: 0, took: new Set<string>() });
+  const sending = useRef<Promise<unknown>>(Promise.resolve());
   const poke = useRef(() => {});
   const ready = !!data && !error;
   const setChannel = useUi((s) => s.setChannel);
@@ -144,6 +148,8 @@ function Conversation({ channel }: { channel: string }) {
         if (!alive) return;
         const first = l.after === null;
         l.after = lastSeq(r.events, l.after ?? 0);
+        for (const e of r.events) e.client_ids?.forEach((id) => l.took.add(id));
+        setDraft((d) => settled(d, r.events));
         if (r.gap || first) {
           // Old events were cut, or this is the first read: the history has what ended, and
           // only a turn still running is drawn from its events.
@@ -203,21 +209,27 @@ function Conversation({ channel }: { channel: string }) {
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
     if (!can) return;
-    const words = draft.trim();
+    const words = draft.text.trim();
     const text = [words, names.map((n) => `[File: /Adjuntos/${n}]`).join("\n")].filter(Boolean).join("\n\n");
-    const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-    setDraft("");
+    const id = idOf(draft, words, names);
+    setDraft(EMPTY);
     setFiles([]);
     stick.current = true;
     setExtra((x) => [...x, { id: `local:${id}`, role: "person", text, ts: Date.now(), client_id: id }]);
     live.current.sent = Date.now();
+    // After the one before it, which may be going again: they arrive in the order they were written.
+    const sent = sending.current.then(() => retried(() => send(channel, words, id, names)));
+    sending.current = sent.catch(() => undefined);
     try {
-      await send(channel, words, id, names);
+      await sent;
+      live.current.sent = Date.now();
       poke.current();
     } catch (err) {
+      // It had arrived: the conversation has it, and what came of it.
+      if (live.current.took.has(id)) return;
       setExtra((x) => x.filter((m) => m.id !== `local:${id}`));
-      setDraft(words);
-      setFiles(files);
+      setDraft((d) => giveBack(d, { id, text: words, files: names }));
+      setFiles((fs) => [...files, ...fs]);
       toast({ kind: "error", title: t.notSent, body: err instanceof Error ? err.message : String(err) });
     }
   };
@@ -337,8 +349,8 @@ function Conversation({ channel }: { channel: string }) {
               aria-label={t.write}
               placeholder={over ? t.files.drop : t.write}
               rows={1}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
+              value={draft.text}
+              onChange={(e) => setDraft((d) => ({ ...d, text: e.target.value }))}
               onPaste={(e) => {
                 // A screenshot or copied files; text copied with a picture of it stays text.
                 const pasted = e.clipboardData;

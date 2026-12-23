@@ -4,13 +4,14 @@ import { test } from "node:test";
 import { ChannelsSchema, type ChatEvent, EventsSchema, MessagesSchema, SentSchema } from "../api/contract.ts";
 import { mockFetch } from "../api/mock.ts";
 import { ConfigSchema, PendingSchema, StateSchema, TasksSchema } from "../api/schemas.ts";
-import { apply, current, filesOf, type Item, lastSeq } from "./chat.ts";
+import { apply, current, type Draft, filesOf, giveBack, idOf, type Item, lastSeq, retried, settled } from "./chat.ts";
 
 const get = async (path: string) => (await mockFetch(path)).json();
 const post = async (path: string, body: unknown) =>
   (await mockFetch(path, { method: "POST", body: JSON.stringify(body) })).json();
 
 const mine = (client_id: string, text = "hola"): Item => ({ id: `local:${client_id}`, role: "person", text, client_id });
+const failure = (status: number) => Object.assign(new Error(`${status}`), { status });
 const shown = (items: Item[]) => items.map((m) => [m.role, m.text, m.turn ?? null, m.failed ?? false]);
 
 test("a turn's deltas join its last Clio line; tools, cards and notes are lines of their own", () => {
@@ -184,4 +185,66 @@ test("the files a message carries are told from its words", () => {
 test("the fake server takes files as the real one does", async () => {
   assert.deepEqual(await post("/api/channels/principal/files", { upload: "u", name: "a.png", size: 4, offset: 0, data: "YWI=" }), { name: null });
   assert.deepEqual(await post("/api/channels/principal/files", { upload: "u", name: "a.png", size: 4, offset: 2, data: "YWI=" }), { name: "a.png" });
+});
+
+test("a message is sent again by itself after a cut, a few times, and never after a no", async () => {
+  const run = async (answers: (number | "ok")[]) => {
+    let n = 0;
+    const go = async () => {
+      const a = answers[n++];
+      if (a !== "ok") throw failure(a ?? 0);
+      return n;
+    };
+    const end = await retried(go, [0, 0]).catch((e: { status: number }) => `no ${e.status}`);
+    return [end, n];
+  };
+  assert.deepEqual(await run([0, 503, "ok"]), [3, 3]);
+  assert.deepEqual(await run([0, 0, 0, "ok"]), ["no 0", 3]);
+  assert.deepEqual(await run([429, "ok"]), ["no 429", 1]);
+  // An answer that is not Clio's says nothing about the message: the person decides.
+  assert.deepEqual(await run([-1, "ok"]), ["no -1", 1]);
+});
+
+test("a message that did not go comes back to the box, and goes again as the same one", () => {
+  const back = giveBack({ text: "" }, { id: "a", text: "hola", files: ["x.png"] });
+  assert.equal(back.text, "hola");
+  assert.equal(idOf(back, "hola", ["x.png"]), "a");
+  // Changed, it is another message; so is any that did not fail.
+  assert.notEqual(idOf(back, "hola!", ["x.png"]), "a");
+  assert.notEqual(idOf(back, "hola", []), "a");
+  assert.match(idOf({ text: "hola" }, "hola", []), /^[a-z0-9]+-[a-z0-9]+$/);
+});
+
+test("what is being written stays when a message comes back, and two come back in their order", () => {
+  const one = giveBack({ text: "a medias" }, { id: "a", text: "primero", files: [] });
+  assert.equal(one.text, "primero\n\na medias");
+  const both = giveBack(giveBack({ text: "" }, { id: "a", text: "primero", files: [] }), { id: "b", text: "segundo", files: [] });
+  assert.equal(both.text, "primero\n\nsegundo");
+});
+
+test("a message given back that had gone after all leaves the box when its turn starts", () => {
+  const failed: Draft["failed"] = { id: "a", text: "hola", files: [] };
+  const start: ChatEvent = { seq: 1, kind: "turn_start", turn: 1, client_ids: ["a"], text: "hola" };
+  assert.deepEqual(settled({ text: "hola", failed }, [start]), { text: "" });
+  assert.deepEqual(settled({ text: "hola\n\ny algo más", failed }, [start]), { text: "y algo más" });
+  // Edited since: the words are the person's.
+  assert.deepEqual(settled({ text: "hola, Clio", failed }, [start]), { text: "hola, Clio" });
+  // Its turn did not run: the server never takes that id again, so it goes as a new message.
+  const no: ChatEvent = { seq: 2, kind: "error", turn: 1, text: "el juez está apagado", client_ids: ["a"] };
+  assert.deepEqual(settled({ text: "hola", failed }, [start, no]), { text: "hola" });
+  // Another's turn says nothing of it.
+  const same = { text: "hola", failed };
+  assert.equal(settled(same, [{ ...start, client_ids: ["b"] }]), same);
+});
+
+test("words drawn from their turn_start are their message: a turn that waits or fails keeps them once", () => {
+  const start: ChatEvent = { seq: 1, kind: "turn_start", turn: 1, client_ids: ["z"], text: "desde el celular" };
+  const waits = apply([], [start, { seq: 2, kind: "turn_end", turn: 1, outcome: "waiting" }]);
+  assert.deepEqual(shown(apply(waits, [{ ...start, seq: 3, turn: 2 }])), [["person", "desde el celular", 2, false]]);
+  const failed = apply([], [
+    start,
+    { seq: 2, kind: "error", turn: 1, text: "el juez está apagado", client_ids: ["z"] },
+    { seq: 3, kind: "turn_end", turn: 1, outcome: "not_run" },
+  ]);
+  assert.deepEqual(shown(failed)[0], ["person", "desde el celular", 1, true]);
 });
