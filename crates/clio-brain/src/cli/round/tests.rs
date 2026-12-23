@@ -360,7 +360,7 @@ fn a_notice_since_the_last_round_is_given_to_the_next() {
         "backup",
         "needs your attention: last run failed",
     );
-    let data = begin(&root(&d), &d, now + 1000).unwrap();
+    let (data, _) = begin(&root(&d), &d, now + 1000).unwrap();
     assert!(
         data.contains("«backup»") && data.contains("last run failed"),
         "{data}"
@@ -440,6 +440,50 @@ fn a_rounds_outcome_and_what_the_person_is_told() {
     // Clio's own notices are capped.
     let (_, told, _) = settle(&mut st, Err("x".repeat(5000)), ok, now);
     assert_eq!(told[0].1.chars().count(), 300, "{told:?}");
+}
+
+// S-71: a round its judge's silence lost runs again once, ten minutes after it ended, looking since
+// the round before it, so nothing that arrived is missed; the person is told only if that one is
+// lost too. A judge's flag is its word: the next round comes at its hour.
+#[test]
+fn a_round_the_judges_silence_lost_runs_again_once() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let root = root(&d);
+    let cfg = Config::load(&d).unwrap();
+    let (first, now) = (1_800_000_000_000 - 8 * H, 1_800_000_000_000);
+    with_state(&root, |st| st.last_start_ms = Some(first)).unwrap();
+    // One round at `at`, and what came of it; `lost`: its judge did not answer.
+    let round = |at: i64, marks: (bool, bool)| {
+        assert!(is_due(&cfg, &read_state(&root), at), "{at}");
+        let (data, second) = begin(&root, &d, at).unwrap();
+        let next = (!second).then_some(at + AGAIN_MS);
+        let end = with_state(&root, |st| {
+            let said = settle(st, said("```round\nnothing\n```"), marks, at);
+            again(st, said, next)
+        });
+        (data, end.unwrap())
+    };
+    let since = |ms: i64| format!("is new):\n- {}", stamp(ms));
+    let lost = (false, true);
+    let (data, (o, told, _)) = round(now, lost);
+    assert!(data.contains(&since(first)), "{data}");
+    assert_eq!(o, "ended: the judge did not answer; it runs once more");
+    assert!(told.is_empty(), "{told:?}");
+    let soon = now + 10 * 60_000;
+    assert!(!is_due(&cfg, &read_state(&root), soon - 1));
+    assert_eq!(next_ms(&d, now + 60_000), Some(soon));
+    let (data, (o, told, _)) = round(soon, lost);
+    assert!(data.contains(&since(first)), "{data}");
+    assert_eq!(o, "ended: the judge did not answer");
+    assert!(told[0].1.contains("did not answer"), "{told:?}");
+    // Once: the one after comes at its hour, and still looks since the last one that was not lost.
+    assert!(!is_due(&cfg, &read_state(&root), soon + H));
+    let (data, (_, told, _)) = round(soon + 8 * H, (false, false));
+    assert!(data.contains(&since(first)) && told.is_empty(), "{data}");
+    let (data, _) = round(soon + 16 * H, (true, false));
+    assert!(data.contains(&since(soon + 8 * H)), "{data}");
+    assert!(!is_due(&cfg, &read_state(&root), soon + 17 * H));
 }
 
 // A round's notices are shown once, when the next chat opens ("the round at HH:MM: …"), and go

@@ -19,6 +19,7 @@ use clio_jev::{Config as JevConfig, Jev, Local, Process, ToolHint, parse_catalog
 use clio_memory::Origin;
 use clio_memory::setup::model_choice::is_installed;
 use clio_memory::setup::{TEMIS, runtime_library};
+use clio_toolhost::UNWATCHED_JUDGE_TIMEOUT;
 use clio_vault::VaultClient;
 use serde_json::{Value, json};
 
@@ -430,6 +431,10 @@ pub fn judged_for_model(
     judged_with(socket, session, text, source, false)
 }
 
+/// How long the host's judging is waited for: what an unwatched run's judge may take (the host gives
+/// it `UNWATCHED_JUDGE_TIMEOUT` and 2 s more), and room for the answer to come.
+const JUDGE_WAIT: Duration = Duration::from_secs(UNWATCHED_JUDGE_TIMEOUT.as_secs() + 10);
+
 /// `judged_for_model`; `strict`: the host withholds what a missing or silent judge did not read,
 /// which is no word on the text: `None`, as when the host does not answer.
 fn judged_with(
@@ -440,9 +445,7 @@ fn judged_with(
     strict: bool,
 ) -> Option<(String, bool)> {
     let req = json!({"id": "judge", "tool": "judge", "args": {"text": text, "source": source, "strict": strict}, "session": session, "call_id": "judge"});
-    // The host asks the judge every window at once, 5 s for all (more than 16 windows, about
-    // 350 KiB, is not judged): well within this wait.
-    let r = ask_host_for(socket, &req, Duration::from_secs(15)).filter(|r| r["ok"] == true)?;
+    let r = ask_host_for(socket, &req, JUDGE_WAIT).filter(|r| r["ok"] == true)?;
     if strict && r["data"]["judge"] == "unanswered" {
         return None;
     }
@@ -755,6 +758,13 @@ mod tests {
                 clio_toolhost::TextVerdict::Clean
             }
         }
+    }
+
+    // S-71: the brain waits for the host longer than the host waits for the judge of a round, or a
+    // slow judge's answer would come to nobody.
+    #[test]
+    fn the_hosts_judge_is_waited_for_past_its_own_limit() {
+        assert!(JUDGE_WAIT > UNWATCHED_JUDGE_TIMEOUT + Duration::from_secs(2));
     }
 
     // S-82: data read strictly (a wake's note, in an away run's or the open chat's tool host, which
