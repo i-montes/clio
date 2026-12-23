@@ -915,6 +915,52 @@ fn killing_clio_with_sigkill_leaves_no_pi_and_no_toolhost() {
     assert_eq!(v["orphans_left"], json!([]));
 }
 
+// A message from the page that the open terminal took and that was with the model when the terminal
+// was killed (`kill -9`): the page is told it was cut off, and it is never sent again.
+#[test]
+fn a_page_message_the_killed_terminal_had_sent_is_not_sent_again() {
+    if can_run("page_sigkill", true).is_none() {
+        return;
+    }
+    let w = World::new(r#"[{"text":"hello from the fake model"},{"hang":true}]"#);
+    let cfg_path = w.home().join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["mode"] = json!("host");
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+    let chat = w.home().join(".local/share/clio/web/chat");
+    let v = w.pty_with(
+        "page_sigkill",
+        json!({"answer": "hello from the fake model", "page": "manda el correo",
+            "state": chat.join("principal.json"), "log": w._provider.log}),
+        &[("CLIO_JAIL", "off")],
+        &decoy(),
+    );
+    ok(&v, &["opened", "asked", "gone"]);
+    // The next turn of the channel, the page's, finds nothing to send.
+    let o = w.clio(&["away", "web", "principal"]).output().unwrap();
+    assert!(printed(&o).contains("away: busy"), "{}", printed(&o));
+    let log = std::fs::read_to_string(&w._provider.log).unwrap();
+    let asked = log
+        .lines()
+        .filter(|l| l.contains("manda el correo"))
+        .count();
+    assert_eq!(asked, 1, "{log}");
+    let events = std::fs::read_to_string(chat.join("principal.events.jsonl")).unwrap();
+    let last: Vec<Value> = (events.lines().rev().take(2))
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(last[0]["outcome"], "stopped", "{events}");
+    assert_eq!(last[1]["kind"], "error", "{events}");
+    assert!(
+        last[1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("manda el correo"),
+        "{events}"
+    );
+}
+
 // The window closes (the terminal hangs up) or a plain `kill` comes: `clio` used to spin at full
 // speed forever inside the terminal reader, Pi and its toolhost alive under it. Now it leaves
 // through its normal way out within seconds, with the code of the signal.
@@ -974,7 +1020,7 @@ fn opening_a_conversation_a_restart_cut_goes_on_by_itself() {
     let w = World::new_with(&script.to_string(), &["--log-body"]);
     let v = w.pty_with(
         "resume_restart",
-        json!({"answer": "resumed answer"}),
+        json!({"answer": "resumed answer", "log": w._provider.log}),
         &[],
         &decoy(),
     );
@@ -4702,6 +4748,182 @@ fn wake_asks(w: &World) -> usize {
         .count()
 }
 
+/// What the page left for `principal`, `text`, run as its server starts it (`clio away web`).
+fn page_says(w: &World, text: &str) -> std::process::Child {
+    let chat = w.home().join(".local/share/clio/web/chat");
+    std::fs::create_dir_all(&chat).unwrap();
+    let main = clio_toolhost::channels::MAIN;
+    let file = chat.join(format!("{main}.json"));
+    let mut s: Value = std::fs::read_to_string(&file).map_or(json!({}), |t| {
+        serde_json::from_str(&t).expect("the page's state")
+    });
+    s["queue"] = json!([{"client_id": text, "text": text, "at_ms": 1}]);
+    std::fs::write(&file, s.to_string()).unwrap();
+    w.clio(&["away", "web", main])
+        .env("CLIO_JAIL", "off")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+/// What `page_says`' turn printed, once it ended.
+fn page_said(turn: std::process::Child) -> String {
+    let o = turn.wait_with_output().unwrap();
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+/// The runs that go on from another (`meta.previous`).
+fn renewed_runs(w: &World) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(w.home().join(".local/share/clio/runs"))
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            std::fs::read_to_string(e.path().join("meta.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                .is_some_and(|m| m["previous"].is_string())
+        })
+        .map(|e| e.file_name().into_string().unwrap())
+        .collect();
+    out.sort();
+    out
+}
+
+/// A first turn that leaves a checklist open, then `more`.
+fn with_open_list(more: &[Value]) -> Value {
+    let list = json!({"items": [{"text": "uno", "status": "done"},
+        {"text": "dos", "status": "pending"}]});
+    let mut script = vec![
+        json!({"tool_calls": [{"name": "todo_write", "arguments": list}]}),
+        json!({"text": "primera respuesta"}),
+    ];
+    script.extend_from_slice(more);
+    json!(script)
+}
+
+// S-82, S-89, S-90: a conversation renewed from the page takes along what one renewed in the
+// terminal does: its waiting wakes, its open tasks and the open checklist. Renewed but never
+// answered (the terminal asked for it first), it is still the session before, and so are they.
+#[test]
+fn a_conversation_the_page_renews_keeps_its_wakes_its_tasks_and_its_list() {
+    if can_run("page_renews", true).is_none() {
+        return;
+    }
+    let refused = json!({"status": 400, "body": "prompt-capture: no capture for this prompt"});
+    let script = with_open_list(&[refused.clone(), refused, json!({"text": "sigo aquí"})]);
+    let (w, _vault, _jev, id) = wake_world(script, json!({}), "check-build", "mira el build");
+    let data = w.home().join(".local/share/clio");
+    let (wakes, tasks) = (data.join("wakes"), data.join("tasks"));
+    assert_eq!(clio_toolhost::tasks::beside(&wakes), tasks);
+    let task = clio_toolhost::tasks::Task::new(
+        "revisar el build",
+        &id,
+        clio_toolhost::tasks::TaskState::Trabajando,
+        clio_toolhost::tasks::By::Clio,
+    );
+    let task = clio_toolhost::tasks::add(&tasks, task, 1_700_000_000_000).unwrap();
+    let whose = || {
+        let wake = clio_toolhost::wakes::get(&wakes, "w1").unwrap();
+        assert_eq!(wake.state, clio_toolhost::wakes::WakeState::Waiting);
+        let task = clio_toolhost::tasks::get(&tasks, &task.id).unwrap();
+        (wake.run, task.run)
+    };
+    // The terminal wants the renewed session before its first turn.
+    let mut turn = page_says(&w, "hola");
+    while turn.try_wait().unwrap().is_none() {
+        for run in renewed_runs(&w) {
+            let _ = std::fs::write(data.join("runs").join(run).join("person.wants"), "");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let said = page_said(turn);
+    assert!(said.contains("away: busy"), "{said}");
+    assert_eq!(renewed_runs(&w).len(), 1);
+    assert_eq!(whose(), (id.clone(), id.clone()), "nothing was answered");
+    for run in renewed_runs(&w) {
+        std::fs::remove_dir_all(data.join("runs").join(run)).unwrap();
+    }
+    let said = page_said(page_says(&w, "hola"));
+    assert!(said.contains("away: done"), "{said}");
+    let new = renewed_runs(&w);
+    assert_eq!(new.len(), 1, "{new:?}");
+    assert_eq!(whose(), (new[0].clone(), new[0].clone()));
+    let asked = w._provider.requests();
+    let last = asked.last().unwrap()["last_user"].as_str().unwrap();
+    assert!(
+        last.contains("Clio's open checklist: [x] uno · [ ] dos"),
+        "{last}"
+    );
+}
+
+// A conversation the page finds over the cap (half the model's window, as in the terminal) goes on
+// in a new session before its turn, once: the person's words go there with the last turns, the
+// page says so, the old session's summary is asked for, and the next message renews nothing.
+#[test]
+fn the_page_renews_a_conversation_over_the_cap_before_its_turn() {
+    if can_run("page_cap", true).is_none() {
+        return;
+    }
+    // The fake model's window is 128 000 tokens: the cap is 64 000.
+    let script = json!([
+        {"text": "primera respuesta", "usage": [90_000, 10]},
+        {"text": "en la nueva", "usage": [900, 10]},
+        {"text": "nada que guardar", "usage": [10, 2]},
+        {"text": "otra vez", "usage": [900, 10]},
+    ]);
+    let (w, _vault, _jev, id) = wake_world(script, json!({}), "check-build", "mira el build");
+    let data = w.home().join(".local/share/clio");
+    let said = page_said(page_says(&w, "hola"));
+    assert!(said.contains("away: done"), "{said}");
+    let new = renewed_runs(&w);
+    assert_eq!(new.len(), 1, "{new:?}");
+    let wake = clio_toolhost::wakes::get(&data.join("wakes"), "w1").unwrap();
+    assert_eq!(wake.run, new[0]);
+    let users = |n: usize| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let asked = w._provider.requests();
+            if asked.len() >= n || std::time::Instant::now() > until {
+                return asked;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    // The summary of the old session, asked by a `clio close-session` of its own.
+    let asked = users(3);
+    let last = |i: usize| asked[i]["last_user"].as_str().unwrap();
+    assert!(
+        last(1).contains("Clio: primera respuesta") && last(1).contains("hola"),
+        "{}",
+        last(1)
+    );
+    assert!(!last(1).contains("the person closed this session"));
+    assert!(
+        last(2).contains("the person closed this session"),
+        "{}",
+        last(2)
+    );
+    let main = clio_toolhost::channels::MAIN;
+    let events =
+        std::fs::read_to_string(data.join(format!("web/chat/{main}.events.jsonl"))).unwrap();
+    assert!(events.contains("Session renewed"), "{events}");
+    assert!(events.contains("en la nu"), "{events}");
+    let closer = data.join("runs").join(&id).join("closer.pid");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while closer.exists() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let said = page_said(page_says(&w, "sigue"));
+    assert!(said.contains("away: done"), "{said}");
+    assert_eq!(renewed_runs(&w), new, "not twice in a row");
+    assert_eq!(users(4).len(), 4);
+}
+
 // S-82, S-81: a wake that is due when the person has its conversation open is fired by the chat
 // itself, as Clio's own turn, ONCE: the chat says so, the model gets Clio's fixed request with the
 // note after it as data, the wake is fired, and a later look at the wakes (the chat looks every
@@ -4775,8 +4997,9 @@ fn a_due_wake_with_the_chat_open_runs_once_in_the_chat() {
 }
 
 // S-82: a wake's note is read again, strictly, when the wake runs, also in the open chat: with a
-// judge that takes the request and never answers, no model ever sees the note; the wake is dropped
-// as not judged clean, and the chat says so; the conversation is not marked (nothing was read).
+// judge that takes the request and never answers, no model ever sees the note; the chat says why, and
+// the wake waits for another try (the silence is no word on the note); the conversation is not marked
+// (nothing was read).
 #[test]
 fn a_wake_whose_judge_hangs_reaches_no_model() {
     if can_run("wake_judge_hangs", true).is_none() {
@@ -4804,7 +5027,7 @@ fn a_wake_whose_judge_hangs_reaches_no_model() {
     std::fs::write(&cfg_path, cfg.to_string()).unwrap();
     let v = w.pty_with(
         "wake_chat",
-        json!({"answer": "its note was not judged clean"}),
+        json!({"answer": "the judge did not answer"}),
         &[("CLIO_JAIL", "off")],
         &decoy(),
     );
@@ -4819,13 +5042,8 @@ fn a_wake_whose_judge_hangs_reaches_no_model() {
         "{requests:#?}"
     );
     let store = w.home().join(".local/share/clio/wakes");
-    let dropped = clio_toolhost::wakes::get(&store, "w1").unwrap();
-    assert_eq!(
-        dropped.state,
-        clio_toolhost::wakes::WakeState::Dropped {
-            why: "its note was not judged clean".into()
-        }
-    );
+    let wake = clio_toolhost::wakes::get(&store, "w1").unwrap();
+    assert_eq!(wake.state, clio_toolhost::wakes::WakeState::Waiting);
     // Nothing of the note was read: the person's conversation is not marked for it.
     let marks = std::fs::read_to_string(
         w.home()

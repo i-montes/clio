@@ -700,6 +700,12 @@ pub struct SessionCfg {
 pub const CONTEXT_CAP: u64 = 200_000;
 pub const CONTEXT_CAP_RATIO: f64 = 0.5;
 
+/// The tokens a context may hold between turns, in the terminal and on the page alike: `ratio`
+/// (`session.context_cap_ratio`) of the model's `window`, or `CONTEXT_CAP` with none known.
+pub fn context_cap(window: Option<u64>, ratio: f64) -> u64 {
+    window.map_or(CONTEXT_CAP, |w| (w as f64 * ratio).round() as u64)
+}
+
 fn context_cap_ratio() -> f64 {
     CONTEXT_CAP_RATIO
 }

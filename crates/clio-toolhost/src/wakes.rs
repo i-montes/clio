@@ -466,7 +466,7 @@ pub fn settle_as(root: &Path, id: &str, who: &Claimant, s: WakeState) -> Result<
     Ok(())
 }
 
-fn alive(c: &Claimant) -> bool {
+pub fn alive(c: &Claimant) -> bool {
     (c.boot.is_none() || c.boot == crate::grant::boot_id()) && pid_start(c.pid) == Some(c.pid_start)
 }
 
@@ -484,6 +484,9 @@ pub fn me() -> Claimant {
         boot: crate::grant::boot_id(),
     }
 }
+
+/// Why a wake whose claimant is gone is dropped.
+pub const CUT: &str = "it was cut";
 
 /// Wakes claimed by a process that is gone and never settled them (a crash, a stop, a closed
 /// chat): each is dropped as «it was cut» and returned, for the caller to say so. It is never
@@ -504,9 +507,7 @@ pub fn reap_stale_with(root: &Path, alive: &dyn Fn(&Claimant) -> bool) -> Vec<Wa
             && held
             && !claimant(root, &w.id).is_some_and(|c| alive(&c))
         {
-            w.state = WakeState::Dropped {
-                why: "it was cut".into(),
-            };
+            w.state = WakeState::Dropped { why: CUT.into() };
             if save(root, &w).is_ok() {
                 out.push(w);
             }

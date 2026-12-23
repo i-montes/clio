@@ -840,7 +840,7 @@ type Closing = Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>;
 
 /// The summary of a conversation just closed, saved by a `clio close-session` with no terminal
 /// (`child::command`: a session of its own): the person never waits for it.
-fn hand_summary(reference: &str) {
+pub(crate) fn hand_summary(reference: &str) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
@@ -1645,9 +1645,9 @@ fn history_page(d: &Dirs, file: String, before: Option<usize>) -> app::Page {
 /// Renews the open session of chat `seq` (`Cmd::Rotate`): the same conversation goes on in a new
 /// session (`Target::Next`) that carries what `carry::carry` gives; the old one closes as when
 /// the person leaves it (its summary is handed to `clio close-session`) and keeps its marks, its
-/// run and what waits in it. Its waiting wakes go along, but after a late flag. Nothing changes
-/// while something of the old one waits for the person (`NOT_NOW`), but after a late flag, which
-/// leaves that in `clio pending`; nor if the chat moved on meanwhile.
+/// run and what waits in it. Its waiting wakes go along (`LocalSource::open`), but after a late
+/// flag. Nothing changes while something of the old one waits for the person (`NOT_NOW`), but
+/// after a late flag, which leaves that in `clio pending`; nor if the chat moved on meanwhile.
 fn rotate_session(
     d: &Dirs,
     sources: &[Box<dyn SessionSource>],
@@ -1707,19 +1707,6 @@ fn rotate_session(
     });
     info.notes
         .insert(0, app::rotated_note(why, connector, &model, &old_id));
-    if !late
-        && let Err(e) = clio_toolhost::wakes::rebind(
-            &super::away::wakes_dir(d),
-            &old_id,
-            &opened.id,
-            &opened.id,
-        )
-    {
-        info.notes.push(crate::tr!(
-            "los despertares se quedaron en la sesión anterior: {e}",
-            "the wakes stayed with the earlier session: {e}"
-        ));
-    }
     Ok(Box::new(info))
 }
 
@@ -1766,8 +1753,8 @@ impl Ctx {
         let _ = self.tx.send(Input::Bg(b));
     }
 
-    /// A turn of the open chat with `text` (empty: one Clio starts); `wake`: the wake it is the
-    /// turn of, settled when it ends; `web`: what it took from the page for its channel. A turn in
+    /// A turn of the open chat with `text` (empty: one Clio starts); `wake`: the wake or the round's
+    /// news it is the turn of, settled when it ends; `web`: what it took from the page for its channel. A turn in
     /// a channel's conversation writes its events for the page, as the page's own turn does.
     fn chat_send(
         &self,
@@ -1776,6 +1763,9 @@ impl Ctx {
         web: Option<(String, super::web::chat::Taken)>,
     ) {
         let Some((session, id)) = self.current_chat_id() else {
+            if let Some((key, t)) = web {
+                super::web::chat::put_back(&self.dirs, &key, t);
+            }
             self.send(Bg::Done(Err(words::pick(
                 "no hay ninguna sesión abierta",
                 "no session is open",
@@ -1807,7 +1797,9 @@ impl Ctx {
                     }
                 };
                 let scrub = super::debug::scrubber(d);
+                let mut began = false;
                 let mut forward = |e: &clio_brain::pi::rpc::Event| {
+                    began = true;
                     let _ = tx.send(Input::Bg(Bg::ChatEvent(e.clone())));
                     if let Some((key, _)) = &web
                         && let Some(v) = page::event_of(e, &scrub)
@@ -1830,7 +1822,11 @@ impl Ctx {
                     w.start();
                 }
                 let mut run = || session.run_prompt(&text, &cancel, &mut forward);
-                let result = match &web {
+                // The page's message is kept as sent before it goes: it never goes twice.
+                let kept = web.as_ref().map_or(Ok(()), |(k, t)| page::sent(d, k, t));
+                let unsent = kept.is_err();
+                let kept = kept.map_err(clio_brain::pi::PiError::Io);
+                let result = kept.and_then(|()| match &web {
                     // Cut here, by this turn's own `cancel`: never the next one's.
                     Some((key, t)) => {
                         let cut = || {
@@ -1840,7 +1836,7 @@ impl Ctx {
                         page::stoppable(d, (key, t.turn), cut, run)
                     }
                     None => run(),
-                };
+                });
                 let stopped = match &result {
                     Ok(s) => s.aborted && cancel.is_cancelled(),
                     Err(e) => matches!(e, clio_brain::pi::PiError::Cancelled),
@@ -1854,6 +1850,8 @@ impl Ctx {
                     // is an error to read; a `prompt-capture:` one renews the session here and the
                     // words go again in the new one, as a turn of their own.
                     let o = match &result {
+                        // Stopped before anything came of the page's words: not sent.
+                        Err(_) if stopped && !began && !t.queued.is_empty() => super::away::unsent(),
                         _ if stopped => super::away::Outcome::Stopped(
                             words::pick("detuviste el turno", "you stopped the turn").into(),
                         ),
@@ -1862,6 +1860,9 @@ impl Ctx {
                             super::away::Outcome::Failed(clio_brain::pi::round::cap(&why, 300))
                         }
                         Ok(_) => super::away::Outcome::Done,
+                        Err(_) if unsent => super::away::Outcome::Busy,
+                        // It had begun: not a message to send again.
+                        Err(e) if began => super::away::Outcome::Failed(e.clone()),
                         Err(e) => super::away::Outcome::NotRun(e.clone()),
                     };
                     let stuck = matches!(&result, Ok(s) if s.errors.iter().any(|e| super::chat::local::stuck(e)));
@@ -1875,7 +1876,10 @@ impl Ctx {
                 }
                 // A wake's turn ended: fired, given back to wait, or dropped (said here).
                 if let Some(w) = wake {
-                    let ran = result.as_ref().map(|_| ()).map_err(String::as_str);
+                    let ran = match &result {
+                        Ok(s) if super::away::unanswered(s) => Err(super::away::MODEL_FAILED),
+                        r => r.as_ref().map(|_| ()).map_err(String::as_str),
+                    };
                     if let Some(n) = w.end(ran, crate::cli::now_ms()) {
                         let _ = tx.send(Input::Bg(Bg::WakeFired {
                             notes: vec![n],
@@ -2440,7 +2444,7 @@ impl Ctx {
                 );
                 self.spawn(
                     move |d, _| match super::away::ready(d, &of) {
-                        Ok(()) => super::round::peek_notices(d),
+                        Ok(()) => super::away::news_now(d, crate::cli::now_ms()),
                         Err(_) => 0,
                     },
                     move |r| Bg::NewsDue {
@@ -2465,13 +2469,14 @@ impl Ctx {
             // The tool host told the turn is Clio's own before the findings go, then the turn; the
             // chat says what she acts on, or is idle again (`Bg::WakeFired` carries both).
             Cmd::ChatNews { run } => {
-                let (started, notes) = self.current_chat().map_or((false, vec![]), |s| {
+                let (turn, notes) = self.current_chat().map_or((None, vec![]), |s| {
                     let d = &self.dirs;
                     super::away::chat_news(d, &run, &|r| super::away::ready(d, r), &*s)
                 });
+                let started = turn.is_some();
                 self.send(Bg::WakeFired { notes, started });
                 if started {
-                    self.chat_send(String::new(), None, None);
+                    self.chat_send(String::new(), turn, None);
                 }
             }
             Cmd::Wakes(args) => self.spawn(

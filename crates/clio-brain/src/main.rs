@@ -255,6 +255,7 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
     }
     let dirs = Dirs::from_env()?;
     cli::words::init(&dirs);
+    debug::log_panics(&dirs, &cmd);
     match cmd.as_str() {
         "init" => {
             args.rest()?;

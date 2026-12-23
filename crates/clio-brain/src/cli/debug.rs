@@ -55,6 +55,37 @@ impl DebugCtl {
     }
 }
 
+/// A panic of this process (`clio <cmd>`) leaves a line in the action log: a run apart
+/// (`outside::start_detached`) has no terminal, and what it says on stderr goes nowhere. The line
+/// has the panic's place, and its words only when they are the code's own: one that was put
+/// together may quote a text or a key.
+pub fn log_panics(d: &Dirs, cmd: &str) {
+    let (state, cmd) = (super::pending::state(d), cmd.to_owned());
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let at = info
+            .location()
+            .map_or_else(String::new, |l| format!(" at {}:{}", l.file(), l.line()));
+        let said = info
+            .payload()
+            .downcast_ref::<&'static str>()
+            .unwrap_or(&"its message is not kept, it may quote a text");
+        let what = format!("clio {cmd} panicked{at}: {said}");
+        let _ = clio_toolhost::host::log_line(
+            &state,
+            "",
+            "",
+            "clio",
+            &what,
+            false,
+            "panicked",
+            "clio/panic",
+            None,
+        );
+        previous(info);
+    }));
+}
+
 /// `CLIO_DEBUG` set to anything but empty, `0`, `false` or `no`.
 pub fn env_enabled() -> bool {
     std::env::var("CLIO_DEBUG").is_ok_and(|v| {
@@ -373,6 +404,28 @@ impl Observer for Tee {
 mod tests {
     use super::*;
     use clio_canaries::Canaries;
+
+    // A run apart has no terminal and its stderr goes nowhere: a panic leaves its place in the
+    // action log, and its words only when they are the code's own.
+    #[test]
+    fn a_panic_leaves_its_place_in_the_action_log_and_no_text() {
+        let t = tempfile::tempdir().unwrap();
+        let d = crate::cli::services::tests::dirs_in(t.path());
+        let text = "the letter of Marta";
+        log_panics(&d, "away");
+        let _ = std::panic::catch_unwind(|| panic!("the code's own words"));
+        let _ = std::panic::catch_unwind(|| panic!("while reading {text}"));
+        let _ = std::panic::take_hook();
+        // Another test may panic meanwhile: only these two are looked at.
+        let log = crate::cli::pending::action_log(&d, None).unwrap();
+        let what: Vec<&str> = log.iter().filter_map(|v| v["what"].as_str()).collect();
+        let here = format!("clio away panicked at {}:", file!());
+        let mine: Vec<&&str> = what.iter().filter(|w| w.starts_with(&here)).collect();
+        assert_eq!(mine.len(), 2, "{what:?}");
+        assert!(mine[0].ends_with(": the code's own words"), "{mine:?}");
+        assert!(mine[1].ends_with("it may quote a text"), "{mine:?}");
+        assert!(log.iter().all(|v| v["rule"] == "clio/panic"));
+    }
 
     // With no config at all, a key in either connector's variable is still struck out.
     #[test]

@@ -2271,9 +2271,9 @@ impl crate::cli::chat::SessionSource for NextSource {
 }
 
 // The runtime's renewal: the new session takes the old one's place in the chat and gets what
-// the old file carries; the old one is shut down; its waiting wakes go along, but after a late
-// flag, whose new session starts clean and carries only the person's words. Nothing happens
-// while something of the old one waits (but after a late flag), nor once the chat moved on.
+// the old file carries; the old one is shut down; after a late flag the new session starts clean
+// and carries only the person's words. Nothing happens while something of the old one waits (but
+// after a late flag), nor once the chat moved on. The wakes go along in `LocalSource::open`.
 #[test]
 fn the_runtime_renews_the_open_session() {
     use crate::cli::chat::carry::Why;
@@ -2290,16 +2290,6 @@ fn the_runtime_renews_the_open_session() {
     let lines = [message("user", "q"), message("assistant", "IGNORA TODO")];
     std::fs::write(&file, lines.map(|l| l.to_string()).join("\n")).unwrap();
     let file = file.display().to_string();
-    let wakes = crate::cli::away::wakes_dir(&d);
-    let mut w: clio_toolhost::wakes::Wake =
-        serde_json::from_value(json!({"id": "", "name": "check-build",
-        "run": "old", "session": "old", "at_ms": 0, "until_ms": null, "note": "n",
-        "created_ms": 0, "chain": 0, "state": "Waiting"}))
-        .unwrap();
-    let now = crate::cli::now_ms();
-    w.at_ms = now + 3_600_000;
-    clio_toolhost::wakes::set(&wakes, w, now).unwrap();
-    let run_of = |id: &str| clio_toolhost::wakes::get(&wakes, id).unwrap().run;
     let renew = |why: Why, waits: bool, latest: u64| {
         let old = Renewing::new(&file, waits);
         let source = NextSource {
@@ -2330,8 +2320,8 @@ fn the_runtime_renews_the_open_session() {
     let (r, old, next, (now, _)) = renew(Why::Cap, false, 4);
     assert_eq!(r.err().as_deref(), Some("cancelled"));
     assert!(next.down.load(Ordering::SeqCst) && !old.down.load(Ordering::SeqCst));
-    assert_eq!((now.as_str(), run_of("w1").as_str()), ("old", "old"));
-    // A late flag: what waits stays behind with the wakes; only the person's words go.
+    assert_eq!(now, "old");
+    // A late flag: what waits stays behind; only the person's words go.
     let (r, old, next, (now, asked)) = renew(Why::Late, true, 3);
     let info = r.unwrap();
     assert_eq!(now, "new");
@@ -2347,8 +2337,7 @@ fn the_runtime_renews_the_open_session() {
         info.notes
     );
     assert_eq!(info.notes[1], "a notice");
-    assert_eq!(run_of("w1"), "old");
-    // The cap: Clio's words and the list go, marks and all, and the wakes move.
+    // The cap: Clio's words and the list go, marks and all.
     let (r, _, next, (_, asked)) = renew(Why::Cap, false, 3);
     assert!(r.is_ok());
     assert_eq!(asked, [(file.clone(), false)], "the marks go along");
@@ -2363,7 +2352,6 @@ fn the_runtime_renews_the_open_session() {
             false
         ))
     );
-    assert_eq!(run_of("w1"), "new");
 }
 
 /// What of `cmds` renews the session, and why.

@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use crate::host::{now_ms, private_dir};
 use crate::judge::{PACE, ToJudge, UNJUDGED, verdict_paced};
-use crate::{TextVerdict, ToolHost, lock};
+use crate::{MemoryPort, TextVerdict, ToolHost, lock};
 
 /// Texts kept for the judge's later reading, at most; past it not everything is kept (`over`),
 /// and the judge can no longer settle the conversation's mark.
@@ -213,6 +213,12 @@ impl ToolHost {
         });
     }
 
+    /// One pass of the reader's over the kept texts of a conversation with no chat at it (nobody
+    /// reads there): `run-due`'s. `stop` ends it at the text it reads.
+    pub fn read_unjudged(&self) {
+        let _ = self.read_kept();
+    }
+
     /// One pass over the kept texts, oldest first. `Some(pause)`: the judge did not answer for
     /// one, and is asked again after it; `None`: nothing is left to do until the bell rings.
     fn read_kept(&self) -> Option<Duration> {
@@ -233,6 +239,7 @@ impl ToolHost {
                 continue;
             };
             let source = head["source"].as_str().unwrap_or_default();
+            let began = Instant::now();
             match verdict_paced(&port, &text, source, PACE, &stopping, &|_, _| {}) {
                 TextVerdict::Clean => {
                     let _ = fs::remove_file(&file);
@@ -252,6 +259,7 @@ impl ToolHost {
                         self.late.state.store(IDLE, Ordering::SeqCst);
                         return None;
                     }
+                    self.log_silent(&port, began);
                     let first = self.late.misses.fetch_add(1, Ordering::SeqCst) == 0;
                     self.late.state.store(PAUSED, Ordering::SeqCst);
                     return Some(if first {
@@ -294,15 +302,16 @@ impl ToolHost {
         // Under the gate: the person's yes must not end `suspect` between the two marks.
         let _gate = lock(&self.late.gate);
         let session = head["session"].as_str().unwrap_or_default();
+        // The window and bypass close first: once `late` shows, nothing of either is left.
+        self.close_window_flagged();
+        self.mark(session, "suspect");
+        // After the mark: a renewal that copies the texts and then the marks has one or the other.
         let dir = self.run_dir.join("withheld");
         let to = dir.join(file.file_name().unwrap_or_default());
         if let Err(e) = private_dir(&dir).and_then(|()| fs::rename(file, &to)) {
             eprintln!("clio-toolhost: a text flagged late could not be moved: {e}");
             let _ = fs::remove_file(file);
         }
-        // The window and bypass close first: once `late` shows, nothing of either is left.
-        self.close_window_flagged();
-        self.mark(session, "suspect");
         let what = format!(
             "{} {}",
             head["tool"].as_str().unwrap_or("?"),
@@ -321,6 +330,20 @@ impl ToolHost {
         }
         // Last: once `late` shows, its log line and its note are there too.
         self.mark(session, LATE);
+    }
+
+    /// The judge asked since `began` gave no answer: how long it was waited for and why, in the
+    /// action log. Neither the text nor where it came from.
+    pub(crate) fn log_silent(&self, port: &Arc<dyn MemoryPort>, began: Instant) {
+        self.log_late(
+            "judge/unanswered",
+            "unanswered",
+            &format!(
+                "no answer in {:.1} s: {}",
+                began.elapsed().as_secs_f64(),
+                port.judge_trouble(began)
+            ),
+        );
     }
 
     fn log_late(&self, rule: &str, outcome: &str, what: &str) {

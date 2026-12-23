@@ -176,6 +176,24 @@ pub fn previous_of(d: &Dirs, file: &str) -> Option<String> {
         .then_some(previous)
 }
 
+/// The run of the session that the one `target` starts goes on from (`previous`, its run's
+/// `meta.previous`), whoever renewed it (the terminal, the page): its waiting wakes and open tasks
+/// go along. `None` after a late flag (`clean`): they stay behind, marked.
+fn goes_on_from(d: &Dirs, target: &Target, previous: Option<&str>) -> Option<String> {
+    if matches!(
+        target,
+        Target::Existing { .. } | Target::Next { clean: true, .. }
+    ) {
+        return None;
+    }
+    let previous = previous?;
+    list_sessions(&crate::cli::pi::paths(d).sessions_dir())
+        .sessions
+        .into_iter()
+        .find(|s| s.path.display().to_string() == previous)
+        .map(|s| s.id)
+}
+
 /// A message a renewal sent again (`stuck`: the model refused the old session) shows once, where
 /// it was answered: in `entries`, the last page of session `file`, the person's messages at its
 /// end (past the model's empty replies) with the same words as the first of the session renewed
@@ -567,7 +585,8 @@ impl LocalSource {
     /// The run of a renewed conversation's next session (`Target::Next`): `previous` must be a
     /// listed host-mode session of Clio's; its run is written in the new run's `meta.previous`.
     /// Unless `clean`, the old session's marks are the new one's from its start (its
-    /// `tainted.json`, which the tool host reads): a mark that cannot be copied opens nothing.
+    /// `tainted.json`, which the tool host reads), with the texts the judge has yet to read, so it
+    /// can still end `unjudged`: a mark that cannot be copied opens nothing.
     /// The new run's id, and the old one's.
     pub(crate) fn next_run(&self, previous: &str, clean: bool) -> Result<(String, String), String> {
         let d = &*self.dirs;
@@ -591,10 +610,13 @@ impl LocalSource {
             .ok()
             .and_then(|o| o.channel);
         runs::write_json(&meta, &m)?;
-        let marks = d.runs.join(&s.id).join("toolhost/tainted.json");
+        let old = d.runs.join(&s.id).join("toolhost");
+        let marks = old.join("tainted.json");
         if !clean && marks.exists() {
-            let text = std::fs::read(&marks).map_err(text)?;
             crate::cli::mkdir_private(&run.join("toolhost"))?;
+            // Before the marks: a text flagged meanwhile is in one or in the other.
+            copy_unjudged(&old.join("unjudged"), &run.join("toolhost/unjudged"), &id)?;
+            let text = std::fs::read(&marks).map_err(text)?;
             crate::cli::write_private(&run.join("toolhost/tainted.json"), &text)?;
         }
         Ok((id, s.id.clone()))
@@ -1047,12 +1069,24 @@ impl SessionSource for LocalSource {
         {
             usage::save_pi_models(d, c.provider, &usage::pi_models_of(&v, c.pi_provider));
         }
+        // Last: nothing fails to open past here.
+        let previous = meta.as_ref().and_then(|m| m.previous.as_deref());
+        let from = goes_on_from(d, target, previous);
+        if let Some(from) = &from
+            && let Err(e) = clio_toolhost::wakes::rebind(&wakes, from, &id, &id)
+        {
+            notes.push(crate::tr!(
+                "los despertares se quedaron en la sesión anterior: {e}",
+                "the wakes stayed with the earlier session: {e}"
+            ));
+        }
         let s = ChatSession {
             pi,
             toolhost,
             dirs: self.dirs.clone(),
             run_dir: run_dir.clone(),
             session_file,
+            from,
             lock: Mutex::new(Some(lock)),
             down: Mutex::new(false),
             budget: self.budget(&cfg, host),
@@ -1268,6 +1302,8 @@ struct ChatSession {
     run_dir: PathBuf,
     /// Pi's file of the session, sealed when it closes.
     session_file: Option<PathBuf>,
+    /// The run it took the wakes and tasks of (`goes_on_from`).
+    from: Option<String>,
     /// The run folder's lock, held until the session is shut down (`hold`).
     lock: Mutex<Option<std::fs::File>>,
     down: Mutex<bool>,
@@ -3512,6 +3548,11 @@ impl Session for ChatSession {
                 .is_some_and(|a| a.iter().any(is_taint));
         let all = entries["entries"].as_array().map_or(&[][..], Vec::as_slice);
         stats.usage = self.ledger.session(all);
+        if let Some(c) = &mut stats.context {
+            c.tokens = c
+                .tokens
+                .map(|t| t.max(crate::cli::tui::chat::last_charged(&entries).unwrap_or(0)));
+        }
         let masked = masked_total(all);
         let egress_denied = self
             .pi
@@ -3628,6 +3669,18 @@ impl Session for ChatSession {
             // Reaped, so nothing more reaches the file before it is sealed.
             self.pi.client.shutdown();
             self.toolhost.stop();
+            // Never answered, so Pi wrote no file: the conversation is still the session before.
+            if let Some(from) = &self.from
+                && self.session_file.as_ref().is_some_and(|f| !f.exists())
+                && let Err(e) = clio_toolhost::wakes::rebind(
+                    &crate::cli::away::wakes_dir(&self.dirs),
+                    &self.id,
+                    from,
+                    from,
+                )
+            {
+                eprintln!("clio: {e}");
+            }
             seal(&self.dirs, &self.run_dir, self.session_file.as_deref());
             // Released here, not when the last handle goes: the same conversation may reopen now.
             locked(&self.lock).take();
@@ -3639,6 +3692,32 @@ impl Drop for ChatSession {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+/// The texts of `from` the judge did not answer for (`late`), copied to `to` as read by `session`:
+/// a flag that comes late marks the session its head names. One that cannot be read (the old
+/// session's reader took it just now) leaves `over`: the judge cannot end the mark for a text the
+/// new session does not have.
+fn copy_unjudged(from: &Path, to: &Path, session: &str) -> Result<(), String> {
+    let Ok(files) = std::fs::read_dir(from) else {
+        return Ok(());
+    };
+    crate::cli::mkdir_private(to)?;
+    for f in files.flatten() {
+        let kept = std::fs::read_to_string(f.path()).ok().and_then(|all| {
+            let (head, text) = all.split_once('\n')?;
+            let mut head: Value = serde_json::from_str(head).ok()?;
+            head.as_object_mut()?
+                .insert("session".into(), session.into());
+            Some(format!("{head}\n{text}"))
+        });
+        match kept {
+            Some(t) => crate::cli::write_private(&to.join(f.file_name()), t.as_bytes())?,
+            // `over` itself too.
+            None => crate::cli::write_private(&to.join("over"), b"")?,
+        }
+    }
+    Ok(())
 }
 
 /// What `open` says when another `clio` holds the conversation.
@@ -3697,7 +3776,8 @@ fn hold_yielding(
                 if why.is_some() {
                     crate::cli::away::withdraw_ask(run_dir);
                 }
-                return Ok((f, why));
+                // The judge reading what it left unread is no work of hers that stopped.
+                return Ok((f, why.filter(|w| w != crate::cli::away::READ)));
             }
             Err(e) if e == OPEN_ELSEWHERE => {
                 let working = crate::cli::away::working_in(d, run);
@@ -7465,6 +7545,7 @@ pub(crate) mod tests {
         assert_eq!(meta.previous, Some(file("a.jsonl")));
         let copied = d.runs.join(&id).join("toolhost/tainted.json");
         assert_eq!(std::fs::read_to_string(&copied).unwrap(), marks);
+        assert!(!d.runs.join(&id).join("toolhost/unjudged").exists());
         // Pi writes the new session's file; the old one is written after it (its summary).
         plant(&sessions, "b.jsonl", &id, &home);
         for (n, f) in ["b", "a"].iter().enumerate() {
@@ -7483,6 +7564,22 @@ pub(crate) mod tests {
         assert_eq!(host.last(&home), Some(file("b.jsonl")));
         assert_eq!(previous_of(&d, &file("b.jsonl")), Some(file("a.jsonl")));
         assert_eq!(previous_of(&d, &file("a.jsonl")), None);
+        // Its wakes and tasks go along whoever renewed it (the terminal, the page), but after a
+        // late flag; a session opened again takes nothing.
+        let from = |t: &Target| goes_on_from(&d, t, Some(&file("a.jsonl")));
+        let next = |clean: bool| Target::Next {
+            previous: file("a.jsonl"),
+            clean,
+        };
+        let old = Some("20261101-aaaa".to_owned());
+        assert_eq!(from(&next(false)), old);
+        assert_eq!(from(&Target::First { id: id.clone() }), old);
+        assert_eq!(from(&next(true)), None);
+        let again = Target::Existing {
+            reference: file("b.jsonl"),
+        };
+        assert_eq!(from(&again), None);
+        assert_eq!(goes_on_from(&d, &Target::First { id }, None), None);
         // A late renewal starts unmarked: only the person's words go to it.
         let (clean, _) = src.next_run(&file("b.jsonl"), true).unwrap();
         assert!(!d.runs.join(&clean).join("toolhost/tainted.json").exists());
@@ -7498,6 +7595,44 @@ pub(crate) mod tests {
         let e = src.next_run(&file("c.jsonl"), false).unwrap_err();
         assert!(e.contains("only a host-mode conversation"), "{e}");
         assert!(src.next_run(&file("z.jsonl"), false).is_err());
+    }
+
+    // S-72: a renewal takes the texts the judge has yet to read with the mark, so the judge can still
+    // end it in the new session; a text that cannot be copied leaves the mark to the person.
+    #[test]
+    fn a_renewal_takes_the_texts_the_judge_has_yet_to_read() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().canonicalize().unwrap();
+        let (src, sessions) = local_source(&home);
+        let d = (*src.dirs).clone();
+        let old = d.runs.join("20261101-aaaa/toolhost");
+        std::fs::create_dir_all(old.join("unjudged")).unwrap();
+        let meta = json!({"id": "20261101-aaaa", "workspace": home, "instruction": "x",
+            "created_ms": 0, "host": true});
+        std::fs::write(old.join("../meta.json"), meta.to_string()).unwrap();
+        plant(&sessions, "a.jsonl", "20261101-aaaa", &home);
+        std::fs::write(old.join("tainted.json"), r#"{"sources":["unjudged"]}"#).unwrap();
+        std::fs::write(
+            old.join("unjudged/1-0.txt"),
+            "{\"session\":\"20261101-aaaa\"}\nthe build is green",
+        )
+        .unwrap();
+        let renewed = || {
+            let file = sessions.join("a.jsonl").display().to_string();
+            let (id, _) = src.next_run(&file, false).unwrap();
+            let copy = d.runs.join(&id).join("toolhost/unjudged/1-0.txt");
+            // As read by the new session: a flag that comes late marks that one.
+            assert_eq!(
+                std::fs::read_to_string(copy).unwrap(),
+                format!("{{\"session\":\"{id}\"}}\nthe build is green")
+            );
+            crate::cli::pending::marks_of(&d, &id)
+        };
+        let m = renewed();
+        assert!(m.silent && !m.over && m.unjudged == 1, "{m:?}");
+        // Not a file that can be read.
+        std::fs::create_dir(old.join("unjudged/2-0.txt")).unwrap();
+        assert!(renewed().over);
     }
 
     // A session file is Pi's to write: reopened, it must be as Clio left it when it closed. A run
@@ -7728,34 +7863,37 @@ pub(crate) mod tests {
     const LONG: std::time::Duration = std::time::Duration::from_secs(20);
 
     // S-81: the person opens a conversation away holds: the chat asks for it (`person.wants`),
-    // asks again while it waits, and opens once away lets go.
+    // asks again while it waits, and opens once away lets go. The judge's reading (S-72) lets go the
+    // same way, and there is no work of Clio's to say it stopped.
     #[test]
     fn the_chat_asks_away_to_yield_and_opens() {
-        let t = tempfile::tempdir().unwrap();
-        let (d, dir) = away_dirs(t.path(), "r1");
-        away_working(&d, "r1", "resume");
-        let held = hold(&dir).unwrap();
-        let asked = dir.join(crate::cli::away::PERSON_WANTS);
-        // Away looks for the ask, and lets go of the conversation once it is there.
-        let away = std::thread::spawn({
-            let asked = asked.clone();
-            move || {
-                let mut seen = false;
-                for _ in 0..500 {
-                    if asked.exists() {
-                        seen = true;
-                        break;
+        for (doing, said) in [("resume", Some("resume")), (crate::cli::away::READ, None)] {
+            let t = tempfile::tempdir().unwrap();
+            let (d, dir) = away_dirs(t.path(), "r1");
+            away_working(&d, "r1", doing);
+            let held = hold(&dir).unwrap();
+            let asked = dir.join(crate::cli::away::PERSON_WANTS);
+            // Away looks for the ask, and lets go of the conversation once it is there.
+            let away = std::thread::spawn({
+                let asked = asked.clone();
+                move || {
+                    let mut seen = false;
+                    for _ in 0..500 {
+                        if asked.exists() {
+                            seen = true;
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    drop(held);
+                    seen
                 }
-                drop(held);
-                seen
-            }
-        });
-        let (_lock, why) = hold_yielding(&d, &dir, "r1", (STEP, LONG)).unwrap();
-        assert!(away.join().unwrap(), "away saw the ask before it let go");
-        assert_eq!(why.as_deref(), Some("resume"));
-        assert!(!asked.exists(), "the ask is withdrawn once the chat has it");
+            });
+            let (_lock, why) = hold_yielding(&d, &dir, "r1", (STEP, LONG)).unwrap();
+            assert!(away.join().unwrap(), "away saw the ask before it let go");
+            assert_eq!(why.as_deref(), said);
+            assert!(!asked.exists(), "the ask is withdrawn once the chat has it");
+        }
     }
 
     // S-81: away that does not let go within the wait: the error says how to stop it, and the ask

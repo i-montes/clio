@@ -912,11 +912,15 @@ elif scenario == "resume_restart":
     send(fd, ENTER)
     out["working"] = wait_screen(fd, "working", 30)
     end = time.time() + 15
-    while time.time() < end and not marks():
+    # The model has it too: it hangs in this turn, not in the one that resumes.
+    while time.time() < end and not (marks() and "algo lento" in open(cfg["log"]).read()):
         pump(fd)
     os.kill(pid, signal.SIGSTOP)
     for p, _ in pi_procs():
-        os.kill(p, signal.SIGKILL)
+        try:
+            os.kill(p, signal.SIGKILL)
+        except ProcessLookupError:
+            pass  # it exited on its own after it was listed
     os.kill(pid, signal.SIGTERM)
     os.kill(pid, signal.SIGCONT)
     out["code1"] = wait_exit(fd, pid, 15)
@@ -981,6 +985,22 @@ elif scenario == "sigkill":
     os.waitpid(pid, 0)
     out["orphans_gone"] = gone(30)
     out["orphans_left"] = pi_procs()
+elif scenario == "page_sigkill":
+    # The page leaves a message (its state file, as its server writes it) for the channel this chat
+    # has open: the chat takes it, and is killed once the model has it (the fake provider's log).
+    out["opened"] = open_new_chat(fd) and ask(fd, "hola", cfg["answer"]) and idle(fd)
+    with open(cfg["state"]) as f:
+        state = json.load(f)
+    state["queue"] = [{"client_id": "c1", "text": cfg["page"], "at_ms": 1}]
+    with open(cfg["state"], "w") as f:
+        json.dump(state, f)
+    end = time.time() + 30
+    while time.time() < end and cfg["page"] not in open(cfg["log"]).read():
+        pump(fd)
+    out["asked"] = cfg["page"] in open(cfg["log"]).read()
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    out["gone"] = gone(30)
 elif scenario in ("hangup", "sigterm"):
     # The terminal goes away (its window closes: the master side is closed), or a plain `kill`:
     # `clio` leaves through its normal way out within seconds, and takes Pi and its toolhost.

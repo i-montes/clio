@@ -293,10 +293,10 @@ const fixed: Record<string, unknown> = {
   },
 };
 
-const notices: { channel: string; name: string; text: string }[] = [];
+const notices: { channel: string; name: string; text: string; alert: boolean }[] = [];
 Object.assign(globalThis, {
-  notice: (channel: string, text: string) =>
-    notices.push({ channel, name: channels.find((c) => c.key === channel)?.name ?? "Clio", text }),
+  notice: (channel: string, text: string, alert = false) =>
+    notices.push({ channel, name: channels.find((c) => c.key === channel)?.name ?? "Clio", text, alert }),
 });
 
 /** The files sent, by upload and by name: their bytes. */
