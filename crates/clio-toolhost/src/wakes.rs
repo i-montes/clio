@@ -466,7 +466,7 @@ pub fn settle_as(root: &Path, id: &str, who: &Claimant, s: WakeState) -> Result<
     Ok(())
 }
 
-fn alive(c: &Claimant) -> bool {
+pub fn alive(c: &Claimant) -> bool {
     (c.boot.is_none() || c.boot == crate::grant::boot_id()) && pid_start(c.pid) == Some(c.pid_start)
 }
 

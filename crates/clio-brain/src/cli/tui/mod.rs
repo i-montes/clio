@@ -1763,6 +1763,9 @@ impl Ctx {
         web: Option<(String, super::web::chat::Taken)>,
     ) {
         let Some((session, id)) = self.current_chat_id() else {
+            if let Some((key, t)) = web {
+                super::web::chat::put_back(&self.dirs, &key, t);
+            }
             self.send(Bg::Done(Err(words::pick(
                 "no hay ninguna sesión abierta",
                 "no session is open",
@@ -1794,7 +1797,9 @@ impl Ctx {
                     }
                 };
                 let scrub = super::debug::scrubber(d);
+                let mut began = false;
                 let mut forward = |e: &clio_brain::pi::rpc::Event| {
+                    began = true;
                     let _ = tx.send(Input::Bg(Bg::ChatEvent(e.clone())));
                     if let Some((key, _)) = &web
                         && let Some(v) = page::event_of(e, &scrub)
@@ -1817,7 +1822,11 @@ impl Ctx {
                     w.start();
                 }
                 let mut run = || session.run_prompt(&text, &cancel, &mut forward);
-                let result = match &web {
+                // The page's message is kept as sent before it goes: it never goes twice.
+                let kept = web.as_ref().map_or(Ok(()), |(k, t)| page::sent(d, k, t));
+                let unsent = kept.is_err();
+                let kept = kept.map_err(clio_brain::pi::PiError::Io);
+                let result = kept.and_then(|()| match &web {
                     // Cut here, by this turn's own `cancel`: never the next one's.
                     Some((key, t)) => {
                         let cut = || {
@@ -1827,7 +1836,7 @@ impl Ctx {
                         page::stoppable(d, (key, t.turn), cut, run)
                     }
                     None => run(),
-                };
+                });
                 let stopped = match &result {
                     Ok(s) => s.aborted && cancel.is_cancelled(),
                     Err(e) => matches!(e, clio_brain::pi::PiError::Cancelled),
@@ -1841,6 +1850,8 @@ impl Ctx {
                     // is an error to read; a `prompt-capture:` one renews the session here and the
                     // words go again in the new one, as a turn of their own.
                     let o = match &result {
+                        // Stopped before anything came of the page's words: not sent.
+                        Err(_) if stopped && !began && !t.queued.is_empty() => super::away::unsent(),
                         _ if stopped => super::away::Outcome::Stopped(
                             words::pick("detuviste el turno", "you stopped the turn").into(),
                         ),
@@ -1849,6 +1860,9 @@ impl Ctx {
                             super::away::Outcome::Failed(clio_brain::pi::round::cap(&why, 300))
                         }
                         Ok(_) => super::away::Outcome::Done,
+                        Err(_) if unsent => super::away::Outcome::Busy,
+                        // It had begun: not a message to send again.
+                        Err(e) if began => super::away::Outcome::Failed(e.clone()),
                         Err(e) => super::away::Outcome::NotRun(e.clone()),
                     };
                     let stuck = matches!(&result, Ok(s) if s.errors.iter().any(|e| super::chat::local::stuck(e)));

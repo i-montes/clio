@@ -915,6 +915,52 @@ fn killing_clio_with_sigkill_leaves_no_pi_and_no_toolhost() {
     assert_eq!(v["orphans_left"], json!([]));
 }
 
+// A message from the page that the open terminal took and that was with the model when the terminal
+// was killed (`kill -9`): the page is told it was cut off, and it is never sent again.
+#[test]
+fn a_page_message_the_killed_terminal_had_sent_is_not_sent_again() {
+    if can_run("page_sigkill", true).is_none() {
+        return;
+    }
+    let w = World::new(r#"[{"text":"hello from the fake model"},{"hang":true}]"#);
+    let cfg_path = w.home().join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["mode"] = json!("host");
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+    let chat = w.home().join(".local/share/clio/web/chat");
+    let v = w.pty_with(
+        "page_sigkill",
+        json!({"answer": "hello from the fake model", "page": "manda el correo",
+            "state": chat.join("principal.json"), "log": w._provider.log}),
+        &[("CLIO_JAIL", "off")],
+        &decoy(),
+    );
+    ok(&v, &["opened", "asked", "gone"]);
+    // The next turn of the channel, the page's, finds nothing to send.
+    let o = w.clio(&["away", "web", "principal"]).output().unwrap();
+    assert!(printed(&o).contains("away: busy"), "{}", printed(&o));
+    let log = std::fs::read_to_string(&w._provider.log).unwrap();
+    let asked = log
+        .lines()
+        .filter(|l| l.contains("manda el correo"))
+        .count();
+    assert_eq!(asked, 1, "{log}");
+    let events = std::fs::read_to_string(chat.join("principal.events.jsonl")).unwrap();
+    let last: Vec<Value> = (events.lines().rev().take(2))
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(last[0]["outcome"], "stopped", "{events}");
+    assert_eq!(last[1]["kind"], "error", "{events}");
+    assert!(
+        last[1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("manda el correo"),
+        "{events}"
+    );
+}
+
 // The window closes (the terminal hangs up) or a plain `kill` comes: `clio` used to spin at full
 // speed forever inside the terminal reader, Pi and its toolhost alive under it. Now it leaves
 // through its normal way out within seconds, with the code of the signal.

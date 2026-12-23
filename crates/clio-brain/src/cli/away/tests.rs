@@ -244,6 +244,7 @@ fn ctx<'a>(open: &'a dyn Fn() -> Result<Arc<dyn Session>, String>) -> Ctx<'a> {
         chain: None,
         sink: None,
         turned: None,
+        sending: None,
     }
 }
 
@@ -3625,4 +3626,123 @@ fn the_pages_words_wait_for_the_chat_and_are_not_held_by_away_off() {
         !e.contains("turned it off") && !e.contains("a limit"),
         "{e}"
     );
+}
+
+// A state file cut short (a power cut) is set aside as it was, never replaced by an empty one, and
+// a second one does not take the first's place; one that cannot be opened is an error, and stays.
+#[test]
+fn a_state_file_that_cannot_be_read_is_never_lost() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("s.json");
+    let add = |k: &str| {
+        with_json::<BTreeMap<String, u8>, _>(t.path(), "s.json", |m| {
+            m.insert(k.into(), 1);
+            m.len()
+        })
+    };
+    let read = |f: &str| fs::read_to_string(t.path().join(f)).unwrap();
+    fs::write(&file, r#"{"one": 1, "tw"#).unwrap();
+    assert_eq!(add("a"), Ok(1));
+    assert_eq!(read("s.json.bad"), r#"{"one": 1, "tw"#);
+    fs::write(&file, "").unwrap();
+    assert_eq!(add("b"), Ok(1));
+    assert_eq!(read("s.json.bad"), r#"{"one": 1, "tw"#);
+    assert_eq!(read("s.json.2.bad"), "");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(add("c").is_err());
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(add("c"), Ok(2), "«b» is still there");
+}
+
+// A look at a state file writes nothing: neither a file that was not there nor the same one again.
+#[test]
+fn a_state_file_is_written_only_when_it_changes() {
+    use std::os::unix::fs::MetadataExt;
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("s.json");
+    let with = |f: &dyn Fn(&mut Vec<u8>)| with_json(t.path(), "s.json", |v| f(v)).unwrap();
+    with(&|_| ());
+    assert!(!file.exists());
+    with(&|v| v.push(1));
+    // Each write is a new file put in the old one's place.
+    let ino = || fs::metadata(&file).unwrap().ino();
+    let first = ino();
+    with(&|v| assert_eq!(v, &[1]));
+    assert_eq!(ino(), first);
+    with(&|v| v.push(2));
+    assert_ne!(ino(), first);
+}
+
+// The page's words are kept as sent before they go, once a run; when that cannot be kept they do
+// not go, and are given back (busy).
+#[test]
+fn the_pages_words_are_kept_as_sent_before_they_go() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    for goes in [true, false] {
+        let mut f = Fake::new(Box::new(|n, _, w| {
+            w(&list(n == 1));
+            said(&format!("t{n}"))
+        }));
+        f.person = true;
+        let fake = Arc::new(f);
+        let (fk, open_fake) = (fake.clone(), fake.clone());
+        let sending = move || {
+            fk.say("sending".into());
+            goes
+        };
+        let open = move || Ok(open_fake.clone() as Arc<dyn Session>);
+        let mut c = ctx(&open);
+        c.sending = Some(&sending);
+        let o = run_with(&d, "r1", &AwayWhy::Web, Some("hola"), "", &c).unwrap();
+        let said = fake.said();
+        let at = |x: &str| said.iter().position(|s| s == x);
+        assert_eq!(said.iter().filter(|s| *s == "sending").count(), 1);
+        if goes {
+            assert_eq!((o, fake.turns()), (Outcome::Done, 2), "{said:?}");
+            assert!(at("sending") < at("words hola"), "{said:?}");
+        } else {
+            assert_eq!((o, fake.turns()), (Outcome::Busy, 0), "{said:?}");
+        }
+    }
+}
+
+// The page's stop while the turn still opens, or before anything came of its prompt: her words
+// never reached the model, so they are not sent (the page shows them so). Once they had, she
+// stopped the turn, as always.
+#[test]
+fn words_stopped_before_the_model_had_them_are_not_sent() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let file = d.runs.join("r1").join(CUT);
+    let not_sent = |o: Outcome| assert!(matches!(o, Outcome::NotRun(_)), "{o:?}");
+    let mut f = Fake::new(endless());
+    f.person = true;
+    let fake = Arc::new(f);
+    let (fk, at) = (fake.clone(), file.clone());
+    let open = move || {
+        std::fs::write(&at, "").unwrap();
+        Ok(fk.clone() as Arc<dyn Session>)
+    };
+    not_sent(run_with(&d, "r1", &AwayWhy::Web, Some("hola"), "", &ctx(&open)).unwrap());
+    assert_eq!(fake.turns(), 0);
+    for reached in [false, true] {
+        let at = file.clone();
+        let mut f = Fake::new(Box::new(move |_, c, w| {
+            if reached {
+                w(&Event::TurnStart);
+            }
+            std::fs::write(&at, "").unwrap();
+            until_cancelled(c)
+        }));
+        f.person = true;
+        f.fail_after = Some("killed");
+        let o = drive_web(&d, &Arc::new(f), "hola", |_| {});
+        if reached {
+            assert_eq!(o, Outcome::Stopped("you stopped her (the page)".into()));
+        } else {
+            not_sent(o);
+        }
+    }
 }

@@ -209,6 +209,9 @@ struct Ctx<'a> {
     /// The page's turn (`web`): each event of its turns, and each turn's end, for the page.
     sink: Option<&'a dyn Fn(&Event)>,
     turned: Option<&'a Turned<'a>>,
+    /// The page's turn: keeps that its words go to the model now, right before they do; whether
+    /// they may.
+    sending: Option<&'a dyn Fn() -> bool>,
 }
 
 /// What the page's turn does at each turn's end (`Ctx::turned`).
@@ -230,8 +233,33 @@ fn try_lock(p: &Path) -> Res<Option<fs::File>> {
     Ok(super::lock_now(&f).then_some(f))
 }
 
+/// The page's words never reached the model: the page shows them as not sent (`chat::ended`), for
+/// the person to send again or not.
+pub(crate) fn unsent() -> Outcome {
+    let why = super::words::pick(
+        "Clio paró antes de leer tu mensaje",
+        "Clio stopped before she read your message",
+    );
+    Outcome::NotRun(why.to_owned())
+}
+
 /// Reads, changes and writes `root/file` (JSON) under the folder's lock.
 pub(crate) fn with_json<T, R>(root: &Path, file: &str, f: impl FnOnce(&mut T) -> R) -> Res<R>
+where
+    T: Default + Serialize + for<'a> Deserialize<'a>,
+{
+    with_json_then(root, file, f, |_| ())
+}
+
+/// `with_json`, and `then` once what `f` changed is on the disk, still under the lock. Written only
+/// when `f` changed it. A file that is no JSON of `T` is set aside (`.bad`), and one that cannot be
+/// opened is an error: neither is taken for an empty one and written over.
+pub(crate) fn with_json_then<T, R>(
+    root: &Path,
+    file: &str,
+    f: impl FnOnce(&mut T) -> R,
+    then: impl FnOnce(&T),
+) -> Res<R>
 where
     T: Default + Serialize + for<'a> Deserialize<'a>,
 {
@@ -247,18 +275,57 @@ where
     rustix::fs::flock(&l, rustix::fs::FlockOperation::LockExclusive)
         .map_err(|e| format!("{}: {e}", lock.display()))?;
     let p = root.join(file);
-    let mut v: T = fs::read_to_string(&p)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default();
+    let mut v = match fs::read(&p) {
+        Ok(b) => match serde_json::from_slice(&b) {
+            Ok(v) => v,
+            Err(e) => {
+                set_aside(&p, &e)?;
+                T::default()
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => T::default(),
+        Err(e) => return Err(io_err(&p, &e)),
+    };
+    let json = |v: &T| serde_json::to_vec_pretty(v).map_err(|e| e.to_string());
+    let before = json(&v)?;
     let out = f(&mut v);
-    let tmp = p.with_extension("json.tmp");
-    write_private(
-        &tmp,
-        &serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?,
-    )?;
-    fs::rename(&tmp, &p).map_err(|e| io_err(&p, &e))?;
+    let after = json(&v)?;
+    if after != before {
+        replace(&p, &after)?;
+    }
+    then(&v);
     Ok(out)
+}
+
+/// `bytes` in place of what `p` holds: after a power cut it holds the one or the other, whole.
+fn replace(p: &Path, bytes: &[u8]) -> Res<()> {
+    let sync = |x: &Path| {
+        fs::File::open(x)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| io_err(x, &e))
+    };
+    let tmp = p.with_extension("json.tmp");
+    write_private(&tmp, bytes)?;
+    sync(&tmp)?;
+    fs::rename(&tmp, p).map_err(|e| io_err(p, &e))?;
+    // The rename too.
+    p.parent().map_or(Ok(()), sync)
+}
+
+/// Moves the unreadable `p` to `<p>.bad` (`.2.bad`… when there is one already).
+fn set_aside(p: &Path, why: &serde_json::Error) -> Res<()> {
+    let (mut bad, mut n) = (p.with_extension("json.bad"), 1);
+    while bad.exists() {
+        n += 1;
+        bad = p.with_extension(format!("json.{n}.bad"));
+    }
+    fs::rename(p, &bad).map_err(|e| io_err(p, &e))?;
+    eprintln!(
+        "clio: {} could not be read ({why}): kept as {}",
+        p.display(),
+        bad.display()
+    );
+    Ok(())
 }
 
 /// The file whose presence says the person turned away off (`clio away off`).
@@ -568,6 +635,7 @@ pub fn run(
             chain,
             sink: None,
             turned: None,
+            sending: None,
         },
     )
 }
@@ -846,9 +914,10 @@ fn go(
         }
     };
     if let Some(o) = asked() {
-        // The page's words, not sent yet, wait for the chat that wants the conversation.
         let o = match o {
+            // Not sent yet, they wait for the chat that wants the conversation.
             Outcome::Yielded if !words.is_empty() => Outcome::Busy,
+            Outcome::Stopped(_) if !words.is_empty() => unsent(),
             o => o,
         };
         return (o, 0, last);
@@ -857,6 +926,9 @@ fn go(
     let outcome = loop {
         if c.leaving.load(Ordering::SeqCst) {
             break signal();
+        }
+        if turns == 0 && c.sending.is_some_and(|f| !f()) {
+            break Outcome::Busy;
         }
         turns += 1;
         let t = turn(
@@ -876,6 +948,11 @@ fn go(
             && !sum.text.trim().is_empty()
         {
             last.clone_from(&sum.text);
+        }
+        // Cut (the person, a signal, the time) before anything came of its prompt.
+        let cut = c.leaving.load(Ordering::SeqCst) || t.timed || asked().is_some();
+        if web && turns == 1 && !t.seen && t.ran.is_err() && cut {
+            break unsent();
         }
         if t.flagged {
             break Outcome::Stopped(if round::marks(d, run).0 {
@@ -1525,7 +1602,7 @@ fn read_with(
         let looker = sc.spawn(|| {
             // The person's chat, or a message of the page, does not wait for the judge.
             while !done.load(Ordering::SeqCst) {
-                if yield_wanted(&dir) || super::web::chat::waits(d) || began.elapsed() >= max {
+                if yield_wanted(&dir) || super::web::chat::any_waits(d) || began.elapsed() >= max {
                     return host.stop(Duration::ZERO);
                 }
                 std::thread::park_timeout(LOOK);
@@ -2180,13 +2257,13 @@ fn renews(d: &Dirs, run: &str, s: &dyn Session, context: Option<ContextUsage>, r
 fn web(d: &Dirs, key: &str) -> Res<Outcome> {
     use super::chat::carry;
     use super::web::chat;
-    let Some(taken) = chat::take(d, key)? else {
-        return Ok(Outcome::Busy);
-    };
     for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGHUP] {
         signal_hook::flag::register(sig, turn_mark::LEAVING_BY_SIGNAL.clone())
             .map_err(|e| format!("signals: {e}"))?;
     }
+    let Some(taken) = chat::take(d, key)? else {
+        return Ok(Outcome::Busy);
+    };
     let (cfg, ratio) = Config::load(d)
         .map(|c| (c.away, c.session.context_cap_ratio))
         .unwrap_or((AwayCfg::default(), super::home::CONTEXT_CAP_RATIO));
@@ -2212,6 +2289,15 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
                 );
             }
         }
+    };
+    let sent = std::cell::Cell::new(false);
+    let sending = || {
+        let r = chat::sent(d, key, &taken);
+        if let Err(e) = &r {
+            eprintln!("clio away: {e}");
+        }
+        sent.set(sent.get() || r.is_ok());
+        r.is_ok()
     };
     let mut renew = false;
     // The cap is looked at once a message; `full` is the session it closed.
@@ -2244,10 +2330,7 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
             ),
             None => match super::chat::local::prepare_channel(d, key) {
                 Ok(id) => (id.clone(), Target::First { id }, None),
-                Err(e) => {
-                    chat::failed(d, key, &taken, &e);
-                    return Ok(Outcome::NotRun(e));
-                }
+                Err(e) => break Ok(Outcome::NotRun(e)),
             },
         };
         let over = std::cell::Cell::new(false);
@@ -2282,6 +2365,7 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
                 chain: None,
                 sink: Some(&sink),
                 turned: Some(&turned),
+                sending: Some(&sending),
             },
         );
         look = false;
@@ -2306,6 +2390,12 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
         let text = super::tui::app::rotated_note(carry::Why::Cap, "", "", &old);
         chat::push(d, key, serde_json::json!({"kind": "note", "text": text}));
     }
+    // A signal (the machine restarts) before her words went: they wait for the next turn.
+    let o = if turn_mark::LEAVING_BY_SIGNAL.load(Ordering::SeqCst) && !sent.get() {
+        Ok(Outcome::Busy)
+    } else {
+        o
+    };
     match &o {
         Ok(o) => chat::ended(d, key, taken, o),
         Err(e) => chat::ended(d, key, taken, &Outcome::NotRun(e.clone())),

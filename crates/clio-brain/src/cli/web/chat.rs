@@ -2,17 +2,19 @@
 //! messages, each turn run apart as an away run (`away::web`, S-81) and read back by polling.
 //!
 //! `<data>/web/chat/<key>.json` holds, under one lock, what waits for the channel's next turn
-//! (`queue`), the client ids already taken (`seen`), the turn and event counters and when the
-//! page last read the channel; `<key>.events.jsonl` is what the turn writes as it goes, one JSON
-//! line per event with its `seq`. The server only reads and writes these files: the turn is a
-//! process of its own, started by `tick` when nothing else holds the channel's conversation.
+//! (`queue`), what a turn took until it ends (`taken`: a turn whose process died gives it back, or
+//! ends with an error once the model had it, `recover`), the client ids already taken (`seen`), the
+//! turn and event counters and when the page last read the channel; `<key>.events.jsonl` is what
+//! the turn writes as it goes, one JSON line per event with its `seq`. The server only reads and
+//! writes these files: the turn is a process of its own, started by `tick` when nothing else holds
+//! the channel's conversation.
 //! While the terminal holds it, the terminal takes what waits (`taken_by`) and runs it as its next
 //! turn; every turn of the terminal writes the same events (`begin`, `push`, `ended`), and a
 //! terminal that opens the channel while the page's turn runs shows it as it goes (`follow`).
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -21,6 +23,7 @@ use std::time::{Duration, Instant};
 use clio_brain::pi::rpc::Event;
 use clio_brain::pi::sessions::{parse_iso_ms, read_history};
 use clio_toolhost::channels::{self, MAIN};
+use clio_toolhost::wakes::{self, Claimant};
 use clio_vault::Scrubber;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -49,9 +52,13 @@ const KEEP_EVENTS: usize = 1000;
 /// Turns one page of history gives, by default and at most.
 const TURNS: usize = 20;
 const MAX_TURNS: usize = 40;
-/// How long `tick` waits before it starts a channel's turn again (its process takes the queue at
-/// once; one that has not yet is starting).
+/// How long `tick` waits before it starts a turn again for the same message (its process takes the
+/// queue at once; one that has not yet is starting, and one that gave it back found it held).
 const KICK_AGAIN: Duration = Duration::from_secs(15);
+
+/// Turns in a row that may die before their words went to the model: then these are left as not
+/// sent.
+const MAX_DEATHS: u8 = 3;
 
 /// Starts the turn of channel `key` apart (`clio away web <key>`; a test's own).
 pub(crate) type Start = fn(&Dirs, &str) -> Res<()>;
@@ -75,13 +82,26 @@ struct State {
     /// The number of the next turn a queue is taken for (from 1).
     #[serde(default)]
     next_turn: u64,
-    /// The last event's `seq`.
-    #[serde(default)]
+    /// The last event's `seq`, as of the last turn's start or end: an event alone is written only
+    /// in the events file (`last_seq`). A model's words come a hundred a second, and each write of
+    /// this file waits for the disk.
+    #[serde(default, rename = "seq")]
+    kept_seq: u64,
+    /// The last event's `seq` now.
+    #[serde(skip)]
     seq: u64,
+    /// The events to write once this is on the disk (`append`, `with_state`), one a line.
+    #[serde(skip)]
+    out: String,
     #[serde(default)]
     queue: Vec<Queued>,
     #[serde(default)]
     seen: Vec<Seen>,
+    #[serde(default)]
+    taken: Vec<Took>,
+    /// Turns in a row whose process died before their words went to the model (`recover`).
+    #[serde(default)]
+    died: u8,
     /// When the page last opened the channel's newest messages.
     #[serde(default)]
     read_ms: i64,
@@ -97,8 +117,18 @@ struct State {
     page: bool,
 }
 
+/// A turn that took messages and has not ended.
+#[derive(Debug, Serialize, Deserialize)]
+struct Took {
+    of: Taken,
+    /// The process that runs it.
+    by: Claimant,
+    /// Its words went to the model, or were about to: they are never sent again.
+    sent: bool,
+}
+
 /// What a turn took from the queue (none, for a turn the terminal started).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Taken {
     pub turn: u64,
     pub queued: Vec<Queued>,
@@ -132,33 +162,77 @@ fn with_state<R>(d: &Dirs, key: &str, f: impl FnOnce(&mut State) -> R) -> Res<R>
     if !channels::valid_name(key) {
         return Err("not a channel".into());
     }
-    away::with_json(&dir(d), &format!("{key}.json"), f)
+    away::with_json_then(
+        &dir(d),
+        &format!("{key}.json"),
+        |s: &mut State| {
+            s.seq = s.kept_seq.max(last_seq(d, key));
+            f(s)
+        },
+        |s| {
+            if let Err(e) = write_events(d, key, &s.out) {
+                eprintln!("clio: the page's event was lost: {e}");
+            }
+        },
+    )
 }
 
-/// Appends `ev` to `key`'s events with the next `seq` (`s` is the state, under its lock).
-fn append(d: &Dirs, key: &str, s: &mut State, mut ev: Value) -> Res<u64> {
+/// The `seq` of the last whole event in `key`'s events file (0: none).
+fn last_seq(d: &Dirs, key: &str) -> u64 {
+    const TAIL: i64 = 64 * 1024;
+    let Ok(mut f) = fs::File::open(events_file(d, key)) else {
+        return 0;
+    };
+    let mut last = |from: SeekFrom| {
+        let mut b = Vec::new();
+        // A file shorter than the tail refuses the seek, and is read from its start.
+        let _ = f.seek(from);
+        f.read_to_end(&mut b).ok()?;
+        b.rsplit(|c| *c == b'\n')
+            .find_map(|l| serde_json::from_slice::<Value>(l).ok()?["seq"].as_u64())
+    };
+    // All of it when an event is longer than the tail.
+    last(SeekFrom::End(-TAIL))
+        .or_else(|| last(SeekFrom::Start(0)))
+        .unwrap_or(0)
+}
+
+/// Writes `out` (whole lines, maybe none) at the end of `key`'s events.
+fn write_events(d: &Dirs, key: &str, out: &str) -> std::io::Result<()> {
+    if out.is_empty() {
+        return Ok(());
+    }
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .mode(0o600)
+        .open(events_file(d, key))?;
+    // A line left half written (a full disk, a power cut) ends here: these are read apart.
+    let mut end = *b"\n";
+    if f.seek(SeekFrom::End(-1)).is_ok() {
+        f.read_exact(&mut end)?;
+    }
+    let nl = if end == *b"\n" { "" } else { "\n" };
+    f.write_all(format!("{nl}{out}").as_bytes())
+}
+
+/// Adds `ev` to the channel's events with the next `seq` (`s` is the state, under its lock).
+fn append(s: &mut State, mut ev: Value) {
     s.seq += 1;
     match ev["kind"].as_str() {
-        Some("turn_start") => s.open = s.seq,
-        Some("turn_end") => s.open = 0,
+        Some("turn_start") => (s.open, s.kept_seq) = (s.seq, s.seq),
+        Some("turn_end") => (s.open, s.kept_seq) = (0, s.seq),
         _ => {}
     }
     ev["seq"] = json!(s.seq);
     ev["at_ms"] = json!(now_ms());
-    let p = events_file(d, key);
-    let mut f = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(&p)
-        .map_err(|e| super::super::io_err(&p, &e))?;
-    writeln!(f, "{ev}").map_err(|e| super::super::io_err(&p, &e))?;
-    Ok(s.seq)
+    s.out.push_str(&format!("{ev}\n"));
 }
 
 /// One event of channel `key`'s turn, for the page.
 pub(crate) fn push(d: &Dirs, key: &str, ev: Value) {
-    if let Err(e) = with_state(d, key, |s| append(d, key, s, ev)).and_then(|r| r) {
+    if let Err(e) = with_state(d, key, |s| append(s, ev)) {
         eprintln!("clio: the page's event was lost: {e}");
     }
 }
@@ -167,6 +241,8 @@ pub(crate) fn push(d: &Dirs, key: &str, ev: Value) {
 /// in and the `seq` to read events after; a client id already taken gives what it gave then.
 pub(crate) fn queue(d: &Dirs, key: &str, text: &str, client_id: &str) -> Result<(u64, u64), Out> {
     let r = with_state(d, key, |s| {
+        // A retry of one whose turn died is answered as what it is now: waiting, or cut off.
+        recover(s);
         if let Some(x) = s.seen.iter().find(|x| x.client_id == client_id) {
             return Ok((x.turn, s.seq));
         }
@@ -197,8 +273,9 @@ pub(crate) fn queue(d: &Dirs, key: &str, text: &str, client_id: &str) -> Result<
 /// event); `None` when nothing waits. The events file is cut here when it grew too big.
 pub(crate) fn take(d: &Dirs, key: &str) -> Res<Option<Taken>> {
     with_state(d, key, |s| {
+        recover(s);
         if s.queue.is_empty() {
-            return Ok(None);
+            return None;
         }
         trim(d, key);
         let turn = s.next_turn.max(1);
@@ -219,15 +296,113 @@ pub(crate) fn take(d: &Dirs, key: &str) -> Res<Option<Taken>> {
         // Their words too: a page that did not send them (another device, the terminal) shows them.
         let ev =
             json!({"kind": "turn_start", "turn": turn, "client_ids": t.ids(), "text": t.text()});
-        append(d, key, s, ev)?;
-        Ok(Some(t))
+        append(s, ev);
+        s.taken.push(Took {
+            of: t.clone(),
+            by: wakes::me(),
+            sent: false,
+        });
+        Some(t)
+    })
+}
+
+/// The words of `t` go to the model now. Kept first, for from here on they are never sent again,
+/// whatever becomes of this process; an error (it could not be kept, or the messages wait again
+/// already) keeps them from going.
+pub(crate) fn sent(d: &Dirs, key: &str, t: &Taken) -> Res<()> {
+    if t.queued.is_empty() {
+        return Ok(());
+    }
+    with_state(d, key, |s| {
+        if !over(s, t) {
+            return Err("the page's message waits again: not sent".to_owned());
+        }
+        s.taken.push(Took {
+            of: t.clone(),
+            by: wakes::me(),
+            sent: true,
+        });
+        s.died = 0;
+        Ok(())
     })?
+}
+
+/// The turns whose process died (killed, the machine restarted) end here. One whose words had not
+/// gone to the model gives them back; `MAX_DEATHS` of those in a row, and they are left as not
+/// sent, not tried for ever. One that had sent them may have acted on them: it ends with an error
+/// that says so, for the person to decide.
+fn recover(s: &mut State) {
+    let (alive, dead): (Vec<_>, Vec<_>) = std::mem::take(&mut s.taken)
+        .into_iter()
+        .partition(|t| wakes::alive(&t.by));
+    s.taken = alive;
+    // The last one first: the first one's messages are left first.
+    for Took { of: t, sent, .. } in dead.into_iter().rev() {
+        if sent {
+            let text = crate::tr!(
+                "Clio se cortó a mitad de este mensaje y no lo repite sola. Mira qué alcanzó a hacer antes de enviarlo otra vez: «{}»",
+                "Clio was cut off in the middle of this message and will not repeat it by herself. See what she got done before you send it again: «{}»",
+                clio_brain::pi::round::cap(&t.text(), 2000)
+            );
+            append(
+                s,
+                json!({"kind": "error", "turn": t.turn, "text": sanitize::line(&text)}),
+            );
+            append(
+                s,
+                json!({"kind": "turn_end", "turn": t.turn, "outcome": "stopped"}),
+            );
+            continue;
+        }
+        s.died += 1;
+        if s.died < MAX_DEATHS {
+            give_back(s, t);
+            continue;
+        }
+        s.died = 0;
+        let why = words::pick(
+            "Clio no pudo empezar: se cortó 3 veces",
+            "Clio could not start: she was cut off 3 times",
+        );
+        append(s, not_sent(&t, why));
+        forget(s, &t);
+        append(
+            s,
+            json!({"kind": "turn_end", "turn": t.turn, "outcome": "not_run"}),
+        );
+    }
+}
+
+/// The messages of `t` never reached the model: sent again with their ids, they are taken.
+fn forget(s: &mut State, t: &Taken) {
+    let ids = t.ids();
+    s.seen.retain(|x| !ids.contains(&x.client_id.as_str()));
+}
+
+/// The messages of `t` wait again, first.
+fn give_back(s: &mut State, t: Taken) {
+    forget(s, &t);
+    append(
+        s,
+        json!({"kind": "turn_end", "turn": t.turn, "outcome": "waiting"}),
+    );
+    s.queue.splice(0..0, t.queued);
+}
+
+/// Takes turn `t` out of `taken`. Whether its messages were still its own (given back, they are
+/// not): `seen` says it, which a Clio 0.21.0 still open keeps when it writes the state again
+/// without `taken`.
+fn over(s: &mut State, t: &Taken) -> bool {
+    s.taken.retain(|x| x.of.turn != t.turn);
+    let ids = t.ids();
+    (s.seen.iter()).any(|x| x.turn == t.turn && ids.contains(&x.client_id.as_str()))
 }
 
 /// A turn of the terminal's own in channel `key` (the person typed `text`, or Clio goes on: empty)
 /// begins: its `turn_start`, for the page.
 pub(crate) fn begin(d: &Dirs, key: &str, text: &str) -> Res<Taken> {
     with_state(d, key, |s| {
+        recover(s);
         trim(d, key);
         let turn = s.next_turn.max(1);
         s.next_turn = turn + 1;
@@ -236,12 +411,12 @@ pub(crate) fn begin(d: &Dirs, key: &str, text: &str) -> Res<Taken> {
             s.page = false;
             ev["text"] = json!(text);
         }
-        append(d, key, s, ev)?;
-        Ok(Taken {
+        append(s, ev);
+        Taken {
             turn,
             queued: vec![],
-        })
-    })?
+        }
+    })
 }
 
 /// The channel whose conversation run `run` is now (its current session, or the one starting:
@@ -261,7 +436,7 @@ pub(crate) fn taken_by(d: &Dirs, run: &str) -> Res<Option<(String, Taken)>> {
         return Ok(None);
     };
     // Looked at first: once a second, nothing more when nothing waits.
-    if !with_state(d, &key, |s| !s.queue.is_empty())? || channel_of(d, run).is_none() {
+    if with_state(d, &key, waits)?.is_none() || channel_of(d, run).is_none() {
         return Ok(None);
     }
     Ok(take(d, &key)?.map(|t| (key, t)))
@@ -339,16 +514,12 @@ pub(crate) fn follow(d: &Dirs, key: &str, gone: &dyn Fn() -> bool, each: &mut dy
 /// again, first, for the next.
 pub(crate) fn put_back(d: &Dirs, key: &str, t: Taken) {
     let r = with_state(d, key, |s| {
-        let ids = t.ids();
-        s.seen.retain(|x| !ids.contains(&x.client_id.as_str()));
-        let ev = json!({"kind": "turn_end", "turn": t.turn, "outcome": "waiting"});
-        let mut q = t.queued;
-        q.append(&mut s.queue);
-        s.queue = q;
-        append(d, key, s, ev)
+        if over(s, &t) {
+            give_back(s, t);
+        }
     });
-    if let Err(e) = r.and_then(|r| r) {
-        eprintln!("clio: the page's messages were lost: {e}");
+    if let Err(e) = r {
+        eprintln!("clio: the page's messages wait for this process to end: {e}");
     }
 }
 
@@ -427,20 +598,28 @@ pub(crate) fn ended(d: &Dirs, key: &str, t: Taken, o: &away::Outcome) {
             "not_run"
         }
     };
-    push(
-        d,
-        key,
-        json!({"kind": "turn_end", "turn": t.turn, "outcome": outcome}),
-    );
+    let r = with_state(d, key, |s| {
+        over(s, &t);
+        if outcome == "not_run" {
+            forget(s, &t);
+        }
+        append(
+            s,
+            json!({"kind": "turn_end", "turn": t.turn, "outcome": outcome}),
+        );
+    });
+    if let Err(e) = r {
+        eprintln!("clio: the end of the page's turn was lost: {e}");
+    }
 }
 
 /// The turn did not run: why, and which messages it carried (the page has their words).
-pub(crate) fn failed(d: &Dirs, key: &str, t: &Taken, why: &str) {
-    push(
-        d,
-        key,
-        json!({"kind": "error", "turn": t.turn, "text": sanitize::line(why), "client_ids": t.ids()}),
-    );
+fn failed(d: &Dirs, key: &str, t: &Taken, why: &str) {
+    push(d, key, not_sent(t, why));
+}
+
+fn not_sent(t: &Taken, why: &str) -> Value {
+    json!({"kind": "error", "turn": t.turn, "text": sanitize::line(why), "client_ids": t.ids()})
 }
 
 /// The events of channel `key` after `seq`, and whether some of those were cut away.
@@ -466,41 +645,53 @@ fn held(d: &Dirs, run: &str) -> bool {
 }
 
 /// Whether a message of the page waits for its turn.
-pub(crate) fn waits(d: &Dirs) -> bool {
+pub(crate) fn any_waits(d: &Dirs) -> bool {
     fs::read_dir(dir(d)).is_ok_and(|all| {
         all.flatten()
             .filter_map(|e| e.file_name().into_string().ok())
             .filter_map(|n| n.strip_suffix(".json").map(str::to_owned))
-            .any(|k| with_state(d, &k, |s| !s.queue.is_empty()).unwrap_or(false))
+            .any(|k| with_state(d, &k, waits).is_ok_and(|q| q.is_some()))
     })
 }
 
+/// The first message that waits for a turn, those of a turn that died among them.
+fn waits(s: &mut State) -> Option<Queued> {
+    recover(s);
+    s.queue.first().cloned()
+}
+
 /// The page's turns: for each channel whose messages wait, its turn started apart when nothing
-/// else holds its conversation (another away run, the terminal) and it was not started just now.
-/// One at a time, as away runs are. A start that fails says why and drops what waited.
-pub(crate) fn tick(d: &Dirs, kicked: &mut HashMap<String, Instant>, start: Start) {
+/// else holds its conversation (another away run, the terminal) and it was not started just now
+/// for the same first message (`kicked`; the same one sent again is another). One at a time, as
+/// away runs are. A start that fails says why and drops what waited.
+pub(crate) fn tick(d: &Dirs, kicked: &mut HashMap<String, (Instant, Queued)>, start: Start) {
     let Ok(entries) = fs::read_dir(dir(d)) else {
         return;
     };
-    if away::working_now(d).is_some() {
+    // Every channel is looked at, also while a turn runs: one that died is closed now.
+    let waiting: Vec<(String, Queued)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().into_string().ok()?;
+            let key = n
+                .strip_suffix(".json")
+                .filter(|k| channels::valid_name(k))?;
+            let first = with_state(d, key, waits).ok()??;
+            Some((key.to_owned(), first))
+        })
+        .collect();
+    if waiting.is_empty() || away::working_now(d).is_some() {
         return;
     }
-    for key in entries.flatten().filter_map(|e| {
-        let n = e.file_name().into_string().ok()?;
-        n.strip_suffix(".json")
-            .filter(|k| channels::valid_name(k))
-            .map(str::to_owned)
-    }) {
-        let waits = with_state(d, &key, |s| !s.queue.is_empty()).unwrap_or(false);
-        if !waits
-            || kicked.get(&key).is_some_and(|t| t.elapsed() < KICK_AGAIN)
+    for (key, first) in waiting {
+        if (kicked.get(&key)).is_some_and(|(t, q)| *q == first && t.elapsed() < KICK_AGAIN)
             || channel_head(d, &key).is_some_and(|(run, _)| held(d, &run))
             // A session of the channel that the terminal is starting, not listed yet.
             || starting(d, &key).is_some()
         {
             continue;
         }
-        kicked.insert(key.clone(), Instant::now());
+        kicked.insert(key.clone(), (Instant::now(), first));
         if let Err(e) = start(d, &key) {
             let dropped = with_state(d, &key, |s| Taken {
                 turn: s.next_turn.max(1),
@@ -737,7 +928,7 @@ fn delete(d: &Dirs, key: &str, body: &Value) -> Out {
     let busy = running
         || starting(d, key).is_some()
         || head.is_some_and(|(run, _)| held(d, &run))
-        || with_state(d, key, |s| !s.queue.is_empty()).unwrap_or(true);
+        || with_state(d, key, |s| !(s.queue.is_empty() && s.taken.is_empty())).unwrap_or(true);
     if busy {
         return err(
             409,
@@ -846,7 +1037,10 @@ fn events(d: &Dirs, key: &str, after: u64) -> Out {
         n => n,
     };
     let (list, gap) = events_after(d, key, from);
-    let queued = with_state(d, key, |s| s.queue.len()).unwrap_or(0);
+    let queued = match with_state(d, key, |s| s.queue.len()) {
+        Ok(n) => n,
+        Err(e) => return err(500, &e),
+    };
     (
         200,
         json!({
@@ -861,7 +1055,7 @@ fn events(d: &Dirs, key: &str, after: u64) -> Out {
 /// `POST /api/channels/<key>/stop`: what waits is dropped and the turn working in the channel now
 /// is cut: an away run's (`away::cut`), or the terminal's, which looks while it runs (`stoppable`).
 fn stop(d: &Dirs, key: &str) -> Out {
-    let dropped = with_state(d, key, |s| std::mem::take(&mut s.queue).len()).unwrap_or(0);
+    let dropped = with_state(d, key, |s| std::mem::take(&mut s.queue).len());
     let stopped = match run_where(d, key, |r| away::working_in(d, r).is_some()) {
         Some(run) => away::cut(d, &run).is_ok(),
         None => {
@@ -876,7 +1070,10 @@ fn stop(d: &Dirs, key: &str) -> Out {
                 .unwrap_or(false)
         }
     };
-    (200, json!({ "stopped": stopped, "dropped": dropped }))
+    match dropped {
+        Ok(n) => (200, json!({ "stopped": stopped, "dropped": n })),
+        Err(e) => err(500, &e),
+    }
 }
 
 /// `GET /api/channels/<key>/messages?before=<cursor>&limit=<turns>`: a page of the channel's
