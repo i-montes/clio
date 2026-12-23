@@ -594,6 +594,7 @@ pub(super) fn states() -> Vec<(&'static str, App)> {
                 ends: Some(ends),
                 hours: 4,
                 suspect: false,
+                spent: false,
                 judge: true,
                 bypass: false,
                 bypass_default: false,

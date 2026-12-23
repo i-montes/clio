@@ -32,7 +32,7 @@ const READS: [&str; 8] = [
     "/api/tasks",
 ];
 
-const WRITES: [&str; 14] = [
+const WRITES: [&str; 17] = [
     "/api/parts/mcp/srv/on",
     "/api/parts/mcp/srv/confirm",
     "/api/parts/mcp/srv/remove",
@@ -47,6 +47,9 @@ const WRITES: [&str; 14] = [
     "/api/parts/away/off",
     "/api/tasks/t1/done",
     "/api/tasks/t1/cancel",
+    "/api/tasks/ideas/1/start",
+    "/api/tasks/ideas/1/started",
+    "/api/tasks/ideas/1/hide",
 ];
 
 pub(super) struct Page {
@@ -666,6 +669,61 @@ fn the_board_is_read_and_closed_from_the_page() {
     assert_eq!(p.post("/api/tasks/t9/cancel", &json!({})).status, 422);
     assert_eq!(p.post("/api/tasks/t1/reopen", &json!({})).status, 404);
     assert_eq!(p.post("/api/tasksx", &json!({})).status, 404);
+}
+
+// S-85: the page starts an idea as `/start N` does. It gets the text, cleaned, for the box of the
+// channel whose conversation left it (the main chat when that is gone), and nothing is sent nor
+// started; it is started when the person sent it. Hidden is `/hide N`, and a command is never given.
+#[test]
+fn an_idea_goes_to_the_box_of_its_channel_and_is_started_only_when_sent() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    let channels = super::super::channels::dir(&d);
+    clio_toolhost::channels::create(&channels, "Casa", "la mudanza", "", 1).unwrap();
+    for (run, channel) in [("r1", "casa"), ("r2", "borrado")] {
+        fs::create_dir_all(d.runs.join(run)).unwrap();
+        let meta = json!({"id": run, "workspace": d.home, "instruction": "x",
+            "created_ms": 0, "host": true, "channel": channel});
+        fs::write(d.runs.join(run).join("meta.json"), meta.to_string()).unwrap();
+    }
+    let ideas = |run: &str, prompt: &str| {
+        json!({"id": 0, "title": "una", "why": "ayuda", "prompt": prompt, "at_ms": 1,
+            "run": run, "hidden_ms": null, "started_ms": null})
+    };
+    let mut items = [
+        ideas("r1", "Busca\u{1b}[2J cajas\ny pide <b>tres</b>."),
+        ideas("r2", "dos"),
+        ideas("r1", "/bypass on"),
+    ];
+    for (n, i) in items.iter_mut().enumerate() {
+        i["id"] = json!(n + 1);
+    }
+    let file = super::super::suggestions::file(&d);
+    fs::write(&file, json!({"next": 4, "items": items}).to_string()).unwrap();
+    let p = Page::new(&d);
+    let open = || p.get("/api/tasks")["suggestions"].clone();
+    let said = "Busca cajas\ny pide <b>tres</b>.";
+    let before = fs::read_to_string(&file).unwrap();
+    let got = p.ok("/api/tasks/ideas/1/start", &json!({}));
+    assert_eq!(got, json!({ "text": said, "channel": "casa" }));
+    let got = p.ok("/api/tasks/ideas/2/start", &json!({}));
+    assert_eq!(got, json!({ "text": "dos", "channel": "principal" }));
+    assert_eq!(fs::read_to_string(&file).unwrap(), before, "not started");
+    assert!(!super::chat::any_waits(&d), "nothing is sent");
+    assert_eq!(p.post("/api/tasks/ideas/3/start", &json!({})).status, 422);
+
+    p.ok("/api/tasks/ideas/1/started", &json!({}));
+    assert_eq!(p.post("/api/tasks/ideas/1/start", &json!({})).status, 422);
+    p.ok("/api/tasks/ideas/2/hide", &json!({}));
+    let left = open();
+    assert!(left.as_array().unwrap().len() == 1 && left[0]["id"] == 3);
+    let kept: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    assert!(kept["items"][0]["started_ms"].is_i64() && kept["items"][0]["hidden_ms"].is_null());
+    assert!(kept["items"][1]["hidden_ms"].is_i64());
+    for (path, status) in [("2/hide", 422), ("x/started", 404), ("1/open", 404)] {
+        let got = p.post(&format!("/api/tasks/ideas/{path}"), &json!({}));
+        assert_eq!(got.status, status, "{path}");
+    }
 }
 
 // A round from the page runs on a worker; the page asks until it ends and gets what it came to,

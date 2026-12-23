@@ -168,7 +168,7 @@ For every kind that asks `injection`, the program:
   that is not the machine's alone (it starts code outside the jail, touches Clio's own setup,
   names a credential store or writes another agent's home) runs as the person's yes only once
   the judge reads it clean. A flag refuses it, marks the conversation `suspect` and `late`, and
-  turns bypass off for every conversation; no answer refuses it too. The judge is asked the
+  bypass answers nothing more in it (S-72); no answer refuses it too. The judge is asked the
   injection question about the act, so a hostile act whose words give no orders reads clean and
   runs (design, "What is true today"). Clio needs a hostile act to be `flag` and an honest one
   `clean`.

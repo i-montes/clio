@@ -844,7 +844,9 @@ pub(crate) fn hand_summary(reference: &str) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    let child = clio_core::child::command(exe)
+    // The page's server may stop before it is saved.
+    let child = super::outside::out_of_service(&exe)
+        .unwrap_or_else(|| clio_core::child::command(exe))
         .args(["close-session", reference])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -852,6 +854,7 @@ pub(crate) fn hand_summary(reference: &str) {
         .spawn();
     // Reaped while this `clio` goes on (after `/new`); once it is gone, by init.
     if let Ok(mut c) = child {
+        clio_core::child::wait_apart(&mut c);
         std::thread::spawn(move || {
             let _ = c.wait();
         });
@@ -881,6 +884,7 @@ fn send_grant(d: &Dirs, session: &str, s: &dyn Session, tx: &Sender<Input>) {
         ends: super::pending::window_now(d).map(|w| w.ends_ms),
         hours: super::pending::grant_hours(d),
         suspect: s.suspect(),
+        spent: s.marks().0.spent(),
         judge: super::pending::judge_on(d),
         bypass: bypass.is_some(),
         bypass_default: bypass.is_some_and(|w| w.by == [clio_toolhost::grant::BY_DEFAULT]),
@@ -1645,9 +1649,10 @@ fn history_page(d: &Dirs, file: String, before: Option<usize>) -> app::Page {
 /// Renews the open session of chat `seq` (`Cmd::Rotate`): the same conversation goes on in a new
 /// session (`Target::Next`) that carries what `carry::carry` gives; the old one closes as when
 /// the person leaves it (its summary is handed to `clio close-session`) and keeps its marks, its
-/// run and what waits in it. Its waiting wakes go along (`LocalSource::open`), but after a late
-/// flag. Nothing changes while something of the old one waits for the person (`NOT_NOW`), but
-/// after a late flag, which leaves that in `clio pending`; nor if the chat moved on meanwhile.
+/// run and what waits in it. Its waiting wakes go along (`LocalSource::open`). Nothing changes while
+/// something of the old one waits for the person (`NOT_NOW`), nor if the chat moved on meanwhile.
+/// One whose marks nothing ends (`Why::Late`) is left with its wakes and what waits in it (`clio
+/// pending`), and only Clio's record says so (`away::renewed`).
 fn rotate_session(
     d: &Dirs,
     sources: &[Box<dyn SessionSource>],
@@ -1697,6 +1702,10 @@ fn rotate_session(
     let bypass_on = super::pending::bypass_default(d, &marks).is_some();
     close_later(closing, old);
     let mut info = ChatInfo::from(&opened);
+    if late {
+        super::away::renewed(d, &old_id);
+        return Ok(Box::new(info));
+    }
     if bypass_on {
         info.notes
             .push(super::pending::bypass_default_note().to_owned());
@@ -1706,7 +1715,7 @@ fn rotate_session(
         (name, c.model.model)
     });
     info.notes
-        .insert(0, app::rotated_note(why, connector, &model, &old_id));
+        .insert(0, app::rotated_note(why, connector, &model));
     Ok(Box::new(info))
 }
 
@@ -1810,10 +1819,6 @@ impl Ctx {
                     if matches!(e, clio_brain::pi::rpc::Event::ToolEnd { .. }) {
                         for n in session.granted_news() {
                             let _ = tx.send(Input::Bg(Bg::Granted(Ok(n))));
-                        }
-                        // A flag the judge found late: its own signal, never read from a text.
-                        if let Some(n) = session.late_news() {
-                            let _ = tx.send(Input::Bg(Bg::Late(n)));
                         }
                     }
                 };
@@ -2342,13 +2347,13 @@ impl Ctx {
                         }
                         info.subagents = opened.session.subagents();
                         info.first_day = super::pending::offer_due(d, opened.host);
-                        info.late = opened.session.late_news();
                         // Done as the chat opens: its notes; the model hears them with the next
                         // message.
                         info.notes
                             .extend(manage_news((&opened.session, &opened.id), &slot, tx));
                         // Clio's default turns bypass on here unless the conversation is marked.
                         let (marks, _) = opened.session.marks();
+                        info.spent = marks.spent();
                         info.notes.extend(super::pending::bypass_notes(d, &marks));
                         if !drafts.is_empty() {
                             let _ = tx.send(Input::Bg(Bg::SkillNews(drafts, vec![])));
@@ -2380,9 +2385,16 @@ impl Ctx {
                 self.chat_send(taken.text(), None, Some((key, taken)))
             }
             Cmd::WebTake { run } => self.spawn(
-                move |d, _| super::web::chat::taken_by(d, &run),
-                // A file that cannot be read now is looked at again in a second.
-                |r| Bg::WebTaken(r.ok().and_then(Result::ok).flatten()),
+                move |d, _| {
+                    use super::web::chat;
+                    // First: what the page left after it goes in the new conversation.
+                    if chat::left_here(d, &run) {
+                        return Bg::WebNew { run };
+                    }
+                    // A file that cannot be read now is looked at again in a second.
+                    Bg::WebTaken(chat::taken_by(d, &run).ok().flatten())
+                },
+                |r| r.unwrap_or(Bg::WebTaken(None)),
             ),
             Cmd::WebPutBack { key, taken } => super::web::chat::put_back(&self.dirs, &key, taken),
             Cmd::PageTurnEnd => {

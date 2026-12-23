@@ -3,7 +3,7 @@ import { type FormEvent, memo, useCallback, useEffect, useRef, useState } from "
 import { flushSync } from "react-dom";
 import useSWR from "swr";
 
-import { events, readMessages, send, stop, useChannels } from "../api/channels";
+import { events, ideaSent, readMessages, send, startNew, stop, useChannels } from "../api/channels";
 import { ApiError, useLive } from "../api/client";
 import { MAIN, type Msg } from "../api/contract";
 import { PendingSchema } from "../api/schemas";
@@ -12,10 +12,10 @@ import { colorClass, colorOf } from "../components/channel-style";
 import { focus, press } from "../components/design";
 import { OptionsSheet } from "../components/options";
 import { useDictation } from "../components/voice/dictation";
-import { MicButton, MicDialog, MicPanel } from "../components/voice/mic";
+import { MicButton, MicDialog, MicPanel, MicWave } from "../components/voice/mic";
 import { toast } from "../components/ui/toast";
 import { useT } from "../i18n";
-import { apply, current, type Draft, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, type Page, retried, settled } from "../lib/chat";
+import { apply, current, type Draft, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, type Page, retried, settled, typed } from "../lib/chat";
 import { when } from "../lib/format";
 import { markdown, spoken } from "../lib/markdown";
 import { cn } from "../lib/utils";
@@ -141,7 +141,10 @@ function Conversation({ channel }: { channel: string }) {
   const names = files.flatMap((f) => f.name ?? []);
   // All of them up: one still going, or refused, holds the message until it ends or is taken out;
   // so does a dictation.
-  const can = !voice.busy && names.length === files.length && (!!draft.text.trim() || names.length > 0);
+  const whole = names.length === files.length;
+  const can = !voice.busy && whole && (!!draft.text.trim() || names.length > 0);
+  // Sent while it listened: it goes once its last words are written.
+  const sendsAfter = useRef(false);
   const box = useRef<HTMLDivElement>(null);
   // Whether the conversation follows its end, and where it was scrolled to.
   const stick = useRef(true);
@@ -205,7 +208,10 @@ function Conversation({ channel }: { channel: string }) {
         if (left && left !== back) {
           setDraft(() => left);
           // It had gone, files too.
-          if (left.text !== back.text || !left.text) setFiles((fs) => fs.filter((f) => !f.name || !back.failed?.files.includes(f.name)));
+          if (left.text !== back.text || !left.text) {
+            setFiles((fs) => fs.filter((f) => !f.name || !back.failed?.files.includes(f.name)));
+            if (back.idea) ideaSent(back.idea);
+          }
         }
         // Of a first read, or past a cut, only a turn still running is drawn from its events.
         setExtra((x) =>
@@ -285,10 +291,15 @@ function Conversation({ channel }: { channel: string }) {
 
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
+    if (voice.step.is === "on" && whole) {
+      sendsAfter.current = true;
+      return voice.press();
+    }
     if (!can) return;
     const words = draft.text.trim();
     const text = [words, names.map((n) => `[File: /Adjuntos/${n}]`).join("\n")].filter(Boolean).join("\n\n");
     const id = idOf(draft, words, names);
+    const idea = draft.idea;
     setDraft(() => EMPTY);
     setFiles([]);
     stick.current = true;
@@ -299,13 +310,17 @@ function Conversation({ channel }: { channel: string }) {
     sending.current = sent.catch(() => undefined);
     try {
       await sent;
+      if (idea) ideaSent(idea);
       live.current.sent = Date.now();
       poke.current();
     } catch (err) {
       // It had arrived: the conversation has it, and what came of it.
-      if (live.current.took.has(id)) return;
+      if (live.current.took.has(id)) {
+        if (idea) ideaSent(idea);
+        return;
+      }
       setExtra((x) => x.filter((m) => m.id !== `local:${id}`));
-      setDraft((d) => giveBack(d, { id, text: words, files: names }));
+      setDraft((d) => giveBack(d, { id, text: words, files: names }, idea));
       setFiles((fs) => [...files, ...fs]);
       const why = err instanceof Error ? err.message : String(err);
       // Another channel is open: nowhere to put its files back.
@@ -314,12 +329,29 @@ function Conversation({ channel }: { channel: string }) {
     }
   };
 
+  // The last words are in the box, or were lost: then it stays there for the person to look at.
+  useEffect(() => {
+    if (!sendsAfter.current || voice.busy) return;
+    sendsAfter.current = false;
+    if (!voice.trouble?.lost) writing.current?.form?.requestSubmit();
+  });
+
   const halt = async () => {
     try {
       const r = await stop(channel);
       if (!r.stopped && !r.dropped) toast({ kind: "note", title: t.stopLate });
       // What waited is dropped: its messages will not go.
       setExtra((x) => x.filter((m) => !(m.role === "person" && m.turn === undefined)));
+    } catch (e) {
+      toast({ kind: "error", title: words.error.title, body: e instanceof Error ? e.message : String(e) });
+    }
+    poke.current();
+  };
+
+  const begin = async () => {
+    try {
+      await startNew(channel);
+      stick.current = true;
     } catch (e) {
       toast({ kind: "error", title: words.error.title, body: e instanceof Error ? e.message : String(e) });
     }
@@ -429,7 +461,7 @@ function Conversation({ channel }: { channel: string }) {
         >
           <AttachedRow files={files} onRemove={remove} />
           <MicPanel v={voice} />
-          <div className="flex items-end gap-1">
+          <div className="flex flex-wrap items-end gap-1">
             <button
               type="button"
               aria-label={t.files.add}
@@ -442,10 +474,10 @@ function Conversation({ channel }: { channel: string }) {
             <textarea
               ref={writing}
               aria-label={t.write}
-              placeholder={over ? t.files.drop : t.write}
+              placeholder={over ? t.files.drop : voice.busy ? t.voice[voice.step.is === "opening" ? "opening" : voice.ready ? "on" : "preparing"] : t.write}
               rows={1}
               value={draft.text}
-              onChange={(e) => setDraft((d) => ({ ...d, text: e.target.value }))}
+              onChange={(e) => setDraft((d) => typed(d, e.target.value))}
               onPaste={(e) => {
                 // A screenshot or copied files; text copied with a picture of it stays text.
                 const pasted = e.clipboardData;
@@ -458,19 +490,29 @@ function Conversation({ channel }: { channel: string }) {
                 // A phone's keyboard has no Shift + Enter: there Enter is the new line, and the button sends.
                 if (e.ctrlKey || e.metaKey || !window.matchMedia("(pointer: coarse)").matches) void submit(e);
               }}
-              className="block max-h-40 min-w-0 flex-1 resize-none self-center bg-transparent px-1 py-1.5 outline-none [field-sizing:content] placeholder:text-muted-foreground"
+              className={cn(
+                "block min-w-0 resize-none self-center bg-transparent px-1 py-1.5 outline-none [field-sizing:content] placeholder:text-muted-foreground",
+                // While it listens, and with an idea of Clio's, the text has the row for itself.
+                voice.busy || draft.idea ? "order-first basis-full" : "flex-1",
+                // Clio's words, not the person's: as much of them in view as fits, before they are sent (S-85).
+                draft.idea ? "max-h-[60dvh]" : "max-h-40",
+              )}
             />
-            <button
-              type="button"
-              onClick={() => setOptions(true)}
-              aria-label={t.options}
-              title={t.options}
-              className={cn("grid size-9 shrink-0 place-items-center rounded-full text-ink2", press)}
-            >
-              <SlidersHorizontal className="size-[18px]" strokeWidth={1.7} />
-            </button>
+            {voice.busy ? (
+              <MicWave v={voice} />
+            ) : (
+              <button
+                type="button"
+                onClick={() => setOptions(true)}
+                aria-label={t.options}
+                title={t.options}
+                className={cn("ml-auto grid size-9 shrink-0 place-items-center rounded-full text-ink2", press)}
+              >
+                <SlidersHorizontal className="size-[18px]" strokeWidth={1.7} />
+              </button>
+            )}
             <MicButton v={voice} />
-            {running ? (
+            {running && !voice.busy ? (
               <button
                 type="button"
                 aria-label={t.stop}
@@ -487,7 +529,7 @@ function Conversation({ channel }: { channel: string }) {
               type="submit"
               aria-label={t.send}
               // Not `disabled`: sending empties the box, and the button would lose the focus.
-              aria-disabled={!can}
+              aria-disabled={!can && !(voice.step.is === "on" && whole)}
               className={cn(
                 "grid size-9 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground transition aria-disabled:opacity-40 not-aria-disabled:hover:opacity-85 not-aria-disabled:active:scale-[.92]",
                 focus,
@@ -498,7 +540,12 @@ function Conversation({ channel }: { channel: string }) {
           </div>
         </div>
       </form>
-      <OptionsSheet open={options} onClose={() => setOptions(false)} />
+      <OptionsSheet
+        open={options}
+        onClose={() => setOptions(false)}
+        working={running}
+        onNew={last && last.role !== "separator" ? begin : undefined}
+      />
       <MicDialog v={voice} />
     </div>
   );

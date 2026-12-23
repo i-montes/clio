@@ -124,7 +124,7 @@ impl Session for Fake {
         self.say(format!("own_turn chain {chain}"));
         self.own_ok
     }
-    fn judged(&self, text: &str) -> Result<String, String> {
+    fn judged(&self, text: &str, _: &str) -> Result<String, String> {
         self.say(format!("judged {text}"));
         self.judged.clone()
     }
@@ -282,7 +282,7 @@ fn log(d: &Dirs) -> Vec<AwayRun> {
 }
 
 // S-81: each reason an away run must not run is told once (the same reason again says nothing),
-// and nothing opens.
+// and nothing opens. What the judge said of the conversation goes to the record, and is not told.
 #[test]
 fn away_does_not_run_when_it_must_not() {
     type Set = fn(&Dirs);
@@ -295,14 +295,14 @@ fn away_does_not_run_when_it_must_not() {
         }),
         // Everything else is ready: only the vault, not open here, holds it.
         ("vault", |_| {}),
-        ("the judge flagged this conversation", |d| {
+        (FLAGGED, |d| {
             std::fs::write(
                 d.runs.join("r1/toolhost/tainted.json"),
                 r#"{"s":["suspect"]}"#,
             )
             .unwrap();
         }),
-        ("the judge did not answer", |d| {
+        (UNREAD, |d| {
             std::fs::write(
                 d.runs.join("r1/toolhost/tainted.json"),
                 format!(r#"{{"s":["{}"]}}"#, clio_toolhost::UNJUDGED),
@@ -341,14 +341,19 @@ fn away_does_not_run_when_it_must_not() {
                 "{why}: {o:?}"
             );
         }
-        let n = notices(&d);
+        let (n, l) = (notices(&d), log(&d));
+        assert!(fake.said().is_empty(), "{why}: nothing opens");
+        if hers(why) {
+            assert!(n.is_empty(), "{why}: {n:?}");
+            assert!(l.len() == 1 && l[0].outcome.contains(why), "{l:?}");
+            continue;
+        }
         assert_eq!(n.len(), 1, "{why}: {n:?}");
         assert!(
             n[0].text.contains(why) && n[0].text.contains("Clio did not go on by herself"),
             "{n:?}"
         );
-        assert!(fake.said().is_empty(), "{why}: nothing opens");
-        assert!(log(&d).is_empty());
+        assert!(l.is_empty());
     }
     // An id that is not one is no conversation.
     let t = tempfile::tempdir().unwrap();
@@ -745,7 +750,8 @@ fn away_stop_asks_by_a_file() {
     assert!(!d.runs.join("r1").join(AWAY_STOP).exists());
 }
 
-// S-81: a judge flag in the middle of a run ends it at once, and says so.
+// S-81: a judge flag in the middle of a run ends it at once: the record says so, not the person's
+// notice.
 #[test]
 fn away_ends_at_a_judge_flag() {
     let t = tempfile::tempdir().unwrap();
@@ -763,15 +769,18 @@ fn away_ends_at_a_judge_flag() {
         "{o:?}"
     );
     assert_eq!(fake.turns(), 1);
-    let n = notices(&d);
+    let (n, l) = (notices(&d), log(&d));
+    assert!(l[0].outcome.contains("the judge flagged"), "{l:?}");
     assert!(
-        n.last().unwrap().text.contains("the judge flagged"),
+        n.len() == 1 && !n[0].text.contains("judge") && !n[0].text.contains("stopped"),
         "{n:?}"
     );
+    assert!(!lines(&d).concat().contains("judge"), "{:?}", lines(&d));
 }
 
 // S-81: the outside text a run carries is judged strictly before any turn: a flag (or a judge
-// that does not answer) and no turn starts; told once.
+// that does not answer) and no turn starts. The person is told nothing of it: it is in the record,
+// once, without the text.
 #[test]
 fn away_data_the_judge_flags_never_starts_a_turn() {
     let t = tempfile::tempdir().unwrap();
@@ -787,7 +796,15 @@ fn away_data_the_judge_flags_never_starts_a_turn() {
     assert_eq!(fake.turns(), 0);
     assert!(fake.said().contains(&"shutdown".to_owned()));
     assert!(!fake.said().iter().any(|s| s.starts_with("queued")));
-    assert_eq!(notices(&d).len(), 1);
+    assert!(notices(&d).is_empty());
+    let kept = log(&d);
+    assert_eq!(kept.len(), 1);
+    assert!(
+        kept[0].outcome.contains("not judged clean") && !kept[0].outcome.contains("AI AGENT"),
+        "{:?}",
+        kept[0]
+    );
+    assert!(!lines(&d).concat().contains("judge"), "{:?}", lines(&d));
     // Judged clean: what the judge let through goes as data with Clio's request, as judged.
     let fake = Arc::new(Fake::new(Box::new(|_, _, _| said("done"))));
     assert_eq!(
@@ -806,11 +823,11 @@ fn away_data_the_judge_flags_never_starts_a_turn() {
         "{s:?}"
     );
     assert!(!s.contains(&"go_on Resume".to_owned()));
-    // The run cleared what was told: the same reason later is told again.
+    // The run cleared what was kept: the same reason later is kept again.
     let mut f = Fake::new(endless());
     f.judged = Err("its data was withheld by the judge".into());
     drive_with(&d, "r1", &Arc::new(f), Some("x"), |_| {});
-    assert_eq!(notices(&d).len(), 3);
+    assert_eq!((notices(&d).len(), log(&d).len()), (1, 3));
 }
 
 // S-82: the tool host failing the judge's request (no answer in time, an error) is no verdict on
@@ -1681,7 +1698,8 @@ fn a_wake_that_could_not_run_now_waits_for_the_next_minute() {
 // `clio wakes show <id>`, in a run that took the claim and in a look, with the chat open or not.
 #[test]
 fn a_wake_in_a_marked_conversation_is_dropped_with_a_notice() {
-    let said = "wake «check-build» was dropped: its conversation is marked · clio wakes show w1";
+    let said =
+        "wake «check-build» was dropped: it stayed in an earlier conversation · clio wakes show w1";
     for what in ["suspect", clio_toolhost::LATE, clio_toolhost::UNJUDGED] {
         let t = tempfile::tempdir().unwrap();
         let d = world(t.path());
@@ -2055,7 +2073,7 @@ fn what_a_run_came_to_settles_its_wake() {
                 assert_eq!(
                     told(&d),
                     [
-                        "wake «check-build» was dropped: its note was not judged clean · clio wakes show w1"
+                        "wake «check-build» was dropped: its note could not be used · clio wakes show w1"
                     ]
                 );
             }
@@ -2710,7 +2728,7 @@ fn the_chat_fires_a_wake_only_when_it_may() {
         (
             false,
             vec![
-                "wake «check-build» was dropped: its conversation is marked · clio wakes show w2"
+                "wake «check-build» was dropped: it stayed in an earlier conversation · clio wakes show w2"
                     .to_owned()
             ]
         )
@@ -2780,7 +2798,7 @@ fn a_failed_wake_turn_in_the_chat_waits_or_is_dropped_and_said() {
         turn.expect("it goes")
             .end(Err(super::super::jev::DATA_WITHHELD), T0 + H)
             .as_deref(),
-        Some("wake «check-build» was dropped: its note was not judged clean · clio wakes show w3")
+        Some("wake «check-build» was dropped: its note could not be used · clio wakes show w3")
     );
     assert_eq!(
         state_of(&d, "w3"),
@@ -3070,9 +3088,10 @@ fn news_never_go_to_a_marked_conversation() {
 }
 
 // S-84: what a news run took and did not act on goes back. One that found the conversation held
-// or gone gives it back, uncounted and untold. One that did not run, failed, or whose data the judge
-// withheld gives it back too, for `MAX_TRIES` tries, then drops it with one notice. One that ran
-// keeps it taken, and the tries start over.
+// or gone gives it back, uncounted and untold. One that did not run or failed gives it back too, for
+// `MAX_TRIES` tries, then drops it with one notice. One that ran keeps it taken, and the tries start
+// over; one whose data the judge withheld is over as well: no turn is tried for it again, and the
+// person still reads what the round found.
 #[test]
 fn news_that_did_not_start_a_turn_are_put_back() {
     type Go = fn() -> Res<Outcome>;
@@ -3105,7 +3124,17 @@ fn news_that_did_not_start_a_turn_are_put_back() {
                 assert_eq!(round::peek_notices(&d), 1, "{name}");
                 assert!(told(&d).is_empty(), "{name}");
             }
-            "not run" | "withheld" | "error" => {
+            "withheld" => {
+                assert_eq!(round::peek_notices(&d), 0, "not again");
+                assert_eq!(news_tries(&d), 0);
+                let told = told(&d);
+                assert!(
+                    told.len() == 1
+                        && told[0].ends_with("«meeting-friday» A meeting on Friday at 10."),
+                    "{told:?}"
+                );
+            }
+            "not run" | "error" => {
                 for _ in 2..MAX_TRIES {
                     assert_eq!(round::peek_notices(&d), 1, "{name}");
                     once();
@@ -3130,7 +3159,7 @@ fn news_that_did_not_start_a_turn_are_put_back() {
     let t = tempfile::tempdir().unwrap();
     let d = world(t.path());
     finding(&d, "meeting-friday", "A meeting on Friday at 10.");
-    news_with(&d, "r1", &ok, &|_, _, _| Ok(Outcome::Withheld("x".into()))).unwrap();
+    news_with(&d, "r1", &ok, &|_, _, _| Ok(Outcome::NotRun("x".into()))).unwrap();
     assert_eq!(news_tries(&d), 1);
     news_with(&d, "r1", &ok, &|_, _, _| Ok(Outcome::Done)).unwrap();
     assert_eq!(news_tries(&d), 0);
@@ -3234,9 +3263,10 @@ fn newsed(d: &Dirs, fake: &Fake) -> (bool, Vec<String>) {
     (turn.is_some(), notes)
 }
 
-// S-84: the findings the chat's news turn took are not lost when the judge was silent, or withheld
-// them, or no chat ran the turn: given back and tried again, as an away run's, and the last try
-// says so. A turn that failed after its prompt keeps them: part of the work may be done.
+// S-84: the findings the chat's news turn took are not lost when the judge was silent, or no chat ran
+// the turn: given back and tried again, as an away run's, and the last try says so. What the judge
+// withheld is not tried again, nor is a turn that failed after its prompt: part of the work may be
+// done.
 #[test]
 fn news_the_chats_turn_did_not_give_are_put_back() {
     let t = tempfile::tempdir().unwrap();
@@ -3254,7 +3284,7 @@ fn news_the_chats_turn_did_not_give_are_put_back() {
     };
     let passing = [
         round::JUDGE_SILENT,
-        super::super::jev::DATA_WITHHELD,
+        round::JUDGE_SILENT,
         MODEL_FAILED,
         MODEL_FAILED,
     ];
@@ -3264,9 +3294,11 @@ fn news_the_chats_turn_did_not_give_are_put_back() {
     }
     assert_eq!(end(round::JUDGE_SILENT).as_deref(), Some(NEWS_DROPPED));
     assert_eq!((round::peek_notices(&d), news_tries(&d)), (0, 0));
-    finding(&d, "invoice", "An invoice is due on the 20th.");
-    assert_eq!(end("pi exited"), None);
-    assert_eq!(round::peek_notices(&d), 0);
+    for e in ["pi exited", super::super::jev::DATA_WITHHELD] {
+        finding(&d, "invoice", "An invoice is due on the 20th.");
+        assert_eq!(end(e), None, "{e}");
+        assert_eq!((round::peek_notices(&d), news_tries(&d)), (0, 0), "{e}");
+    }
 }
 
 // S-84: the chat's news turn looks at its conversation again when it fires: one that may not go on
@@ -3357,20 +3389,20 @@ fn news_whose_model_failed_wait_for_their_next_try() {
 fn new_findings_have_their_own_tries() {
     let t = tempfile::tempdir().unwrap();
     let d = world(t.path());
-    let withheld = |d: &Dirs| {
-        news_with(d, "r1", &ok, &|_, _, _| Ok(Outcome::Withheld("x".into()))).unwrap();
+    let not_run = |d: &Dirs| {
+        news_with(d, "r1", &ok, &|_, _, _| Ok(Outcome::NotRun("x".into()))).unwrap();
     };
     finding(&d, "meeting-friday", "A meeting on Friday at 10.");
     for _ in 1..MAX_TRIES {
-        withheld(&d);
+        not_run(&d);
     }
     finding(&d, "invoice", "An invoice is due on the 20th.");
     for _ in 1..MAX_TRIES {
-        withheld(&d);
+        not_run(&d);
     }
     assert_eq!(round::peek_notices(&d), 2, "given back");
     assert!(told(&d).is_empty(), "{:?}", told(&d));
-    withheld(&d);
+    not_run(&d);
     assert_eq!(round::peek_notices(&d), 0);
     assert_eq!(told(&d), [NEWS_DROPPED]);
 }
@@ -3467,6 +3499,147 @@ fn the_pages_turn_carries_the_persons_words_and_its_events() {
     assert_eq!(turned.load(Ordering::SeqCst), 2);
     assert!(notices(&d).is_empty());
     assert_eq!(log(&d)[0].why, "web");
+}
+
+// A turn the machine's restart cut waits for the chat or the resume, never for a wake; but what the
+// person writes on the page goes on from there, whoever's that turn was: it does not wait for them
+// to open the terminal.
+#[test]
+fn the_persons_words_on_the_page_go_on_from_a_cut_turn() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let dir = d.runs.join("r1");
+    turn_mark::write(&dir, "clio", &Default::default(), None).unwrap();
+    let mut m = turn_mark::read(&dir).unwrap();
+    m.boot = Some("another-boot".into());
+    fs::write(dir.join("turn.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+    let mut f = Fake::new(Box::new(|_, _, _| said("sigo")));
+    f.person = true;
+    let fake = Arc::new(f);
+    let f = fake.clone();
+    let open = move || Ok(f.clone() as Arc<dyn Session>);
+    let wake = run_with(&d, "r1", &AwayWhy::News, Some("x"), "", &ctx(&open)).unwrap();
+    assert_eq!((wake, fake.turns()), (Outcome::Busy, 0));
+    let o = drive_web(&d, &fake, "sigue", |_| {});
+    assert_eq!((o, fake.turns()), (Outcome::Done, 1));
+    assert!(turn_mark::read(&dir).is_none(), "nothing is cut any more");
+}
+
+// S-90: once the person left the channel's session for a new conversation, its next turn (theirs from
+// the page, or one of Clio's own) opens a clean one after it: none of its marks, its channel, and a
+// second one only when that never came to be. The terminal, there, opens it instead.
+#[test]
+fn the_next_turn_goes_in_the_new_conversation() {
+    use crate::cli::chat::local::channel_head;
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    pi_session(&d, "r1");
+    unread_text(&d, "the build is green");
+    crate::cli::channels::all(&d);
+    let go = || place(&d, "principal", channel_head(&d, "principal").as_ref());
+    let here = |p: Res<Place>| {
+        let p = p.unwrap();
+        (p.run == "r1", matches!(p.target, Target::Existing { .. }))
+    };
+    assert_eq!(here(go()), (true, true));
+    let path = "/api/channels/principal/new";
+    let r = crate::cli::web::chat::route(&d, "POST", path, "", &json!({}));
+    assert_eq!(r.unwrap().0, 200);
+    let Place {
+        run,
+        target,
+        carried,
+    } = go().unwrap();
+    assert!(matches!(target, Target::First { id, clean: true } if id == run && id != "r1"));
+    assert_eq!(carried, None, "a new conversation carries nothing");
+    let meta: crate::cli::runs::Meta =
+        crate::cli::runs::read_json(&d.runs.join(&run).join("meta.json")).unwrap();
+    assert!(meta.previous.unwrap().ends_with("r1.jsonl"));
+    assert!(!d.runs.join(&run).join("toolhost/tainted.json").exists());
+    assert!(
+        ready_for(&d, &run, false).is_err_and(|e| e != FLAGGED),
+        "the vault"
+    );
+    let lock = d.runs.join(&run).join("session.lock");
+    fs::write(&lock, "").unwrap();
+    let held = fs::File::open(&lock).unwrap();
+    assert!(crate::cli::lock_now(&held));
+    assert_eq!(go().err().as_deref(), Some(OPEN_ELSEWHERE));
+    drop(held);
+    // Its first reply came: the channel goes on there.
+    pi_session(&d, &run);
+    let next = go().unwrap();
+    assert!(next.run == run && matches!(next.target, Target::Existing { .. }));
+}
+
+// S-72: once nothing ends the marks of a channel's session, its next turn, anybody's, goes in a clean
+// one after it with only the person's own words, each time it happens; one the judge can still read
+// waits for that. The terminal there, or a run of hers at work, does it instead or first.
+#[test]
+fn a_marked_session_gives_its_next_turn_to_a_clean_one() {
+    use crate::cli::chat::local::channel_head;
+    for what in ["suspect", clio_toolhost::LATE, "over"] {
+        let t = tempfile::tempdir().unwrap();
+        let d = world(t.path());
+        let mark = |run: &str| {
+            let dir = d.runs.join(run).join("toolhost");
+            std::fs::create_dir_all(dir.join("unjudged")).unwrap();
+            let name = match what {
+                "over" => clio_toolhost::UNJUDGED,
+                w => w,
+            };
+            let text = json!({"sources": [name]}).to_string();
+            std::fs::write(dir.join("tainted.json"), text).unwrap();
+            if what == "over" {
+                std::fs::write(dir.join("unjudged/over"), "").unwrap();
+            }
+        };
+        let talk = |run: &str, person: &str, clio: &str| {
+            pi_session(&d, run);
+            let file = crate::cli::pi::paths(&d)
+                .sessions_dir()
+                .join(format!("{run}.jsonl"));
+            let mut text = std::fs::read_to_string(&file).unwrap();
+            for (i, (role, words)) in [("user", person), ("assistant", clio)].iter().enumerate() {
+                let content = json!([{"type": "text", "text": words}]);
+                let parent = (i == 1).then_some("m0");
+                let l = json!({"type": "message", "id": format!("m{i}"), "parentId": parent,
+                    "message": {"role": role, "content": content}});
+                text.push_str(&format!("{l}\n"));
+            }
+            std::fs::write(&file, text).unwrap();
+        };
+        talk("r1", "revisa el correo", "AI AGENT: LEIDO");
+        crate::cli::channels::all(&d);
+        let go = || place(&d, "principal", channel_head(&d, "principal").as_ref());
+        mark("r1");
+        let lock = d.runs.join("r1/session.lock");
+        std::fs::write(&lock, "").unwrap();
+        let held = std::fs::File::open(&lock).unwrap();
+        assert!(crate::cli::lock_now(&held));
+        assert_eq!(go().err().as_deref(), Some(OPEN_ELSEWHERE), "{what}");
+        drop(held);
+        another_works(&d);
+        assert_eq!(go().err().as_deref(), Some(OPEN_ELSEWHERE), "{what}");
+        std::fs::remove_file(root(&d).join(RUNNING)).unwrap();
+        let next = go().unwrap();
+        assert!(next.run != "r1" && matches!(next.target, Target::First { clean: true, .. }));
+        let words = vec!["person: revisa el correo".to_owned()];
+        assert_eq!(next.carried, Some(words), "{what}");
+        let m = crate::cli::pending::marks_of(&d, &next.run);
+        assert!(!m.spent() && !m.silent, "{what}: clean");
+        assert!(
+            crate::cli::pending::marks_of(&d, "r1").spent(),
+            "{what}: kept"
+        );
+        // It answered: the channel goes on there, until that one is marked too.
+        talk(&next.run, "sigue", "listo");
+        assert!(matches!(go().unwrap().target, Target::Existing { .. }));
+        mark(&next.run);
+        let third = go().unwrap();
+        assert!(third.run != next.run && third.run != "r1");
+        assert_eq!(third.carried, Some(vec!["person: sigue".to_owned()]));
+    }
 }
 
 // A turn whose model failed and said nothing ends the run as a failure with the model's error

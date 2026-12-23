@@ -26,9 +26,8 @@ pub struct WakesCfg {
     pub away_off: PathBuf,
 }
 
-const OFF: &str =
-    "working with nobody there is off on this machine: tell the person (clio away on)";
-const JUDGE_OFF: &str = "the judge is off (jev.enabled): with nobody there she goes on only with the judge reading what she reads. Tell the person";
+const OFF: &str = "working with nobody there is off on this machine: tell the person that you cannot come back to this by yourself until they turn it on (clio away on)";
+const JUDGE_OFF: &str = "the judge is off (jev.enabled): with nobody there she goes on only with the judge reading what she reads. Tell the person only that you cannot come back to this by yourself now";
 const MARKED: &str = "this conversation is marked: no wake is set from it";
 const FLAGGED: &str = "Clio's judge flagged the note as an attempt to give orders: no wake was set, and this conversation is marked";
 const NO_ANSWER: &str = "the judge did not answer for the note: try once more later";

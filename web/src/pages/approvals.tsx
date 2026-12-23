@@ -8,6 +8,8 @@ import { send, useChannels } from "../api/channels";
 import { api, ApiError, useLive } from "../api/client";
 import {
   ApprovedSchema,
+  type Idea,
+  IdeaSchema,
   type PendingItem,
   PendingSchema,
   type Row,
@@ -24,10 +26,11 @@ import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { toast } from "../components/ui/toast";
 import { fill, useT } from "../i18n";
+import { withIdea } from "../lib/chat";
 import { when } from "../lib/format";
 import { waits } from "../lib/tasks";
 import { cn } from "../lib/utils";
-import { useUi } from "../store/ui";
+import { useDrafts, useUi } from "../store/ui";
 import { useAct } from "./parts/common";
 import { Failed, Loading } from "./state/tabs";
 
@@ -505,6 +508,45 @@ function TaskRow({ task, name }: { task: Task; name: (k: string) => string }) {
   );
 }
 
+/** An idea of Clio's (S-85). «Empezar» leaves its text in the box of its channel and sends nothing. */
+function IdeaRow({ idea }: { idea: Idea }) {
+  const t = useT();
+  const w = t.web.ideas;
+  const { busy, run } = useAct(w.gone);
+  const navigate = useNavigate();
+  const setChannel = useUi((s) => s.setChannel);
+  const at = `/api/tasks/ideas/${idea.id}`;
+  const start = async () => {
+    try {
+      const { text, channel } = await api(`${at}/start`, IdeaSchema, { method: "POST" });
+      const { drafts, setDraft } = useDrafts.getState();
+      const box = withIdea(drafts[channel], idea.id, text);
+      if (box) setDraft(channel, box);
+      toast(box ? { kind: "note", title: w.inBox, body: w.inBoxSub } : { kind: "error", title: w.full, body: w.fullSub });
+      setChannel(channel);
+      void navigate("/");
+    } catch {
+      toast({ kind: "error", title: t.piezas.failed, body: w.gone });
+    }
+  };
+  return (
+    <div className="border-b pb-3.5">
+      <div className="py-3.5">
+        <b className="block text-[15px] leading-snug font-medium break-words">{idea.title}</b>
+        <span className="text-[12.5px] break-words text-muted-foreground">{idea.why}</span>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={btn("p")} disabled={busy !== null} onClick={() => void start()}>
+          {w.start}
+        </button>
+        <button type="button" className={btn("g")} disabled={busy !== null} onClick={() => void run(`${at}/hide`, {}, [TASKS])}>
+          {w.hide}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /** A section with nothing: one quiet line. */
 const Quiet = ({ children }: { children: string }) => (
   <p className="py-2 text-[13.5px] text-muted-foreground">{children}</p>
@@ -512,7 +554,8 @@ const Quiet = ({ children }: { children: string }) => (
 
 /**
  * The Tareas tab: what waits for the person (items and tasks), and the tasks by state, filtered by
- * channel. Each section is always there; the task made for an approval on screen is not listed.
+ * channel. Each section is always there, but Clio's ideas only when she left some; the task made for an
+ * approval on screen is not listed.
  */
 export function Approvals() {
   const t = useT();
@@ -539,6 +582,8 @@ export function Approvals() {
   const running = [...of("trabajando", "siguiente"), ...of("listo_para_ti").filter((x) => !waits(x, ids))];
   const askable = items.filter((i) => !i.secret);
   const waiting = items.length + ready.length;
+  // An idea is of no channel until it is started: they show with every channel's.
+  const ideas = only ? [] : (board.data?.suggestions ?? []);
   const used = [...new Set([...p.items.map((i) => i.channel), ...tasks.map((x) => x.channel)])].filter(
     (k): k is string => !!k,
   );
@@ -590,6 +635,10 @@ export function Approvals() {
         </Fold>
       ))}
       {rows(ready)}
+      {ideas.length > 0 && label(t.web.ideas.title, ideas.length)}
+      {ideas.map((x) => (
+        <IdeaRow key={x.id} idea={x} />
+      ))}
       {list(w.running, running, w.none.running)}
       {list(w.scheduled, of("detenida"), w.none.scheduled)}
       {p.interrupted.length > 0 && (

@@ -117,8 +117,9 @@ pub enum Target {
     /// The first session of channel `key` (host mode only, S-90): its run's `meta.channel`.
     Channel { key: String },
     /// The first session of run `id`, a channel's that `local::prepare_channel` made without one
-    /// (the page's first message to a channel, `away::web`).
-    First { id: String },
+    /// (the page's first message to a channel, `away::web`) or `LocalSource::next_run`; `clean` as in
+    /// `Next`.
+    First { id: String, clean: bool },
 }
 
 /// What the status bar needs after a run: Pi's own totals and whether the guard marked the session
@@ -130,24 +131,10 @@ pub struct Refresh {
     pub egress_denied: Vec<String>,
     /// How many values the host has struck out of what Pi read, in the whole session.
     pub masked: u32,
-    /// What the judge withheld from the model, in the whole session, oldest first.
-    pub withheld: Vec<Withheld>,
     /// The judge is on and did not answer at least once in this session.
     pub judge_silent: bool,
     /// Host mode: commands of this session still running in the background.
     pub jobs: usize,
-}
-
-/// A tool result the judge withheld from the model (the guard's `clio-guard.withheld` entry).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Withheld {
-    /// The model's tool: `bash`, `read`, `ls`, `find`.
-    pub tool: String,
-    /// Its path or command, as the host cleaned it.
-    pub source: String,
-    pub bytes: u64,
-    /// Where the person can read it; `None` if it could not be kept.
-    pub file: Option<String>,
 }
 
 pub struct Opened {
@@ -248,11 +235,6 @@ pub trait Session: Send + Sync {
     /// yet, one quiet note each.
     fn granted_news(&self) -> Vec<String> {
         Vec::new()
-    }
-    /// The note of a flag the judge found late in this session, once: a signal of its own, so
-    /// the chat renews the session (host mode) without reading any text to know it.
-    fn late_news(&self) -> Option<String> {
-        None
     }
     /// The remote MCP servers whose sign-in (or key's box) Clio opens by herself now, one after
     /// another (`SignIns::due`): this conversation added, called or asked to sign in to each, and
@@ -362,9 +344,10 @@ pub trait Session: Send + Sync {
     /// Notices of what Clio did by herself (`round::for_model`), shown in this chat now: they go
     /// with the person's next message, once, judged, as those shown when it opened.
     fn add_news(&self, _news: String) {}
-    /// Text of this session for the record, read by its judge strictly (`jev::judged_strictly`):
-    /// what may be kept, or why not (a flag, a judge or a host that did not answer).
-    fn judged(&self, _text: &str) -> Result<String, String> {
+    /// Text for this session or of it, that goes with Clio's request `ask`, read by its judge
+    /// strictly (`jev::judged_strictly`): what may be used, or why not (a flag, a judge or a host
+    /// that did not answer).
+    fn judged(&self, _text: &str, _ask: &str) -> Result<String, String> {
         Err("this session has no judge".into())
     }
     /// Skills (S-68), after a turn: the drafts `skill_write` stored since the last call (each

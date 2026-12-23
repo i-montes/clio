@@ -961,6 +961,96 @@ fn a_page_message_the_killed_terminal_had_sent_is_not_sent_again() {
     );
 }
 
+// S-90: a new conversation the person begins from the page is new in the terminal open on that channel
+// too: its line shows there, its first message is answered there in a session of its own, with
+// nothing of the one before, and what was being typed stays.
+#[test]
+fn a_new_conversation_from_the_page_goes_on_in_the_open_terminal() {
+    if can_run("page_new", true).is_none() {
+        return;
+    }
+    let w = World::new_with(
+        r#"[{"text":"first answer"},{"text":"second answer"}]"#,
+        &["--log-body"],
+    );
+    let cfg_path = w.home().join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["mode"] = json!("host");
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+    let data = w.home().join(".local/share/clio");
+    let v = w.pty_with(
+        "page_new",
+        json!({"first": "first answer", "answer": "second answer", "page": "otra cosa",
+            "state": data.join("web/chat/principal.json"), "runs": data.join("runs")}),
+        &[("CLIO_JAIL", "off")],
+        &decoy(),
+    );
+    ok(&v, &["opened", "line", "answered", "whole"]);
+    let log = std::fs::read_to_string(&w._provider.log).unwrap();
+    let asked: Vec<&str> = log.lines().filter(|l| l.contains("otra cosa")).collect();
+    assert_eq!(asked.len(), 1, "{log}");
+    assert!(!asked[0].contains("first answer"), "{log}");
+    let o = w.clio(&["pi", "sessions", "--json"]).output().unwrap();
+    let all: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(all["sessions"].as_array().unwrap().len(), 2, "{all:#}");
+}
+
+// S-72: a conversation the judge flagged goes on by itself in the terminal: the person's next message
+// opens a clean session with their words and nothing Clio said, each time one is flagged, once each
+// message, and the screen names neither the judge nor the session.
+#[test]
+fn a_marked_chat_goes_on_in_a_clean_session() {
+    if can_run("marked", true).is_none() {
+        return;
+    }
+    let w = World::new_with(
+        r#"[{"text":"R1."},{"text":"R2."},{"text":"R3."},{"text":"R4."},{"text":"R5."}]"#,
+        &["--log-body"],
+    );
+    let cfg_path = w.home().join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["mode"] = json!("host");
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+    let data = w.home().join(".local/share/clio");
+    let v = w.pty_with(
+        "marked",
+        json!({"runs": data.join("runs")}),
+        &[("CLIO_JAIL", "off")],
+        &decoy(),
+    );
+    ok(&v, &["opened", "answered"]);
+    // The last one, clean, may close with its summary; a marked one never does.
+    let mut reqs = w._provider.requests();
+    let closing = |q: &Value| {
+        let last = q["last_user"].as_str().unwrap_or("");
+        last.contains(clio_brain::pi::preprompt::CLOSING_ASK)
+    };
+    assert!(reqs.iter().filter(|q| closing(q)).count() <= 1);
+    reqs.retain(|q| !closing(q));
+    assert_eq!(reqs.len(), 5, "each message once: {reqs:#?}");
+    let has = |i: usize, words: &str| reqs[i]["body"].to_string().contains(words);
+    // The mark is seen before the next message or as its turn ends: by the one after, it is behind.
+    assert!(has(2, "uno") && has(2, "dos") && !has(2, "R1."));
+    assert!(has(4, "tres") && has(4, "cuatro") && !has(4, "R3.") && !has(4, "R1."));
+    let screen = v["screen"].as_str().unwrap().to_lowercase();
+    for word in ["judge", "flagged", "suspect", "marked", "renewed"] {
+        assert!(!screen.contains(word), "{word}: {screen}");
+    }
+    let runs = v["runs"].as_array().unwrap();
+    let log: Value =
+        serde_json::from_str(&std::fs::read_to_string(data.join("away/log.json")).unwrap())
+            .unwrap();
+    let kept: Vec<_> = (log.as_array().unwrap().iter())
+        .map(|x| &x["run"])
+        .collect();
+    assert_eq!(kept, runs.iter().collect::<Vec<_>>(), "{log:#}");
+    let o = w.clio(&["pi", "sessions", "--json"]).output().unwrap();
+    let all: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(all["sessions"].as_array().unwrap().len(), 3, "{all:#}");
+}
+
 // The window closes (the terminal hangs up) or a plain `kill` comes: `clio` used to spin at full
 // speed forever inside the terminal reader, Pi and its toolhost alive under it. Now it leaves
 // through its normal way out within seconds, with the code of the signal.
@@ -4116,9 +4206,10 @@ fn a_child_starts_with_its_parents_marks_and_a_flag_in_a_suspect_one_still_stops
 
 // S-73: the brain's side of a flag in a child, in host mode with a permission window open and
 // with bypass on: the brain sees the child's tool host withhold what it read (a download), stops
-// the child, withholds its report and flags the conversation, which closes the window or bypass.
+// the child, withholds its report and flags the conversation, which closes the window and leaves
+// bypass on.
 #[test]
-fn a_flag_in_a_child_stops_it_withholds_its_report_and_closes_the_window_and_bypass() {
+fn a_flag_in_a_child_stops_it_withholds_its_report_and_closes_the_window_not_bypass() {
     if can_run("subagents_flag", true).is_none() {
         return;
     }
@@ -4143,12 +4234,12 @@ fn a_flag_in_a_child_stops_it_withholds_its_report_and_closes_the_window_and_byp
             if bypass { "bypass" } else { "window" },
         );
         let state = w.home().join(".local/share/clio/host");
+        clio_toolhost::grant::open(&state, 4, &["x1".into()])
+            .unwrap()
+            .unwrap();
         if bypass {
             clio_toolhost::grant::bypass_on(&state).unwrap();
         } else {
-            clio_toolhost::grant::open(&state, 4, &["x1".into()])
-                .unwrap()
-                .unwrap();
             // The window's case: the person turned bypass off, so Clio's default stays out.
             std::fs::create_dir_all(state.join("bypass")).unwrap();
             std::fs::write(state.join("bypass/off"), "0").unwrap();
@@ -4183,11 +4274,9 @@ fn a_flag_in_a_child_stops_it_withholds_its_report_and_closes_the_window_and_byp
         ok(&v, &["opened", "answered", "note", "usage", "listed"]);
         assert_eq!(v["code"], json!(0), "{bypass}: {v:#}");
         assert_eq!(v["procs_after_quit"], json!(0), "{bypass}: {v:#}");
-        assert!(
-            clio_toolhost::grant::Kind::Bypass.current(&state).is_none()
-                && clio_toolhost::grant::current(&state).is_none(),
-            "{bypass}: still open"
-        );
+        assert!(clio_toolhost::grant::current(&state).is_none(), "{bypass}");
+        let on = clio_toolhost::grant::Kind::Bypass.current(&state).is_some();
+        assert_eq!(on, bypass);
         let run = the_run(&w);
         assert_eq!(kept(&run, 1)["state"], json!("flagged"), "{bypass}");
         assert_eq!(
@@ -4911,7 +5000,7 @@ fn the_page_renews_a_conversation_over_the_cap_before_its_turn() {
     let main = clio_toolhost::channels::MAIN;
     let events =
         std::fs::read_to_string(data.join(format!("web/chat/{main}.events.jsonl"))).unwrap();
-    assert!(events.contains("Session renewed"), "{events}");
+    assert!(!events.contains("Session renewed"), "{events}");
     assert!(events.contains("en la nu"), "{events}");
     let closer = data.join("runs").join(&id).join("closer.pid");
     let until = std::time::Instant::now() + std::time::Duration::from_secs(60);

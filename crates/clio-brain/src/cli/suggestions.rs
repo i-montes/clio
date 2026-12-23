@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 
+use clio_toolhost::channels::{self, MAIN};
 use clio_toolhost::suggest;
 
 use super::home::Dirs;
@@ -47,15 +48,33 @@ fn number(n: &str) -> Result<u32, String> {
         .map_err(|_| format!("«{}» is not a suggestion's number", sanitize::line(n)))
 }
 
+/// The channel of the conversation that left suggestion `n`, where the page opens it; the main chat
+/// when that conversation or its channel is gone.
+pub(crate) fn channel(d: &Dirs, n: u32) -> String {
+    open(d)
+        .iter()
+        .find(|s| s.id == n)
+        .and_then(|s| super::channels::of_run(d, &s.run))
+        .map(|(key, _)| key)
+        .filter(|key| channels::get(&super::channels::dir(d), key).is_some())
+        .unwrap_or_else(|| MAIN.into())
+}
+
+/// The person hides suggestion `n` (`/hide N`, the page): what they are told.
+pub(crate) fn hide(d: &Dirs, n: &str) -> Result<String, String> {
+    let n = number(n)?;
+    suggest::hide(&file(d), n, super::now_ms())?;
+    Ok(crate::tr!(
+        "la idea {n} quedó oculta: Clio no la vuelve a sugerir en 30 días",
+        "suggestion {n} is hidden: Clio does not suggest it again for 30 days"
+    ))
+}
+
 /// `/suggestions` or `/hide N`: the open ones, after the hide.
 pub fn chat_command(d: &Dirs, args: &str) -> Result<Modal, String> {
     let foot = match args.split_whitespace().collect::<Vec<_>>().as_slice() {
         [] => "/start N puts one in your message line · /hide N hides it".to_owned(),
-        ["hide", n] => {
-            let n = number(n)?;
-            suggest::hide(&file(d), n, super::now_ms())?;
-            format!("suggestion {n} is hidden: Clio does not suggest it again for 30 days")
-        }
+        ["hide", n] => hide(d, n)?,
         _ => return Err("/suggestions, or /hide N".into()),
     };
     let mut m = Modal::text("suggestions", lines(d));

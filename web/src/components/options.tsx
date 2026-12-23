@@ -1,5 +1,5 @@
-import { ChevronRight, ShieldAlert } from "lucide-react";
-import { useState } from "react";
+import { ChevronRight, ShieldAlert, SquarePen } from "lucide-react";
+import { type ReactNode, useState } from "react";
 import { Link } from "react-router";
 import { useSWRConfig } from "swr";
 
@@ -22,16 +22,39 @@ type Change = { section: string; name: string; value: unknown };
 /**
  * The chat's options, straight to `config.json` as the settings page saves them: the language,
  * the memory before each message and the judge; the subagents and the rest live in Ajustes. A
- * delicate one asks first. The mouse is the terminal's: the page does not show it.
+ * delicate one asks first. The mouse is the terminal's: the page does not show it. `onNew` begins a
+ * new conversation of the channel (none: there is nothing to leave), which waits while Clio is
+ * `working`.
  */
-export function OptionsSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function OptionsSheet({
+  open,
+  onClose,
+  working,
+  onNew,
+}: {
+  open: boolean;
+  onClose: () => void;
+  working: boolean;
+  onNew?: () => Promise<void>;
+}) {
   const t = useT();
   const w = t.web.opts;
   const { data, mutate } = useConfig();
   const lang = useClioState().data?.language;
   const global = useSWRConfig().mutate;
   const [asking, setAsking] = useState<Change | null>(null);
+  const [fresh, setFresh] = useState(false);
   const [busy, setBusy] = useState(false);
+  const close = () => {
+    setFresh(false);
+    onClose();
+  };
+  const begin = async () => {
+    setBusy(true);
+    await onNew?.();
+    setBusy(false);
+    close();
+  };
   const field = (section: string, name: string) =>
     data?.sections.find((s) => s.id === section)?.fields.find((f) => f.name === name);
 
@@ -69,32 +92,51 @@ export function OptionsSheet({ open, onClose }: { open: boolean; onClose: () => 
   };
   const parallel = field("subagent", "max_parallel")?.value;
 
+  const ask = (body: ReactNode, yes: string, back: () => void, go: () => void) => (
+    <div className="flex flex-col gap-3">
+      {body}
+      <div className="flex gap-2">
+        <button type="button" className={cn(btn(), "flex-1")} onClick={back}>
+          {t.settings.confirm.cancel}
+        </button>
+        <button type="button" className={cn(btn("p"), "flex-[2]")} disabled={busy} onClick={go}>
+          {yes}
+        </button>
+      </div>
+    </div>
+  );
+
   return (
-    <Dialog open={open} onClose={onClose} title={w.title} closeLabel={t.settings.close} className={sheet}>
-      {asking ? (
-        <div className="flex flex-col gap-3">
+    <Dialog open={open} onClose={close} title={fresh ? w.fresh[0] : w.title} closeLabel={t.settings.close} className={sheet}>
+      {fresh ? (
+        ask(<p className="text-sm">{w.freshAsk}</p>, w.freshYes, () => setFresh(false), () => void begin())
+      ) : asking ? (
+        ask(
           <Alert variant="destructive">
             <ShieldAlert />
             <AlertDescription>
               {t.settings.confirm.risks[`${asking.section}.${asking.name}`] ?? t.settings.confirm.title}
             </AlertDescription>
-          </Alert>
-          <div className="flex gap-2">
-            <button type="button" className={cn(btn(), "flex-1")} onClick={() => setAsking(null)}>
-              {t.settings.confirm.cancel}
-            </button>
-            <button
-              type="button"
-              className={cn(btn("p"), "flex-[2]")}
-              disabled={busy}
-              onClick={() => void save(asking, true)}
-            >
-              {w.confirm}
-            </button>
-          </div>
-        </div>
+          </Alert>,
+          w.confirm,
+          () => setAsking(null),
+          () => void save(asking, true),
+        )
       ) : (
         <div className="flex flex-col divide-y">
+          {onNew && (
+            <button
+              type="button"
+              // Not `disabled`: why it waits is read out too.
+              aria-disabled={working}
+              onClick={() => !working && setFresh(true)}
+              className={cn("-mx-2.5 rounded-xl px-2.5 text-left aria-disabled:opacity-60", press)}
+            >
+              <Opt title={w.fresh[0]} sub={working ? w.freshWaits : w.fresh[1]}>
+                <SquarePen className="size-4 text-muted-foreground" />
+              </Opt>
+            </button>
+          )}
           <Opt title={w.lang[0]} sub={w.lang[1]}>
             <div className="flex rounded-[10px] bg-soft p-[3px]" role="group" aria-label={w.lang[0]}>
               {(["es", "en"] as const).map((l) => (

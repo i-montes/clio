@@ -175,7 +175,16 @@ const tasks = {
     task("t6", "Visto bueno: bash", "listo_para_ti", "principal", { aside: true, pending: ["p1"] }),
     task("t7", "Visto bueno: exec", "resuelta", "principal", { aside: true }),
   ],
-  suggestions: [],
+  suggestions: [
+    {
+      id: 1,
+      title: "Un índice para tus notas",
+      why: "Hoy buscas a mano",
+      text: "Haz un índice de mis notas de lectura,\npor tema y por fecha.",
+      channel: "lecturas",
+    },
+    { id: 2, title: "Limpiar las descargas", why: "Hay 40 archivos viejos", text: "Dime qué archivos de Descargas ya no uso.", channel: "principal" },
+  ],
 };
 
 // The connections: the catalog's own words, and made up servers of it in each state.
@@ -657,6 +666,14 @@ export async function mockFetch(input: RequestInfo | URL, init: RequestInit = {}
   if (method === "GET" && path in fixed) return json(200, fixed[path]);
   const connection = mcpAnswer(method, path, body);
   if (connection) return json(200, connection);
+  const idea = path.match(/^\/api\/tasks\/ideas\/(\d+)\/(start|started|hide)$/);
+  if (method === "POST" && idea) {
+    const at = tasks.suggestions.findIndex((s) => s.id === Number(idea[1]));
+    if (at < 0) return json(422, { error: "no existe" });
+    if (idea[2] === "start") return json(200, tasks.suggestions[at]);
+    tasks.suggestions.splice(at, 1);
+    return json(200, { said: idea[2] === "hide" ? "la idea quedó oculta" : "" });
+  }
   // `window.notice(channel, text)` in the console: as if Clio notified it.
   if (path === "/api/notices") return json(200, { notices: notices.splice(0) });
   if (path === "/api/push") return json(200, { key: "BA" });
@@ -728,6 +745,16 @@ export async function mockFetch(input: RequestInfo | URL, init: RequestInit = {}
         push(l, { kind: "turn_end", turn: l.turn, outcome: "stopped" });
       }
       return json(200, { stopped, dropped });
+    }
+    case "POST new": {
+      const { running } = state();
+      if (running) return json(409, { error: "Clio está trabajando en este canal: espera a que termine o párala" });
+      const all = messages[ch.key] ?? [];
+      if (all.length && all.at(-1)?.role !== "separator") {
+        all.push(msg(`new:${l.seq}`, "separator", "sesión nueva", 0));
+        push(l, { kind: "turn_end", turn: null });
+      }
+      return json(200, { said: "ok" });
     }
     case "POST edit":
       Object.assign(ch, body);

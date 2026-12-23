@@ -103,6 +103,14 @@ pub struct Marks {
     pub conceals: bool,
 }
 
+impl Marks {
+    /// Nothing that may happen in the conversation ends its marks: it goes on in a clean session, with
+    /// only the person's words (`away::place`, `tui`). A text the judge can still read is not this.
+    pub fn spent(&self) -> bool {
+        self.suspect || self.late || self.over
+    }
+}
+
 /// The marks of run `run` (`Marks`), from its tool host's folder.
 pub fn marks_of(dirs: &Dirs, run: &str) -> Marks {
     if !valid_id(run) {
@@ -295,13 +303,13 @@ pub fn bypass_still_asks() -> &'static str {
     pick(BYPASS_KEEPS_ES, BYPASS_KEEPS)
 }
 
-const BYPASS_BOX_ES: &str = "Con bypass encendido Clio no te pregunta nada, sin fin, hasta `/bypass off`: su juez decide solo en tu lugar. Eso incluye cambios en la configuración de la propia Clio (sus carpetas, sus comandos `clio`, las claves), programas que corren fuera de la jaula (systemd-run, D-Bus, cron, at, tmux, screen, una unidad o un archivo de arranque del shell), comandos que abren tus almacenes de credenciales (~/.ssh, ~/.aws, los perfiles de tus navegadores…) y skills de fuera. Lo que el juez marca, o por lo que no responde, no se hace, y su primera marca apaga bypass.";
+const BYPASS_BOX_ES: &str = "Con bypass encendido Clio no te pregunta nada, sin fin, hasta `/bypass off`: su juez decide solo en tu lugar. Eso incluye cambios en la configuración de la propia Clio (sus carpetas, sus comandos `clio`, las claves), programas que corren fuera de la jaula (systemd-run, D-Bus, cron, at, tmux, screen, una unidad o un archivo de arranque del shell), comandos que abren tus almacenes de credenciales (~/.ssh, ~/.aws, los perfiles de tus navegadores…) y skills de fuera. Lo que el juez marca, o por lo que no responde, no se hace. Una marca no apaga bypass: en esa conversación Clio no hace nada más en tu lugar, y en las demás sigue sin preguntarte.";
 
-const BYPASS_KEEPS_ES: &str = "Lo que te sigue esperando, sin que Clio te pregunte: un secreto que solo tú puedes escribir, un cambio en tus bloques desde una conversación que leyó texto de fuera, y un servidor MCP que no está en el catálogo de Clio. Clio lo anota una vez en el chat y sigue con lo demás; lo respondes con /pending cuando quieras. Lo apartado por una ronda sigue esperándote. Lo que el juez marca se rechaza y apaga bypass; lo que no leyó, o por lo que no respondió, te espera, y se hace más tarde solo si la marca del juez termina y bypass responde por esa clase de acto.";
+const BYPASS_KEEPS_ES: &str = "Lo que te sigue esperando, sin que Clio te pregunte: un secreto que solo tú puedes escribir, un cambio en tus bloques desde una conversación que leyó texto de fuera, y un servidor MCP que no está en el catálogo de Clio. Clio lo anota una vez en el chat y sigue con lo demás; lo respondes con /pending cuando quieras. Lo apartado por una ronda sigue esperándote. Lo que el juez marca se rechaza, y bypass no responde por nada más en esa conversación; lo que no leyó, o por lo que no respondió, te espera, y se hace más tarde solo si la marca del juez termina y bypass responde por esa clase de acto.";
 
-const BYPASS_BOX: &str = "With bypass on Clio asks you nothing, with no end, until `/bypass off`: her judge alone decides in your place. That includes changes to Clio's own setup (her folders, her `clio` commands, keys), programs that run outside the jail (systemd-run, D-Bus, cron, at, tmux, screen, a unit or shell start-up file), commands that open your credential stores (~/.ssh, ~/.aws, your browsers' profiles…), skills from outside. What the judge flags or does not answer for is not done, and its first flag turns bypass off.";
+const BYPASS_BOX: &str = "With bypass on Clio asks you nothing, with no end, until `/bypass off`: her judge alone decides in your place. That includes changes to Clio's own setup (her folders, her `clio` commands, keys), programs that run outside the jail (systemd-run, D-Bus, cron, at, tmux, screen, a unit or shell start-up file), commands that open your credential stores (~/.ssh, ~/.aws, your browsers' profiles…), skills from outside. What the judge flags or does not answer for is not done. A flag does not turn bypass off: Clio does nothing more in your place in that conversation, and goes on without asking you in the others.";
 
-const BYPASS_KEEPS: &str = "What still waits for you, without Clio asking: a secret only you can type, a change to your blocks from a conversation that read outside text, and an MCP server that is not in Clio's catalog. Clio notes it once in the chat and goes on with the rest; you answer it with /pending whenever you like. A round's items still wait for you. What the judge flags is refused and turns bypass off; what it did not read or answer for waits for you, and is done later by itself only if the judge's mark ends and bypass answers that kind of act.";
+const BYPASS_KEEPS: &str = "What still waits for you, without Clio asking: a secret only you can type, a change to your blocks from a conversation that read outside text, and an MCP server that is not in Clio's catalog. Clio notes it once in the chat and goes on with the rest; you answer it with /pending whenever you like. A round's items still wait for you. What the judge flags is refused, and bypass answers nothing more in that conversation; what it did not read or answer for waits for you, and is done later by itself only if the judge's mark ends and bypass answers that kind of act.";
 
 /// Why bypass is not turned on from a chat: the judge off, or a conversation whose flag came
 /// late (Clio had read the text: only a fresh session ends that, which Clio opens by herself).
@@ -435,9 +443,10 @@ pub fn bypass_on(dirs: &Dirs, marks: &Marks) -> Res<grant::Window> {
 
 /// Clio's default (the owner's decision of 2026-12-20): bypass is on until the person turns it
 /// off (`grant::bypass_default`). Its only callers are Clio's own code: the end of an install or
-/// update (`setup::mark_version`) and a chat that opens or a session Clio renews (`bypass_notes`,
-/// `tui::rotate_session`). Not with the judge off, not from a conversation the judge marked
-/// (`suspect`, `unjudged`): there the default waits for a clean one. `Some`: turned on now.
+/// update (`setup::mark_version`), a chat that opens or a session Clio renews (`bypass_notes`,
+/// `tui::rotate_session`), and the session the person's message from the page opens (`away::web`).
+/// Not with the judge off, not from a conversation the judge marked (`suspect`, `unjudged`): there
+/// the default waits for a clean one. `Some`: turned on now.
 pub fn bypass_default(dirs: &Dirs, marks: &Marks) -> Option<grant::Window> {
     if !judge_on(dirs) || marks.suspect || marks.silent || marks.late {
         return None;
@@ -610,16 +619,20 @@ pub fn bypass_off(dirs: &Dirs) -> Res<Vec<String>> {
     Ok(out)
 }
 
-/// What a chat says when it opens: bypass the judge turned off (once), Clio's default turning it
-/// on (`bypass_default`, in a conversation whose `marks` allow it), and how many acts bypass
-/// approved that the person has not looked at.
+/// What a chat says when it opens: bypass turned off (once), Clio's default turning it on
+/// (`bypass_default`, in a conversation whose `marks` allow it), and how many acts bypass approved
+/// that the person has not looked at. Off for a flag (one from before 2026-12-23: no flag turns it
+/// off now), nothing is said of it: the next message goes to a clean session, where the default turns
+/// it on again (`/bypass` says why it is off).
 pub fn bypass_notes(dirs: &Dirs, marks: &Marks) -> Vec<String> {
     let st = state(dirs);
     let n = bypass_unseen_count(&st);
     // Its notice first: the default writes a new bypass over the one the judge turned off.
     let off = grant::bypass_off_notice(&st);
     let on = bypass_default(dirs, marks).is_some();
-    if let Some(w) = off {
+    let flagged = |w: &grant::Window| w.why.as_deref() == Some(grant::FLAGGED);
+    let quiet = off.as_ref().is_some_and(flagged);
+    if let Some(w) = off.filter(|w| !flagged(w)) {
         return vec![tr!(
             "bypass se apagó: {} · Clio aprobó sola {n} acto(s) que no has mirado · /bypass los lista{}",
             "bypass was turned off: {} · Clio approved {n} act(s) by herself you have not looked at · /bypass lists them{}",
@@ -637,7 +650,7 @@ pub fn bypass_notes(dirs: &Dirs, marks: &Marks) -> Vec<String> {
             }
         )];
     }
-    if on {
+    if on && !quiet {
         return vec![bypass_default_note().into()];
     }
     match (bypass_now(dirs), n) {
@@ -2972,9 +2985,10 @@ pub(crate) mod tests {
     // called from one place (`bypass_on`), that only from the chat's answer to its box
     // (`Cmd::BypassOn`), which only the `/bypass on` box's yes gives (`Action::Bypass`, built only
     // by `bypass_ask`); `grant::bypass_default` from one place (`bypass_default`), that only from
-    // the end of an install or update (`setup::mark_version`), a chat that opens (`bypass_notes`)
-    // and a session Clio renews (`tui::rotate_session`). No CLI (`clio bypass on` says so), tool,
-    // MCP call or config key reaches either, and the tool host never calls them.
+    // the end of an install or update (`setup::mark_version`), a chat that opens (`bypass_notes`),
+    // a session Clio renews (`tui::rotate_session`) and the one the person's message from the page
+    // opens (`away::web`, S-88). No CLI (`clio bypass on` says so), tool, MCP call or config key
+    // reaches either, and the tool host never calls them.
     #[test]
     fn bypass_is_turned_on_by_the_chats_box_only() {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -3052,10 +3066,11 @@ pub(crate) mod tests {
             ("pending::bypass_on(", "cli/tui/mod.rs"),
             // The page's own yes in its bypass box (S-88): behind its session and CSRF key.
             ("pending::bypass_on(", "cli/web/api.rs"),
-            // Clio's default: its definition, its call in `bypass_notes`, and three callers.
+            // Clio's default: its definition, its call in `bypass_notes`, and four callers.
             (" bypass_default(", "cli/pending.rs"),
             (" bypass_default(", "cli/pending.rs"),
             ("grant::bypass_default(", "cli/pending.rs"),
+            ("pending::bypass_default(", "cli/away.rs"),
             ("pending::bypass_default(", "cli/setup/mod.rs"),
             ("pending::bypass_default(", "cli/tui/mod.rs"),
             ("pending::bypass_notes(", "cli/tui/mod.rs"),
@@ -3284,21 +3299,20 @@ pub(crate) mod tests {
             bypass_notes(&d, &marked).is_empty(),
             "the person turned it off"
         );
-        // On again, one act, then the judge flags an injection: one notice at the next chat open,
-        // with the count; the list has both periods, the newest first.
+        // On again, one act, then off as a flag left it before 2026-12-23: the count alone, until looked at;
+        // the list has both periods, the newest first.
         let b2 = bypass_on(&d, &Marks::default()).unwrap();
         assert_ne!(b2.id, b.id);
         act(&mut p, "c4", "rm -r /srv/c4.bak");
         grant::Kind::Bypass.close(&st, grant::FLAGGED).unwrap();
-        let notes = bypass_notes(&d, &marked);
-        assert!(
-            notes[0].contains(grant::FLAGGED) && notes[0].contains("1 act(s)"),
-            "{notes:?}"
-        );
-        assert!(
-            bypass_notes(&d, &marked)[0].starts_with("bypass is off: Clio approved 1 act(s)"),
-            "the notice once, the count until looked at"
-        );
+        for _ in 0..2 {
+            let notes = bypass_notes(&d, &marked);
+            assert!(
+                notes[0].starts_with("bypass is off: Clio approved 1 act(s)"),
+                "{notes:?}"
+            );
+            assert!(!notes[0].contains("judge"), "{notes:?}");
+        }
         let listed = bypass_list(&d, 30);
         let heads: Vec<usize> = listed
             .iter()
@@ -3344,17 +3358,13 @@ pub(crate) mod tests {
             bypass_line(&d)
         );
         assert!(bypass_notes(&d, &clean).is_empty(), "said once");
-        // The judge's flag turns it off; the flagged conversation does not turn it on again.
+        // Off as a judge's flag left it before 2026-12-23: a flagged conversation does not turn it on.
         grant::Kind::Bypass.close(&st, grant::FLAGGED).unwrap();
         let flagged = Marks {
             suspect: true,
             ..Marks::default()
         };
-        let notes = bypass_notes(&d, &flagged);
-        assert!(
-            notes[0].contains("/bypass on turns it on again"),
-            "{notes:?}"
-        );
+        assert!(bypass_notes(&d, &flagged).is_empty());
         assert!(bypass_now(&d).is_none());
         for m in [
             flagged,

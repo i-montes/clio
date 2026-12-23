@@ -962,19 +962,20 @@ impl ToolHost {
             .or_else(|| self.secrets.as_ref().map(|c| c.state.as_path()))
     }
 
-    /// The judge flagged an injection: the permission window and bypass close now, for every
-    /// conversation (they all read the same files), and Clio asks again for everything.
+    /// The judge flagged an injection: the permission window closes now, for every conversation
+    /// (they all read the same files). Bypass stays on: only the person turns it off (the owner's
+    /// decision of 2026-12-23), and what stops is the marked conversation (`bypass_holds`,
+    /// `acts_unasked`).
     pub(crate) fn close_window_flagged(&self) {
         let Some(st) = self.grant_state() else {
             return;
         };
-        for kind in [grant::Kind::Window, grant::Kind::Bypass] {
-            if let Err(e) = kind.close(st, grant::FLAGGED) {
-                eprintln!(
-                    "clio-toolhost: the {} could not be closed: {e}",
-                    kind.name()
-                );
-            }
+        let kind = grant::Kind::Window;
+        if let Err(e) = kind.close(st, grant::FLAGGED) {
+            eprintln!(
+                "clio-toolhost: the {} could not be closed: {e}",
+                kind.name()
+            );
         }
     }
 

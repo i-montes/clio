@@ -760,8 +760,9 @@ fn only_a_yes_to_the_command_itself_opens_a_wall() {
             .all(|x| x.state != State::Waiting),
         "nothing waits under bypass"
     );
-    assert!(grant::Kind::Bypass.current(&w.state).is_none(), "the flag");
-    // Bypass off now: it waits, and a window's yes given to it keeps the store closed.
+    // The flag leaves bypass on. Off by the person: it waits, and a window's yes given to it keeps
+    // the store closed.
+    grant::opt_out(&w.state).unwrap().expect("still on");
     let r = exec(&h, "cat ~/.aws/credentials");
     assert_eq!(r.decision.outcome, "ask", "{r:?}");
     let id = pending::list(&w.state)

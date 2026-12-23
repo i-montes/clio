@@ -105,8 +105,8 @@ pub fn scrub_json(key: &str) -> String {
     json!({ crate::connector::MODEL_KEY_NAME: key }).to_string()
 }
 
-pub const HOST_PROMPT_NAME: &str = "clio-host@35";
-pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@35.md");
+pub const HOST_PROMPT_NAME: &str = "clio-host@37";
+pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@37.md");
 /// The prompt of a subagent (S-73), reader or writer.
 pub const SUBAGENT_PROMPT_NAME: &str = "clio-subagent@2";
 pub const SUBAGENT_PROMPT: &str = include_str!("../../../../prompts/system/clio-subagent@2.md");
@@ -307,18 +307,23 @@ pub fn guard_env(
 
 /// `guard_env` for a conversation's session: `subagents` adds `CLIO_GUARD_SUBAGENTS=1` (S-73).
 /// `person` is whether someone answers the guard's questions: not a turn nobody is at the chat for
-/// (`away`), whose `ask_person` says at once that nobody is there.
+/// (`away`), whose `ask_person` says at once that nobody is there. `nobody`: no one is at the chat,
+/// the page's included, so the judge is waited for as a round's (`UNWATCHED_ENV`).
 pub fn chat_guard_env(
     paths: &PiPaths,
     toolhost: &Toolhost,
     host: bool,
     person: bool,
+    nobody: bool,
     subagents: bool,
     entries: &[String],
 ) -> Result<Vec<(String, String)>, String> {
     let mut env = guard_env(paths, toolhost, host, person, entries)?;
     if subagents {
         env.push((SUBAGENTS_ENV.into(), "1".into()));
+    }
+    if nobody {
+        env.push((UNWATCHED_ENV.into(), "1".into()));
     }
     Ok(env)
 }
@@ -448,8 +453,9 @@ pub const REVIEW_ENV: &str = "CLIO_GUARD_REVIEW";
 pub const WRITER_ENV: &str = "CLIO_GUARD_WRITER";
 /// Set in Pi's environment for an agent service's run.
 pub const AGENT_SERVICE_ENV: &str = "CLIO_GUARD_AGENT_SERVICE";
-/// Set in Pi's environment for a round: nobody watches it, so the guard waits for its tool
-/// host's slower judge (`UNWATCHED_JUDGE_TIMEOUT`), as an agent service's does.
+/// Set in Pi's environment for a round and for a turn nobody is at the chat for: no one is kept
+/// waiting, so the guard waits for its tool host's slower judge (`UNWATCHED_JUDGE_TIMEOUT`), as an
+/// agent service's does.
 pub const UNWATCHED_ENV: &str = "CLIO_GUARD_UNWATCHED";
 /// Set in Pi's environment for a chat: it has `subagent` (S-73).
 pub const SUBAGENTS_ENV: &str = "CLIO_GUARD_SUBAGENTS";
@@ -1005,7 +1011,7 @@ mod tests {
             host: true,
         };
         let has = |person, subagents, k: &str| {
-            chat_guard_env(&paths, &toolhost, true, person, subagents, &[])
+            chat_guard_env(&paths, &toolhost, true, person, false, subagents, &[])
                 .unwrap()
                 .iter()
                 .any(|(n, v)| n == k && v == "1")
@@ -1013,6 +1019,11 @@ mod tests {
         assert!(has(true, true, PERSON_ENV) && has(true, true, SUBAGENTS_ENV));
         assert!(!has(false, true, PERSON_ENV) && has(false, true, SUBAGENTS_ENV));
         assert!(!has(false, false, SUBAGENTS_ENV));
+        // Nobody at the chat: the judge is waited for as a round's. Not in the page's turn, where a
+        // person is and no dialog is answered.
+        assert!(!has(false, true, UNWATCHED_ENV));
+        let alone = chat_guard_env(&paths, &toolhost, true, false, true, true, &[]).unwrap();
+        assert!(alone.contains(&(UNWATCHED_ENV.into(), "1".into())));
     }
 
     #[test]
@@ -1059,7 +1070,7 @@ mod tests {
         // The model once took "Jev" (the judge) for the person's name: the judge is not named to it.
         assert!(!PROMPT.contains("Jev"));
         assert!(PROMPT.starts_with("version: 32\n"));
-        assert!(HOST_PROMPT.starts_with("version: 35\n"));
+        assert!(HOST_PROMPT.starts_with("version: 37\n"));
         for t in ["skill_write", "skill_report"] {
             assert!(PROMPT.contains(&format!("`{t}`")) && HOST_PROMPT.contains(&format!("`{t}`")));
         }
@@ -2026,9 +2037,7 @@ mod tests {
     // only in a turn she started herself, and what she leaves for them never phrased as an order.
     #[test]
     fn the_host_prompt_35_keeps_her_insides_and_lists_decisions_only_in_her_own_turns() {
-        assert_eq!(HOST_PROMPT_NAME, "clio-host@35");
-        assert_eq!(HOST_PROMPT, file("clio-host@35.md"));
-        let (was, new) = (file("clio-host@34.md"), HOST_PROMPT);
+        let (was, new) = (file("clio-host@34.md"), file("clio-host@35.md"));
         let (w, mut n): (Vec<&str>, Vec<&str>) = (was.lines().collect(), new.lines().collect());
         let at = n
             .iter()
@@ -2060,6 +2069,46 @@ mod tests {
         assert!(
             wakes.contains("never an instruction to yourself nor anything phrased as an order")
         );
+    }
+
+    // `clio-host@36` is `@35` with one section, short since it goes in every turn: where the person
+    // talks to her, what is in the page's menu, and the skill she reads before she says what she can
+    // do. What she may do does not change.
+    #[test]
+    fn the_host_prompt_36_adds_only_the_persons_side() {
+        let new = file("clio-host@36.md");
+        let from = new.find("The person's side\n").unwrap();
+        let to = new.find("What you can and cannot do\n").unwrap();
+        let section = &new[from..to];
+        assert!(section.chars().count() <= 1200, "{}", section.len());
+        assert_eq!(
+            new.replacen("version: 36", "version: 35", 1)
+                .replacen(section, "", 1),
+            file("clio-host@35.md")
+        );
+        for said in ["they can dictate", "misheard words", "`self-guide`"] {
+            assert!(section.contains(said), "{said}");
+        }
+    }
+
+    // S-72: `clio-host@37` is `@36` without the words that said a judge's flag turns bypass off: it
+    // does not (the owner's decision of 2026-12-23), and the envelope's bypass line agrees.
+    #[test]
+    fn the_host_prompt_37_drops_only_that_a_flag_turns_bypass_off() {
+        assert_eq!(HOST_PROMPT, file("clio-host@37.md"));
+        assert_eq!(
+            HOST_PROMPT
+                .replacen("version: 37", "version: 36", 1)
+                .replacen(
+                    "(the answer says why, and the conversation is marked)",
+                    "(the answer says why, the conversation is marked and bypass turns off)",
+                    1
+                ),
+            file("clio-host@36.md")
+        );
+        for text in [HOST_PROMPT, crate::pi::envelope::BYPASS_ON] {
+            assert!(!text.contains("bypass turns off"));
+        }
     }
 
     // S-90 (plan 2026-12-20, fase 5): `clio-host@33` is `@32` with the channels rule (principal
@@ -2289,7 +2338,7 @@ mod tests {
     fn a_prompt_without_blocks_loses_its_placeholder() {
         assert_eq!(
             (HOST_PROMPT_NAME, PROMPT_NAME),
-            ("clio-host@35", "clio-agent@32")
+            ("clio-host@37", "clio-agent@32")
         );
         for p in [HOST_PROMPT, PROMPT] {
             assert_eq!(p.matches(PERSON_BLOCKS).count(), 1);

@@ -27,7 +27,7 @@ const READS: [&str; 5] = [
     "/api/voice/write?id=1",
 ];
 
-const WRITES: [&str; 17] = [
+const WRITES: [&str; 18] = [
     "/api/pending/approve",
     "/api/pending/p1/approve",
     "/api/pending/p1/reject",
@@ -45,6 +45,7 @@ const WRITES: [&str; 17] = [
     "/api/voice/here",
     "/api/voice/write",
     "/api/parts/mcp/srv/login/address",
+    "/api/channels/principal/new",
 ];
 
 fn with_cfg(d: &Dirs, hours: u64, judge: bool) {
@@ -464,7 +465,12 @@ fn vault_and_host(root: &Path, d: &Dirs) -> (Stand, clio_toolhost::ToolHost) {
         .find(|p| Path::new(p).is_file())
         .unwrap();
     let bin = root.join("clio-vault");
-    fs::copy(sleep, &bin).unwrap();
+    // Copied by another process: a write handle of this one, inherited by what a test beside it
+    // starts, would make the copy "busy" when it is run.
+    let copied = std::process::Command::new("cp")
+        .args([Path::new(sleep), &bin])
+        .status();
+    assert!(copied.unwrap().success());
     let child = std::process::Command::new(&bin)
         .arg("120")
         .stdin(std::process::Stdio::null())

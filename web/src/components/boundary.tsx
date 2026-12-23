@@ -2,29 +2,12 @@ import { CircleAlert, LoaderCircle } from "lucide-react";
 import { Component, type ReactNode } from "react";
 
 import { useT } from "../i18n";
-import { ask } from "../lib/ask";
+import { renew } from "../lib/renew";
 import { Button } from "./ui/button";
 
 /** When this tab last reloaded by itself: again only after a while, so it never goes round. */
 const LAST = "clio-reloaded";
 const WHILE = 10 * 60_000;
-
-/**
- * Makes the next load bring the page as the server has it now: Clio may have been updated with it
- * open, and the service worker still gives the copy of before. With no server it fails.
- */
-async function renew() {
-  if (!(await ask("/api/ping", {}, true))) throw new Error("no answer");
-  const reg = await navigator.serviceWorker?.getRegistration();
-  await reg?.update();
-  const next = reg?.installing ?? reg?.waiting;
-  if (next) {
-    await new Promise((ok) => {
-      next.addEventListener("statechange", () => /activated|redundant/.test(next.state) && ok(null));
-      setTimeout(ok, 15_000);
-    });
-  }
-}
 
 /**
  * What of the page broke, or could not be loaded, instead of a blank page: it loads itself again

@@ -168,9 +168,7 @@ pub struct Chat {
     egress_seen: usize,
     /// The total of struck-out values the chat has already said.
     masked_seen: u32,
-    /// How many of the judge's withheld results the chat has already said.
-    withheld_seen: usize,
-    /// The chat said the judge did not answer (once per session).
+    /// The judge did not answer for a text of this session: bypass does not act in it.
     pub judge_said: bool,
     pub raw: VecDeque<String>,
     /// Bytes of text taken from Pi's events so far (see `MAX_HELD`).
@@ -292,7 +290,6 @@ impl Chat {
             tainted: false,
             egress_seen: 0,
             masked_seen: 0,
-            withheld_seen: 0,
             judge_said: false,
             raw: VecDeque::new(),
             held: 0,
@@ -444,7 +441,7 @@ impl Chat {
     ) {
         self.meter = UsageMeter::default();
         self.tainted = false;
-        (self.egress_seen, self.masked_seen, self.withheld_seen) = (0, 0, 0);
+        (self.egress_seen, self.masked_seen) = (0, 0);
         self.judge_said = false;
         // The old session's checklist went to the new one as data: its own starts empty.
         self.todo.clear();
@@ -544,35 +541,8 @@ impl Chat {
         self.tainted |= r.tainted;
         self.egress(&r.egress_denied);
         self.masked(r.masked);
-        self.judged(&r.withheld, r.judge_silent);
+        self.judge_said |= r.judge_silent;
         self.jobs = r.jobs;
-    }
-
-    /// The judge withheld outside text from the model, or did not answer: say it quietly, with
-    /// where to read what was withheld. `withheld` is the whole session's list so far.
-    pub fn judged(&mut self, withheld: &[super::super::chat::Withheld], silent: bool) {
-        for w in withheld.iter().skip(self.withheld_seen) {
-            let read = w.file.as_deref().map_or_else(
-                || crate::tr!(" (no se pudo guardar)", " (it could not be kept)"),
-                |f| crate::tr!(": léelo con less {f}", ": read it with less {f}"),
-            );
-            self.items.push(Item::Note(crate::tr!(
-                "el juez marcó {} bytes de {} {} como instrucciones para una IA; el modelo no los vio{read}",
-                "the judge flagged {} bytes from {} {} as instructions for an AI; the model did not see them{read}",
-                w.bytes, w.tool, w.source
-            )));
-        }
-        self.withheld_seen = self.withheld_seen.max(withheld.len());
-        if silent && !self.judge_said {
-            self.judge_said = true;
-            self.items.push(Item::Note(
-                crate::cli::words::pick(
-                    "el juez no respondió: texto de fuera llegó al modelo sin juzgar, marcado como datos; desde ahora nada de esta conversación corre con bypass ni con una ventana de permiso, te pregunta",
-                    "the judge did not answer: outside text reached the model unjudged, marked as data; from now on nothing in this conversation runs under bypass or a permission window, it asks you",
-                )
-                .into(),
-            ));
-        }
     }
 
     /// The host struck values out of what Pi read (S-18): say how many are new, quietly. The
@@ -1280,6 +1250,28 @@ fn send(app: &mut App) -> Vec<Cmd> {
     cmds
 }
 
+/// Opens the draft on screen.
+pub(super) fn open_draft(app: &mut App) -> Cmd {
+    let c = &mut app.chat;
+    c.opening = true;
+    app.chat_seq += 1;
+    c.seq = app.chat_seq;
+    // Host mode: a new session of its channel, never one outside every channel (S-90).
+    let target = match &c.channel {
+        _ if !app.host => OpenTarget::New {
+            project: app.cwd.clone(),
+        },
+        Some((key, _)) => OpenTarget::Fresh { key: key.clone() },
+        None => OpenTarget::Fresh {
+            key: clio_toolhost::channels::MAIN.into(),
+        },
+    };
+    Cmd::ChatOpen {
+        seq: app.chat_seq,
+        target,
+    }
+}
+
 /// Sends `text` as the person's message: it opens a new session, steers the turn running, or
 /// starts a turn. Never read as a command (a command of the person's ends up here already
 /// expanded).
@@ -1291,23 +1283,7 @@ pub fn send_text(app: &mut App, text: String) -> Vec<Cmd> {
     if c.is_draft() {
         c.items.push(Item::User(text.clone()));
         c.queued = Some(text);
-        c.opening = true;
-        app.chat_seq += 1;
-        c.seq = app.chat_seq;
-        // Host mode: a new session of its channel, never one outside every channel (S-90).
-        let target = match &c.channel {
-            _ if !app.host => OpenTarget::New {
-                project: app.cwd.clone(),
-            },
-            Some((key, _)) => OpenTarget::Fresh { key: key.clone() },
-            None => OpenTarget::Fresh {
-                key: clio_toolhost::channels::MAIN.into(),
-            },
-        };
-        return vec![Cmd::ChatOpen {
-            seq: app.chat_seq,
-            target,
-        }];
+        return vec![open_draft(app)];
     }
     // The session is starting or compacting: the message goes out once it can (one at a time).
     if (c.opening || c.compacting) && c.queued.is_none() && c.failed.is_none() {
@@ -1343,12 +1319,12 @@ pub fn send_text(app: &mut App, text: String) -> Vec<Cmd> {
     // Their words end the turns that were Clio's own (S-54), before anything of theirs goes out.
     let own = std::mem::take(&mut c.onward.own);
     c.onward = super::onward::Onward::after(&text);
-    // Hours idle with a large context: a fresh session takes the message.
-    let mut cmds = if idle_long(app) {
-        super::app::rotate(app, crate::cli::chat::carry::Why::Idle)
-    } else {
-        vec![]
-    };
+    // A session whose marks nothing ends, or hours idle with a large context: a fresh one takes
+    // the message.
+    let mut cmds = super::app::rotate_clean(app);
+    if cmds.is_empty() && idle_long(app) {
+        cmds = super::app::rotate(app, crate::cli::chat::carry::Why::Idle);
+    }
     let c = &mut app.chat;
     if !cmds.is_empty() {
         c.queued = Some(text);
@@ -1371,6 +1347,13 @@ pub fn web_taken(app: &mut App, key: String, taken: crate::cli::web::chat::Taken
     if c.running || c.opening || c.compacting || c.queued.is_some() || c.failed.is_some() {
         return vec![Cmd::WebPutBack { key, taken }];
     }
+    // The clean session that is to answer it takes it again.
+    let mut clean = super::app::rotate_clean(app);
+    if !clean.is_empty() {
+        clean.insert(0, Cmd::WebPutBack { key, taken });
+        return clean;
+    }
+    let c = &mut app.chat;
     let text = taken.text();
     c.scroll.set(0);
     c.items.push(Item::User(text.clone()));
@@ -2512,42 +2495,6 @@ mod tests {
     }
 
     #[test]
-    fn what_the_judge_withheld_is_a_quiet_note_with_where_to_read_it() {
-        use crate::cli::chat::Withheld;
-        let mut c = chat();
-        let notes = |c: &Chat| -> Vec<String> {
-            c.items
-                .iter()
-                .filter_map(|i| match i {
-                    Item::Note(n) => Some(n.clone()),
-                    _ => None,
-                })
-                .collect()
-        };
-        let w = Withheld {
-            tool: "bash".into(),
-            source: "journalctl -u app".into(),
-            bytes: 812,
-            file: Some("/r/withheld/1.txt".into()),
-        };
-        c.judged(std::slice::from_ref(&w), false);
-        c.judged(std::slice::from_ref(&w), false);
-        let n = notes(&c);
-        assert_eq!(n.len(), 1, "{n:?}");
-        assert!(
-            n[0].contains("812 bytes from bash journalctl -u app"),
-            "{n:?}"
-        );
-        assert!(n[0].contains("less /r/withheld/1.txt"), "{n:?}");
-        // A silent judge is said once.
-        c.judged(std::slice::from_ref(&w), true);
-        c.judged(&[w], true);
-        let n = notes(&c);
-        assert_eq!(n.len(), 2, "{n:?}");
-        assert!(n[1].contains("the judge did not answer"), "{n:?}");
-    }
-
-    #[test]
     fn values_struck_out_are_a_quiet_note_when_the_total_grows() {
         let mut c = chat();
         let notes = |c: &Chat| -> Vec<String> {
@@ -2963,7 +2910,7 @@ mod tests {
                 resume: false,
                 news: vec![],
                 first_day: false,
-                late: None,
+                spent: false,
                 channel: None,
             };
             update(
@@ -3658,7 +3605,7 @@ mod tests {
             resume: false,
             news: vec![],
             first_day: false,
-            late: None,
+            spent: false,
             channel: None,
         };
         let (app, cmds) = update(

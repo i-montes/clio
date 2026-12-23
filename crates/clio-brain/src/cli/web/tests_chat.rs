@@ -486,6 +486,95 @@ fn a_turn_waits_for_the_terminal_and_a_failed_start_says_why() {
     assert_eq!(ev["queued"], 0);
 }
 
+// S-90: a new conversation begun on the page is the terminal's `/new`: it waits for Clio's turn and
+// for what was sent, the current session closes with its summary when there is enough to say, and
+// what was there stays above a line, until the next message brings the new session. With the summary
+// being saved, that message does not wait; with the terminal there, it does.
+#[test]
+fn a_new_conversation_begins_from_the_page() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    let handed = std::cell::RefCell::new(Vec::<String>::new());
+    let new = || chat::new_session(&d, "principal", &|f| handed.borrow_mut().push(f.into())).0;
+    let news = || page_events(&d).1["events"].as_array().unwrap().len();
+    assert_eq!((new(), news()), (200, 0), "nothing to leave yet");
+    let four = [("user", "uno"), ("assistant", "ok"), ("user", "dos")];
+    let four = [&four[..], &[("user", "tres"), ("user", "cuatro")]].concat();
+    let old = session(&d, "20261201-aaaa", None, None, &four);
+    // As `/new`, it waits for the agent: for what was sent, and for the turn that took it.
+    chat::queue(&d, "principal", "hola", "c1").unwrap();
+    assert_eq!(new(), 409);
+    let turn = chat::take(&d, "principal").unwrap().unwrap();
+    assert_eq!(new(), 409);
+    chat::ended(&d, "principal", turn, &super::super::away::Outcome::Done);
+    assert!(!chat::is_left(&d, "principal", "20261201-aaaa"));
+    assert!(handed.borrow().is_empty());
+    let had = news();
+    assert_eq!((new(), new()), (200, 200));
+    assert_eq!(*handed.borrow(), std::slice::from_ref(&old), "once");
+    assert_eq!(news(), had + 1, "the open pages read it again");
+    let line = format!("separator {}", crate::cli::tui::chat::new_session_note());
+    let all = newest(&d);
+    assert_eq!(
+        (all.len(), &all[5]),
+        (6, &line),
+        "all of it, above the line"
+    );
+    // Its summary is being saved: the next message does not wait for it.
+    let dir = d.runs.join("20261201-aaaa");
+    std::fs::write(dir.join("session.lock"), "").unwrap();
+    let held = std::fs::File::open(dir.join("session.lock")).unwrap();
+    assert!(lock_now(&held));
+    chat::queue(&d, "principal", "otra cosa", "c2").unwrap();
+    let mut kicked = HashMap::new();
+    chat::tick(&d, &mut kicked, record);
+    assert!(started(&d).is_empty(), "the terminal holds it");
+    assert!(chat::left_here(&d, "20261201-aaaa"), "and does it there");
+    std::fs::write(dir.join("closer.pid"), std::process::id().to_string()).unwrap();
+    chat::tick(&d, &mut kicked, record);
+    assert_eq!(started(&d), ["principal"]);
+    // The new one came.
+    session(&d, "20261202-bbbb", None, Some(&old), &[("user", "nueva")]);
+    let texts = chat::route(
+        &d,
+        "GET",
+        "/api/channels/principal/messages",
+        "",
+        &json!({}),
+    );
+    let texts = texts.unwrap().1;
+    let ids = texts["items"].as_array().unwrap().iter().map(|m| &m["id"]);
+    let ids: Vec<_> = ids.map(|i| i.as_str().unwrap()).collect();
+    assert_eq!(
+        ids[4..],
+        ["20261201-aaaa-4", "sep:20261202-bbbb", "20261202-bbbb-0"]
+    );
+    assert!(!chat::left_here(&d, "20261201-aaaa"), "done with");
+}
+
+// As the terminal reckons it, a session with little said closes with no summary, and one whose
+// summary was saved needs as much again.
+#[test]
+fn a_short_conversation_closes_with_no_summary() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    let ask = format!(
+        "<clio-context>\nClio's request: {}\n</clio-context>",
+        clio_brain::pi::preprompt::CLOSING_ASK
+    );
+    let said = |n: usize| vec![("user", "hola"); n];
+    let after = |n: usize| [said(9), vec![("user", ask.as_str())], said(n)].concat();
+    for (messages, hands) in [(said(3), 0), (said(4), 1), (after(3), 0), (after(4), 1)] {
+        session(&d, "20261201-aaaa", None, None, &messages);
+        let _ = std::fs::remove_file(d.data.join("web/chat/principal.json"));
+        let handed = std::cell::Cell::new(0);
+        let new = chat::new_session(&d, "principal", &|_| handed.set(handed.get() + 1));
+        assert_eq!((new.0, handed.get()), (200, hands), "{}", messages.len());
+    }
+}
+
 // A channel's first session has its run, held, from the start, but Pi writes its file only with
 // the first reply: until then the page's turn waits for the terminal starting it, instead of
 // starting a second first session beside it (2026-12-22, run `20261222-015102-4635`). A round's

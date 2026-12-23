@@ -5,7 +5,7 @@
 //!   until the brain, which runs the children, takes it (`subagent_take`) and hands back their
 //!   reports (`subagent_done`), both with the brain's token. The caller leaving ends the wait.
 //!   The reports are outside text: the session is marked first, each report is judged (one the
-//!   judge flags is withheld, the session becomes `suspect` and the window and bypass close) and
+//!   judge flags is withheld, the session becomes `suspect` and the window closes) and
 //!   wrapped as a subagent summary, all before the answer goes back, in the same step.
 //! - A child's own tool host (`--child read|write`) serves less than its parent's, never more:
 //!   a reader is a review's (`Config::review`); a writer reads, writes, edits and runs commands
@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use clio_gateway::{Source, wrap_untrusted};
 use serde_json::{Map, Value, json};
 
-use crate::judge::{ToJudge, one_line};
+use crate::judge::{Reading, ToJudge, one_line};
 use crate::{DecisionOut, MAX_RAW_BYTES, Request, Response, ToolHost, lock};
 
 /// What kind of child a tool host serves (`clio toolhost --child read|write`).
@@ -231,7 +231,7 @@ impl ToolHost {
                 agent: crate::judge::Agent::No,
             };
             let mut out = [Value::String(self.clean(r["text"].as_str().unwrap_or("")))];
-            let judged = self.judge_texts(req, &mut out, &[0], &w, false);
+            let judged = self.judge_texts(req, &mut out, &[0], &w, Reading::Open);
             let text = out[0].as_str().unwrap_or_default().to_owned();
             if let Some(h) = judged.get("withheld") {
                 withheld.push(h.clone());

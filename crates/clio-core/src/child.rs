@@ -117,6 +117,22 @@ fn session_front() -> Option<(PathBuf, &'static [&'static str])> {
         })
 }
 
+/// Waits, a second at most, until `child` (of [`command`]) has left this process's group. `spawn`
+/// returns while `setsid(1)` still starts: a `clio` that ended then would have the terminal's
+/// hangup take the child too. For a caller that ends right after it starts something to outlive it.
+pub fn wait_apart(child: &mut Child) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    let pid = i32::try_from(child.id())
+        .ok()
+        .and_then(rustix::process::Pid::from_raw);
+    while rustix::process::getpgid(pid).is_ok_and(|group| Some(group) != pid)
+        && matches!(child.try_wait(), Ok(None))
+        && std::time::Instant::now() < until
+    {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
 /// A `Command` for `program`, in a session (and a process group) of its own, its standard input
 /// empty unless the caller sets another. Every program Clio starts is built here or by
 /// [`command_foreground`] (clippy's `disallowed-methods` refuses `Command::new` elsewhere); the
@@ -433,6 +449,39 @@ sys.stdout.write(out.decode('utf8', 'replace'))
 
 #[cfg(test)]
 mod tests {
+    // The summary of a closed conversation was lost when the terminal went before its closer had a
+    // session of its own.
+    #[test]
+    #[allow(clippy::disallowed_methods)]
+    fn a_child_is_waited_for_until_it_is_apart() {
+        let sh = |line: &str| {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", line])
+                .spawn()
+                .unwrap()
+        };
+        let group = |c: &Child| {
+            let pid = rustix::process::Pid::from_raw(i32::try_from(c.id()).unwrap());
+            (rustix::process::getpgid(pid).ok(), pid)
+        };
+        let mut own = command("sleep").arg("5").spawn().unwrap();
+        wait_apart(&mut own);
+        let (its, pid) = group(&own);
+        assert_eq!(its, pid);
+        own.kill().unwrap();
+        own.wait().unwrap();
+        // One that never leaves, and one that ends, hold nobody.
+        let t = std::time::Instant::now();
+        let mut stays = sh("exec sleep 5");
+        wait_apart(&mut stays);
+        assert!(t.elapsed() >= std::time::Duration::from_secs(1));
+        stays.kill().unwrap();
+        stays.wait().unwrap();
+        let t = std::time::Instant::now();
+        wait_apart(&mut sh("exit 0"));
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+    }
+
     // S-75: both the handed-over value and the process's own count, each once.
     #[test]
     fn the_persons_variables_are_both_values_each_once() {

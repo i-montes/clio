@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { api } from "../../api/client";
 import { useT } from "../../i18n";
-import { after, MAX_SECONDS } from "../../lib/voice";
+import { after, MAX_SECONDS, rms } from "../../lib/voice";
 import { useSession, useUi } from "../../store/ui";
 import { toast } from "../ui/toast";
 import { kept, type VoiceFail } from "./store";
@@ -45,7 +45,8 @@ export const able = () => !!navigator.mediaDevices && "AudioWorkletNode" in wind
 /** Whether it may write too, with the model on its GPU. When it cannot, or it could not (the
  * mark), Clio's own machine does. */
 const capable = () => "gpu" in navigator && !!navigator.storage?.getDirectory;
-const AT_CLIO = "clio-voice-at-clio";
+// `-2`: a mark left before 2026-12-23 came from an error of this page, not of the device.
+const AT_CLIO = "clio-voice-at-clio-2";
 /** Its GPU's failures with no phrase written in between: one is tried again here. */
 let broke = 0;
 
@@ -85,12 +86,21 @@ const tell = (m: VoiceIn, move: Transferable[] = []) => ear?.postMessage(m, move
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** The end of the box's text that is still being said: the next words take its place. */
+let loose = "";
+
 /** `text` at the end of the box, as if it were typed there: the caret and what is selected stay
- * where the person has them. */
-function put(el: HTMLTextAreaElement, text: string) {
+ * where the person has them. Not `firm`, it may still change. */
+function put(el: HTMLTextAreaElement, text: string, firm: boolean) {
   const end = el.value.length;
   const following = document.activeElement !== el || el.selectionStart === end;
-  el.setRangeText(after(el.value, text), end, end, "preserve");
+  // Not found: the person changed it, and it is theirs now.
+  const at = loose ? el.value.lastIndexOf(loose) : -1;
+  const [from, to] = at < 0 ? [end, end] : [at, at + loose.length];
+  const words = text && after(el.value.slice(0, from), text);
+  loose = firm ? "" : words;
+  if (el.value.slice(from, to) === words) return;
+  el.setRangeText(words, from, to, "preserve");
   if (following) {
     // Only with the focus: Safari would take it, and open the keyboard.
     if (document.activeElement === el) el.setSelectionRange(el.value.length, el.value.length);
@@ -109,12 +119,11 @@ export function useDictation(box: RefObject<HTMLTextAreaElement | null>) {
   const lang = useUi((s) => s.lang);
   const [step, setStep] = useState<Step>({ is: "off" });
   const [trouble, setTrouble] = useState<Trouble | null>(null);
-  const [ready, setReady] = useState<{ seconds: number; gpu: string } | null>(null);
-  const [open, setOpen] = useState("");
+  const [ready, setReady] = useState(false);
   const [firm, setFirm] = useState("");
-  const [pace, setPace] = useState<(Pace & { worst: number }) | null>(null);
-  const [seconds, setSeconds] = useState(0);
   const [place, setPlace] = useState<"device" | "clio">("device");
+  /** The loudest the microphone heard since the wave last looked. */
+  const loud = useRef(0);
   /** The last phrase fell behind. */
   const slow = useRef(false);
   /** Takes the microphone away; set while there is one. */
@@ -137,8 +146,10 @@ export function useDictation(box: RefObject<HTMLTextAreaElement | null>) {
       }
       quiet.current?.();
       letGo();
-      setReady(null);
-      setOpen("");
+      setReady(false);
+      loose = "";
+      // What the browser said is for whoever looks into it, not for the person.
+      if (t.said) console.error("dictation:", t.why, t.said);
       setTrouble({ ...t, lost: talking });
       go({ is: "off" });
     },
@@ -154,7 +165,7 @@ export function useDictation(box: RefObject<HTMLTextAreaElement | null>) {
         if (now.current === "device") go({ is: "loading", size, got: size });
       } else if (m.type === "ready") {
         mark(false);
-        setReady(m);
+        setReady(true);
         // The first time, from its dialog.
         if (now.current === "loading") {
           go({ is: "off" });
@@ -162,18 +173,15 @@ export function useDictation(box: RefObject<HTMLTextAreaElement | null>) {
           toast({ kind: "ok", title: words.current.installed });
         }
       } else if (m.type === "open" || m.type === "firm") {
-        setPace((p) => ({ ...m.pace, worst: Math.max(p?.worst ?? 0, m.pace.late) }));
-        setOpen(m.type === "open" ? m.text : "");
-        if (m.type === "firm") {
+        const firm = m.type === "firm";
+        if (box.current) put(box.current, firm ? m.text : m.text.replace(/[.…]+$/, ""), firm);
+        if (firm) {
           slow.current = behind(m.pace);
           broke = 0;
-        }
-        if (m.type === "firm" && m.text && box.current) {
-          put(box.current, m.text);
-          setFirm(m.text);
+          if (m.text) setFirm(m.text);
         }
       } else if (m.type === "done") {
-        setOpen("");
+        loose = "";
         go({ is: "off" });
         // It could not keep up with the voice: the next one is written by Clio.
         if (earAt === "device" && slow.current && helped.current) {
@@ -217,7 +225,7 @@ export function useDictation(box: RefObject<HTMLTextAreaElement | null>) {
 
   const start = async () => {
     setTrouble(null);
-    if (!ear) setReady(null);
+    if (!ear) setReady(false);
     const died = !!localStorage.getItem(MARK);
     // In the press itself: after a wait an iPhone starts no sound.
     const sound = new AudioContext();
@@ -235,8 +243,7 @@ export function useDictation(box: RefObject<HTMLTextAreaElement | null>) {
     quiet.current = end;
     go({ is: "opening" });
     setFirm("");
-    setSeconds(0);
-    setPace(null);
+    loose = "";
     wake();
     try {
       const v = await api("/api/voice", VoiceSchema);
@@ -276,17 +283,17 @@ export function useDictation(box: RefObject<HTMLTextAreaElement | null>) {
       setPlace(at);
       tell({ type: "start", lang, rate: sound.sampleRate });
       const node = new AudioWorkletNode(sound, "tap");
-      node.port.onmessage = (e: MessageEvent<Float32Array>) =>
+      node.port.onmessage = (e: MessageEvent<Float32Array>) => {
+        loud.current = Math.max(loud.current, rms(e.data));
         tell({ type: "sound", x: e.data, at: Date.now() }, [e.data.buffer]);
+      };
       // It gives out silence; unconnected, some browsers would not run it.
       sound.createMediaStreamSource(mic).connect(node).connect(sound.destination);
       mic.getAudioTracks().forEach((track) => (track.onended = stop));
       go({ is: "on" });
       const from = performance.now();
       clock = window.setInterval(() => {
-        const s = Math.floor((performance.now() - from) / 1000);
-        setSeconds(s);
-        if (s >= MAX_SECONDS) {
+        if (performance.now() - from >= MAX_SECONDS * 1000) {
           stop();
           setTrouble({ why: "limit" });
         }
@@ -300,7 +307,8 @@ export function useDictation(box: RefObject<HTMLTextAreaElement | null>) {
       if (!mine) return;
       const name = e instanceof Error ? e.name : "";
       const why = name === "NotAllowedError" ? "denied" : name === "NotFoundError" ? "nomic" : "other";
-      setTrouble({ why, said: e instanceof Error ? e.message : String(e) });
+      console.error("dictation:", why, e);
+      setTrouble({ why });
       go({ is: "off" });
       rest();
     }
@@ -359,10 +367,8 @@ export function useDictation(box: RefObject<HTMLTextAreaElement | null>) {
     step,
     trouble,
     ready,
-    open,
     firm,
-    pace,
-    seconds,
+    loud,
     place,
     /** The microphone is on, or its last words are being written: the message waits for them. */
     busy: step.is === "opening" || step.is === "on" || step.is === "ending",

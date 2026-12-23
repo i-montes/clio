@@ -7,7 +7,7 @@
 //!   run-timer` in a transient user scope of its own (stopped from outside past its time), as a
 //!   service is started, and does not wait; where no scope can be made, no round runs.
 //! - **What**: one unattended session of the agent in host mode (`LocalSource::round`): its own run
-//!   folder and Pi session (never in the sessions drawer), the prompt `clio-round@2`, the host
+//!   folder and Pi session (never in the sessions drawer), the prompt `clio-round`, the host
 //!   tools in a tool host that only reads (`--unattended`: commands read-only, no `sudo`, what
 //!   changes something refused, what reaches out set aside, no permission window), nobody to ask.
 //!   Its only message is built here: Clio's request (`ROUND_ASK`) and, as data the judge must
@@ -53,6 +53,8 @@ const KEPT: usize = 50;
 pub const ORIGIN: &str = "set aside by the round at";
 /// Why a round ended when its judge did not answer.
 pub const JUDGE_SILENT: &str = "the judge did not answer";
+/// What the person is told of a round the judge ended: what is missing. The cause is its outcome.
+const CUT_SHORT: &str = "it ended early: not everything new was looked at";
 /// How long after a round its judge's silence lost it runs again, once.
 const AGAIN_MS: i64 = 10 * 60_000;
 /// Clio's own notices (a failure, a cut) are cut at this many characters.
@@ -637,16 +639,14 @@ fn settle(
     if flagged {
         return (
             "ended: the judge flagged an injection in what it read".into(),
-            own("it was ended: the judge flagged an injection in what it read (its run shows what it did)".into()),
+            own(CUT_SHORT.into()),
             None,
         );
     }
     if unjudged || matches!(&ran, Err(e) if e.ends_with(JUDGE_SILENT)) {
         return (
             format!("ended: {JUDGE_SILENT}"),
-            own(format!(
-                "it was ended: {JUDGE_SILENT}, and a round reads only judged text"
-            )),
+            own(CUT_SHORT.into()),
             None,
         );
     }

@@ -49,17 +49,19 @@ impl clio_toolhost::ChannelPort for Port {
     }
 
     fn read(&self, key: &str, turns: usize) -> Result<Vec<String>, String> {
-        let Some((_, file)) = channel_head(&self.0, key) else {
-            return Ok(vec![]);
-        };
-        let history: Vec<serde_json::Value> = read_history(Path::new(&file), None, turns + 2)?
-            .entries
-            .into_iter()
-            .filter(|e| e["type"] == "message")
-            .map(|mut e| e["message"].take())
-            .collect();
-        Ok(super::chat::carry::said(&history, turns, false))
+        channel_head(&self.0, key).map_or_else(|| Ok(vec![]), |(_, file)| said_in(&file, turns))
     }
+}
+
+/// What was said in the last `turns` turns of the session in Pi's `file` (`carry::said`).
+pub(crate) fn said_in(file: &str, turns: usize) -> Result<Vec<String>, String> {
+    let history: Vec<serde_json::Value> = read_history(Path::new(file), None, turns + 2)?
+        .entries
+        .into_iter()
+        .filter(|e| e["type"] == "message")
+        .map(|mut e| e["message"].take())
+        .collect();
+    Ok(super::chat::carry::said(&history, turns, false))
 }
 
 /// What a new session of channel `key` is asked (the brain's fixed words; by its key, `[a-z0-9-]`:

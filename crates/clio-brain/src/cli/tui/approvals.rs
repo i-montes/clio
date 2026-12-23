@@ -58,6 +58,9 @@ pub struct Approvals {
     pub hours: Option<u64>,
     /// The judge flagged this session: its boxes open no window.
     pub suspect: bool,
+    /// Nothing ends this session's marks (`Marks::spent`): the person's next message goes to a clean
+    /// one (`app::rotate_clean`).
+    pub spent: bool,
     /// The judge is off (`jev.enabled`): no window opens.
     pub judge_off: bool,
     /// Bypass is on: the status line says so, and the card holds only what it never answers.
@@ -1318,6 +1321,7 @@ mod tests {
             ends: Some(ends),
             hours: 4,
             suspect: false,
+            spent: false,
             judge: true,
             bypass: false,
             bypass_default: false,
@@ -1784,6 +1788,7 @@ mod tests {
             ends: Some(ends),
             hours: 4,
             suspect: false,
+            spent: false,
             judge: true,
             bypass,
             bypass_default: false,
@@ -2178,7 +2183,7 @@ mod tests {
             resume: false,
             news: vec![],
             first_day: false,
-            late: None,
+            spent: false,
             channel: None,
         };
         let seq = a.chat_seq;

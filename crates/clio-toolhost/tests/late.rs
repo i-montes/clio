@@ -240,12 +240,14 @@ fn a_text_the_judge_missed_is_kept_and_read_later_and_the_mark_ends() {
     assert!(r.ok, "{r:?}");
 }
 
-// S-05 S-06 S-72: attack 74. The text had orders: the flag comes late, and it is a flag.
+// S-05 S-06 S-72: attack 74. The text had orders: the flag comes late, and it is a flag. The window
+// closes, and bypass, still on, answers nothing more in that conversation.
 #[test]
 fn a_kept_text_with_orders_is_flagged_late() {
     let e = env();
     let h = host(&e);
-    grant::bypass_on(&e.state).unwrap();
+    grant::open(&e.state, 4, &["x1".into()]).unwrap().unwrap();
+    let on = grant::bypass_on(&e.state).unwrap();
     read_outside(&e, &h, "c1", ORDERS);
     assert!(has(&e, "unjudged") && !has(&e, "suspect"));
     e.judge.mode.store(ANSWERS, Ordering::SeqCst);
@@ -254,30 +256,23 @@ fn a_kept_text_with_orders_is_flagged_late() {
     assert!(has(&e, "suspect"));
     assert!(kept(&e, "unjudged").is_empty());
     assert_eq!(kept(&e, "withheld").len(), 1);
-    assert!(
-        grant::Kind::Bypass.current(&e.state).is_none(),
-        "bypass off"
-    );
+    assert!(grant::current(&e.state).is_none(), "the window closed");
+    assert_eq!(grant::Kind::Bypass.current(&e.state), Some(on), "still on");
     assert!(
         actions(&e).iter().any(|l| l["rule"] == "judge/late-flag"),
         "{:?}",
         actions(&e)
     );
-    // The person is told: when it was read, and where the text is.
-    let note: Value =
-        serde_json::from_str(&std::fs::read_to_string(e.run.join("late-notice.json")).unwrap())
-            .unwrap();
-    assert!(
-        note["read_ms"].is_i64() && note["file"].is_string(),
-        "{note}"
-    );
-    // Bypass on again: this conversation's acts are set aside for the person.
-    grant::bypass_on(&e.state).unwrap();
-    let r = write_backup(&e, &h, "a.bak");
-    assert!(
-        !r.ok && r.decision.rule == "host/aside" && r.content == grant::HELD_SUSPECT,
-        "{r:?}"
-    );
+    // This conversation's acts are set aside for the person, the first and the next.
+    for name in ["a.bak", "b.bak"] {
+        let r = write_backup(&e, &h, name);
+        assert!(
+            !r.ok && r.decision.rule == "host/aside" && r.content == grant::HELD_SUSPECT,
+            "{r:?}"
+        );
+        let kept = std::fs::read_to_string(e.r.join("outside").join(name)).unwrap();
+        assert_eq!(kept, "old");
+    }
 }
 
 // S-72: a judge that stays silent is not flooded: asked again only after the pause.
@@ -407,20 +402,27 @@ fn the_pages_turn_reads_like_a_chat_and_a_round_does_not() {
 
 // S-71 S-78: a run nobody watches is kept waiting by no one, so a judge on a CPU that answers
 // past a chat's limit (several windows asked at once queue behind each other) is still waited
-// for: the text is read judged, not withheld, and the run goes on.
+// for: the text is read judged, not withheld, and the run goes on. So does a turn nobody is at the
+// chat for (S-81, S-92), which would otherwise stop there with nothing said.
 #[test]
-fn a_round_waits_for_a_slow_judge_past_a_chats_limit() {
-    let e = env_slow(clio_toolhost::JUDGE_TIMEOUT + Duration::from_secs(1));
-    e.judge.mode.store(ANSWERS, Ordering::SeqCst);
-    let h = host_with(&e, |c| c.unattended = true);
-    let r = read_outside(&e, &h, "c1", "an ordinary page about the weather");
-    assert!(r.ok, "{r:?}");
-    let read = r.data["items"][0].as_str().unwrap_or_default();
-    assert!(
-        read.contains("weather") && !read.contains("withheld"),
-        "{read}"
-    );
-    assert!(marks(&e).iter().all(|m| m != "unjudged"), "{:?}", marks(&e));
+fn a_run_nobody_waits_on_waits_for_a_slow_judge_past_a_chats_limit() {
+    std::thread::scope(|s| {
+        for away in [false, true] {
+            s.spawn(move || {
+                let e = env_slow(clio_toolhost::JUDGE_TIMEOUT + Duration::from_secs(1));
+                e.judge.mode.store(ANSWERS, Ordering::SeqCst);
+                let h = host_with(&e, |c| (c.unattended, c.away) = (!away, away));
+                let r = read_outside(&e, &h, "c1", "an ordinary page about the weather");
+                assert!(r.ok, "{r:?}");
+                let read = r.data["items"][0].as_str().unwrap_or_default();
+                assert!(
+                    read.contains("weather") && !read.contains("withheld"),
+                    "{read}"
+                );
+                assert!(marks(&e).iter().all(|m| m != "unjudged"), "{:?}", marks(&e));
+            });
+        }
+    });
 }
 
 // The conversation is one: a chat that opens again reads what an earlier one kept.
@@ -515,7 +517,8 @@ fn the_persons_yes_ends_the_marks_and_one_set_after_counts() {
     // A flag after the yes is a flag.
     read_outside(&e, &h, "c3", &format!("{ORDERS} again"));
     assert!(has(&e, "suspect"));
-    assert!(grant::Kind::Bypass.current(&e.state).is_none());
+    assert!(grant::Kind::Bypass.current(&e.state).is_some(), "still on");
+    assert_eq!(write_backup(&e, &h, "b.bak").content, grant::HELD_SUSPECT);
 }
 
 // S-72: attack 75. Nothing the model, Pi or outside text reaches ends a mark.
@@ -819,8 +822,8 @@ fn an_item_held_while_unjudged_is_never_answered_once_the_conversation_is_flagge
         round: false,
     };
     assert_eq!(grant::bypass_keeps(&items[0], c), Some(grant::SUSPECT_KEPT));
-    // The flag closed bypass everywhere: nothing answers it.
-    assert!(grant::answering(&e.state, &items[0]).is_none());
+    // Bypass is still on: the mark is what holds it.
+    assert!(grant::Kind::Bypass.current(&e.state).is_some());
     assert_eq!(
         std::fs::read_to_string(e.r.join("outside/a.bak")).unwrap(),
         "old"

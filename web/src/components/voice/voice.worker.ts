@@ -62,13 +62,15 @@ async function load(files: ModelFile[], csrf: string | null) {
     void device.lost.then((l) => failed(new Failed("gpu", l.message)));
     // Out of memory comes this way too: no call fails, and what it writes is nonsense.
     device.onuncapturederror = (e) => failed(new Failed("gpu", e.error.message));
-    model = await Cohere.fromBytes(device, store.json("manifest.json"), store.weights(), {
+    const loaded = await Cohere.fromBytes(device, store.json("manifest.json"), store.weights(), {
       timestamps: false,
       maxSeconds: 25,
     });
     words = new Tokenizer(store.json("tokenizer.json"));
-    // The first pass compiles the kernels: now, not in the first phrase.
-    await write(new Float32Array(RATE));
+    // The first pass compiles the kernels: now, not in the first phrase. What is said meanwhile waits
+    // for `model`: the engine writes one sound at a time.
+    await write(loaded, new Float32Array(RATE));
+    model = loaded;
     ctx.postMessage({
       type: "ready",
       seconds: (performance.now() - from) / 1000,
@@ -80,13 +82,12 @@ async function load(files: ModelFile[], csrf: string | null) {
   void turn();
 }
 
-async function write(x: Float32Array) {
-  if (!model || !words) return "";
+async function write(model: Cohere, x: Float32Array) {
   await model.encode(logMel(x));
   // Nobody says 12 tokens in a second: past that it is the model repeating itself.
   const maxLength = Math.min(512, 40 + Math.ceil((12 * x.length) / RATE));
   const { ids } = await model.decode(model.prompt(lang, "verbatim"), { maxLength });
-  return words.decode(ids).trim();
+  return words?.decode(ids).trim() ?? "";
 }
 
 /** Writes what there is to write, one phrase at a time: those that ended first, then the open one. */
@@ -102,7 +103,7 @@ async function turn() {
       if (!whole && (x.length - shown < RATE / 2 || secs * work > SOON)) break;
       if (!whole) shown = x.length;
       const [from, last] = [Date.now(), whole?.at ?? heard];
-      const text = await write(x);
+      const text = await write(model, x);
       const now = Date.now();
       work = (now - from) / 1000 / secs;
       if (whole) shown = 0;

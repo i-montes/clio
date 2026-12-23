@@ -20,6 +20,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use clio_brain::pi::preprompt::CLOSING_ASK;
 use clio_brain::pi::rpc::Event;
 use clio_brain::pi::sessions::{parse_iso_ms, read_history};
 use clio_toolhost::channels::{self, MAIN};
@@ -29,9 +30,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::super::chat::carry::person_words;
-use super::super::chat::local::{channel_head, starting};
+use super::super::chat::local::{SUMMARY_AFTER_PROMPTS, channel_head, closer_alive, starting};
 use super::super::home::Dirs;
-use super::super::tui::chat::content_text;
+use super::super::tui::chat::{content_text, new_session_note};
 use super::super::tui::sanitize;
 use super::super::{Res, away, channels as person_channels, now_ms, pending, words};
 use super::files;
@@ -119,6 +120,10 @@ struct State {
     /// When the person last said something in the channel, from the page or the terminal.
     #[serde(default)]
     word_ms: i64,
+    /// The session the person left for a new conversation (`new_session`), and one starting then,
+    /// by run: whoever runs the channel's next turn opens the one after it.
+    #[serde(default)]
+    left: Vec<String>,
 }
 
 /// A turn that took messages and has not ended.
@@ -225,6 +230,27 @@ fn write_events(d: &Dirs, key: &str, out: &str) -> std::io::Result<()> {
 /// known). A state that cannot be read counts as words that wait.
 pub(crate) fn said_in(d: &Dirs, key: &str) -> (bool, i64) {
     with_state(d, key, |s| (waits(s).is_some(), s.word_ms)).unwrap_or((true, 0))
+}
+
+/// Whether the person left `head`, channel `key`'s current session, for a new conversation: the
+/// next turn, anybody's, opens a clean session after it.
+pub(crate) fn is_left(d: &Dirs, key: &str, head: &str) -> bool {
+    with_state(d, key, |s| {
+        let left = s.left.iter().any(|r| r == head);
+        if !left {
+            // The new one came.
+            s.left.clear();
+        }
+        left
+    })
+    .unwrap_or(false)
+}
+
+/// The same of `run`, which the terminal holds.
+pub(crate) fn left_here(d: &Dirs, run: &str) -> bool {
+    person_channels::of_run(d, run).is_some_and(|(key, _)| {
+        with_state(d, &key, |s| s.left.iter().any(|r| r == run)).unwrap_or(false)
+    })
 }
 
 /// Adds `ev` to the channel's events with the next `seq` (`s` is the state, under its lock).
@@ -576,7 +602,9 @@ pub(crate) fn ended(d: &Dirs, key: &str, t: Taken, o: &away::Outcome) {
         O::Busy => return put_back(d, key, t),
         O::Done | O::Left(_) => "done",
         O::Stopped(why) => {
-            push(d, key, json!({"kind": "note", "text": sanitize::line(why)}));
+            if !away::hers(why) {
+                push(d, key, json!({"kind": "note", "text": sanitize::line(why)}));
+            }
             "stopped"
         }
         // The turn ran (her words are in the conversation): an error to read, not a message unsent.
@@ -707,7 +735,11 @@ pub(crate) fn tick(
     }
     for (key, first) in waiting {
         if (kicked.get(&key)).is_some_and(|(t, q)| *q == first && t.elapsed() < KICK_AGAIN)
-            || channel_head(d, &key).is_some_and(|(run, _)| held(d, &run))
+            || channel_head(d, &key).is_some_and(|(run, _)| {
+                // One left behind whose summary is being saved keeps nobody waiting.
+                held(d, &run)
+                    && !(closer_alive(&d.runs.join(&run)) && is_left(d, &key, &run))
+            })
             // A session of the channel that the terminal is starting, not listed yet.
             || starting(d, &key).is_some()
         {
@@ -792,6 +824,7 @@ pub(crate) fn route(d: &Dirs, method: &str, path: &str, query: &str, body: &Valu
             Some(Err(_)) => err(400, "after: a number"),
         },
         ("POST", [key, "stop"]) => stop(d, key),
+        ("POST", [key, "new"]) => new_session(d, key, &super::super::tui::hand_summary),
         _ => not_found(),
     })
 }
@@ -809,6 +842,66 @@ fn where_is(d: &Dirs, key: &str) -> (Option<(String, String)>, bool) {
         || (with_state(d, key, |s| s.open != 0).unwrap_or(false)
             && (head.as_ref().is_some_and(|(run, _)| held(d, run)) || starting(d, key).is_some()));
     (head, running)
+}
+
+/// `POST /api/channels/<key>/new`: the person begins a new conversation of the channel, as with the
+/// terminal's `/new`: the current session closes, its summary saved apart (`hand`), and nothing is
+/// created until the next message, which opens a clean one after it (`is_left`). As there, it waits
+/// for Clio's turn, and so for what was sent to her. A terminal that holds the channel does it
+/// itself (`left_here`).
+pub(super) fn new_session(d: &Dirs, key: &str, hand: &dyn Fn(&str)) -> Out {
+    let (head, running) = where_is(d, key);
+    let Some((run, file)) = head else {
+        return (200, json!({ "said": "ok" }));
+    };
+    let works = running || away::working_in(d, &run).is_some();
+    let new = starting(d, key);
+    let r = with_state(d, key, |s| {
+        if works || waits(s).is_some() || !s.taken.is_empty() {
+            return None;
+        }
+        if s.left.contains(&run) {
+            return Some(false);
+        }
+        s.left = std::iter::once(run.clone()).chain(new).collect();
+        // The end of no turn: every page open on the channel reads its messages again, with the line
+        // under them.
+        append(s, json!({"kind": "turn_end", "turn": null}));
+        Some(true)
+    });
+    match r {
+        Err(e) => return err(500, &e),
+        Ok(None) => {
+            return err(
+                409,
+                words::pick(
+                    "Clio está trabajando en este canal: espera a que termine o párala",
+                    "Clio is working in this channel: wait for her to finish, or stop her",
+                ),
+            );
+        }
+        Ok(Some(left)) => {
+            if left && !held(d, &run) && wants_summary(&file) {
+                hand(&file);
+            }
+        }
+    }
+    (200, json!({ "said": "ok" }))
+}
+
+/// Whether session `file` is worth a summary as it closes, as the terminal reckons it
+/// (`Session::wants_summary`): the person's messages since the last one.
+fn wants_summary(file: &str) -> bool {
+    let Ok(h) = read_history(std::path::Path::new(file), None, MAX_TURNS) else {
+        return false;
+    };
+    let said = (h.entries.iter().rev())
+        .filter(|e| e["message"]["role"] == "user")
+        .map(|e| content_text(&e["message"]["content"]))
+        .take_while(|t| !t.contains(CLOSING_ASK))
+        .filter(|t| !person_words(t).is_empty())
+        .count();
+    said as u64 >= SUMMARY_AFTER_PROMPTS
 }
 
 /// `GET /api/channels`: every channel, `principal` first, archived ones too (the page folds them).
@@ -1193,6 +1286,10 @@ fn messages(d: &Dirs, key: &str, query: &str) -> Out {
                 }),
         );
         let _ = with_state(d, key, |s| s.read_ms = now_ms());
+        if let Some((run, _)) = chain.first().filter(|(run, _)| is_left(d, key, run)) {
+            items.push(json!({"id": format!("new:{run}"), "role": "separator",
+                "text": new_session_note()}));
+        }
     }
     (200, json!({ "items": items, "before": next }))
 }

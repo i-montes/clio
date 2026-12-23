@@ -296,13 +296,13 @@ impl ToolHost {
     }
 
     /// The judge flagged a kept text: the model read it already. The text goes to `withheld/`,
-    /// the conversation is `suspect` and `late`, the window closes and bypass turns off as for
-    /// any flag, the log gets its line and the chat a note for the person. Nothing is undone.
+    /// the conversation is `suspect` and `late`, the window closes as for any flag, and the
+    /// log gets its line. Nothing is undone.
     fn flag_late(&self, file: &Path, head: &Value) {
         // Under the gate: the person's yes must not end `suspect` between the two marks.
         let _gate = lock(&self.late.gate);
         let session = head["session"].as_str().unwrap_or_default();
-        // The window and bypass close first: once `late` shows, nothing of either is left.
+        // The window closes first: once `late` shows, nothing of it is left.
         self.close_window_flagged();
         self.mark(session, "suspect");
         // After the mark: a renewal that copies the texts and then the marks has one or the other.
@@ -318,17 +318,7 @@ impl ToolHost {
             head["source"].as_str().unwrap_or_default()
         );
         self.log_late("judge/late-flag", "flagged", &what);
-        let note = json!({
-            "at_ms": now_ms(),
-            "read_ms": head["at_ms"],
-            "tool": head["tool"],
-            "source": head["source"],
-            "file": to.to_string_lossy(),
-        });
-        if let Err(e) = write_private(&self.run_dir.join("late-notice.json"), &note.to_string()) {
-            eprintln!("clio-toolhost: the note of a late flag could not be left: {e}");
-        }
-        // Last: once `late` shows, its log line and its note are there too.
+        // Last: once `late` shows, its log line is there too.
         self.mark(session, LATE);
     }
 
