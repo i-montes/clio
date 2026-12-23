@@ -27,7 +27,7 @@ const READS: [&str; 5] = [
     "/api/voice/write?id=1",
 ];
 
-const WRITES: [&str; 16] = [
+const WRITES: [&str; 17] = [
     "/api/pending/approve",
     "/api/pending/p1/approve",
     "/api/pending/p1/reject",
@@ -44,6 +44,7 @@ const WRITES: [&str; 16] = [
     "/api/voice/get",
     "/api/voice/here",
     "/api/voice/write",
+    "/api/parts/mcp/srv/login/address",
 ];
 
 fn with_cfg(d: &Dirs, hours: u64, judge: bool) {

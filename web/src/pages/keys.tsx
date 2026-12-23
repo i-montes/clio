@@ -18,7 +18,7 @@ import { Failed, Loading } from "./state/tabs";
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** A field that only goes in: never filled from Clio, emptied once sent. */
-function SecretInput(props: { id: string; label: string; value: string; onChange: (v: string) => void; hint?: ReactNode }) {
+export function SecretInput(props: { id: string; label: string; value: string; onChange: (v: string) => void; hint?: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
       <Label htmlFor={props.id}>{props.label}</Label>

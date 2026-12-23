@@ -4,11 +4,13 @@
 //! to confirm, a skill to add), never a terminal.
 
 use std::collections::HashMap;
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use clio_toolhost::catalog::Entry;
 use clio_toolhost::mcp::{self as m, Manifest, Mode, remote};
 use clio_toolhost::pending::{Pending, request_server_secret, request_token};
+use clio_vault::SecretValue;
 use serde_json::{Value, json};
 
 use super::super::home::Dirs;
@@ -70,6 +72,8 @@ struct Login {
     name: String,
     note: Option<String>,
     url: Option<String>,
+    /// Where the address the person pastes goes, once (`None`: Clio listens, or it went already).
+    address: Option<Sender<Option<SecretValue>>>,
     done: Option<Result<String, String>>,
 }
 
@@ -392,7 +396,7 @@ fn mcp_act(live: &Live, d: &Dirs, n: &str, verb: &str, body: &Value) -> Out {
             said(mcp_servers::remove(d, n))
         }
         "logout" => said(mcp_login::logout(d, n)),
-        "login" => ask_key(d, n).unwrap_or_else(|| login_start(live, d, n)),
+        "login" => ask_key(d, n).unwrap_or_else(|| login_start(live, d, n, body["pasted"] == true)),
         _ => not_found(),
     }
 }
@@ -476,8 +480,10 @@ fn mcp_add(d: &Dirs, body: &Value) -> Out {
 }
 
 /// A sign-in starts on a worker; the page asks `GET .../login` for the address to open and how
-/// it ended.
-fn login_start(live: &Live, d: &Dirs, n: &str) -> Out {
+/// it ended. `pasted`: the person's browser is on another device, so it cannot come back to Clio;
+/// the address it stopped at comes through `login_address`.
+fn login_start(live: &Live, d: &Dirs, n: &str, pasted: bool) -> Out {
+    let (tx, answer) = channel();
     {
         let mut l = live.login.lock().unwrap_or_else(PoisonError::into_inner);
         if l.as_ref().is_some_and(|l| l.done.is_none()) {
@@ -485,6 +491,7 @@ fn login_start(live: &Live, d: &Dirs, n: &str) -> Out {
         }
         *l = Some(Login {
             name: n.to_owned(),
+            address: pasted.then_some(tx),
             ..Login::default()
         });
     }
@@ -495,15 +502,39 @@ fn login_start(live: &Live, d: &Dirs, n: &str) -> Out {
                 f(l);
             }
         };
-        let done = mcp_login::from_page(&d, &n, &mut |note, url| {
+        let mut show = |note: &str, url: &str| {
             set(&|l| {
                 l.note = Some(sanitize::multiline(note));
                 l.url = Some(url.to_owned());
             });
-        });
+        };
+        let done = mcp_login::from_page(&d, &n, &mut show, pasted.then_some(&answer));
         set(&|l| l.done = Some(done.clone()));
     });
     (200, json!({ "said": crate::tr!("arrancó", "started") }))
+}
+
+/// The address the person's browser stopped at (`None`: they give the sign-in up), to the sign-in
+/// of `n` that waits for it. It is checked there (`mcp_login::pasted`): what came of it is
+/// `login_state`'s, and nothing of it is said here.
+pub(crate) fn login_address(live: &Live, n: &str, address: Option<SecretValue>) -> Out {
+    let to = live
+        .login
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_mut()
+        .filter(|l| l.name == n && l.done.is_none())
+        .and_then(|l| l.address.take());
+    said(match to.map(|to| to.send(address)) {
+        Some(Ok(())) => Ok(crate::tr!(
+            "recibida: Clio la comprueba ahora",
+            "received: Clio checks it now"
+        )),
+        _ => Err(crate::tr!(
+            "ese inicio de sesión ya no espera una dirección: empieza otra vez",
+            "that sign-in waits for no address any more: start it again"
+        )),
+    })
 }
 
 fn login_state(live: &Live, n: &str) -> Value {

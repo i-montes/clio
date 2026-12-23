@@ -1204,24 +1204,54 @@ pub fn chat(
     )
 }
 
+/// Tests: the port the page's worker signs in through, made on the worker's own thread, where the
+/// bridge's seam (`mcp_look::SERVE`) must be set.
+#[cfg(test)]
+pub(super) type OnWorker = Box<dyn Fn() -> std::sync::Arc<Port> + Send>;
+#[cfg(test)]
+pub(super) static ON_WORKER: std::sync::Mutex<Option<OnWorker>> = std::sync::Mutex::new(None);
+
 /// The page's sign-in of remote server `name`, on a worker: `show` gets the note and the address
 /// to open (the page opens it in a tab of its own); a key's box is not the page's, so a server
-/// that signs in with a key is told to sign in at the terminal or in the chat. One at a time, as
-/// the chat's.
-pub(crate) fn from_page(d: &Dirs, name: &str, show: &mut dyn FnMut(&str, &str)) -> Res<String> {
+/// that signs in with a key is told to sign in at the terminal or in the chat. With `pasted` (the
+/// person's browser is on another device) nothing listens: the address it stopped at comes there,
+/// within `WAIT`. One at a time, as the chat's.
+pub(crate) fn from_page(
+    d: &Dirs,
+    name: &str,
+    show: &mut dyn FnMut(&str, &str),
+    pasted: Option<&Answer>,
+) -> Res<String> {
     let _one = match ONE.try_lock() {
         Ok(g) => g,
         Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => return Err(ONE_AT_A_TIME.into()),
     };
-    run(
-        d,
-        &[name],
-        &mut Person {
-            show,
-            ask: &mut |_| None,
+    let mut words = vec![name];
+    if pasted.is_some() {
+        words.push("--no-browser");
+    }
+    // Only the address is the page's to give, and it is asked for once the one to open was shown:
+    // a box before that (a client's secret, a key) has no answer here.
+    let shown = std::cell::Cell::new(false);
+    let mut person = Person {
+        show: &mut |note, url| {
+            shown.set(true);
+            show(note, url);
         },
-    )
+        ask: &mut |_| {
+            let answer = pasted.filter(|_| shown.get())?;
+            answer.recv_timeout(WAIT).ok().flatten()
+        },
+    };
+    #[cfg(test)]
+    {
+        let port = ON_WORKER.lock().ok().and_then(|p| p.as_ref().map(|f| f()));
+        if let Some(port) = port.filter(|p| p.dirs.data == d.data) {
+            return run_at(&port, &words, &mut person, (REDIRECT_PORT, WAIT));
+        }
+    }
+    run(d, &words, &mut person)
 }
 
 /// Clio opens the sign-in (or the key's box) of remote server `name` by herself, as `/mcp login

@@ -2,16 +2,24 @@
 //! changes, a yes counts only for what was shown, and every address is the person's alone.
 #![allow(clippy::unwrap_used)]
 
+use std::cell::RefCell;
 use std::fs;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 
+use clio_toolhost::mcp::remote::RemoteAuth;
 use clio_toolhost::mcp::{self as m, Mode, State, Tool};
 use serde_json::{Value, json};
 
 use super::super::home::{Config, Dirs};
+use super::super::mcp_login::{self, redirect_url};
+use super::super::mcp_servers::tests::{
+    add_remote, bridge_env, holds_part, remote_manifest, vault_up, walk,
+};
 use super::super::services::tests::{approve, dirs_in, manifest};
-use super::super::{away, mcp_servers, services, skills, vault};
+use super::super::{away, mcp_look, mcp_servers, services, skills, vault};
 use super::auth;
-use super::tests::{Got, Running, call, get, json_post, login, start};
+use super::tests::{Got, LOG, Running, call, get, json_post, login, start};
 
 const READS: [&str; 8] = [
     "/api/parts/mcp",
@@ -331,6 +339,112 @@ fn a_google_server_without_its_client_goes_to_the_chat() {
     assert_eq!(needs("gmail"), "sign_in");
     vault::forget(&d, &client).unwrap();
     assert_eq!(needs("gmail"), "chat");
+}
+
+// S-70, S-88: with the person's browser on another device the page asks for the pasted way: nothing
+// listens, and the address the browser stopped at comes in a body of its own, to the sign-in that
+// waits for it, which checks it as the box's. Another sign-in's is refused and nothing is stored,
+// giving it up ends the wait at once, and the right one signs in. Its code is in the token
+// exchange alone: no answer, log line or file of Clio's holds it.
+#[test]
+fn a_pasted_address_finishes_the_sign_in_from_another_device() {
+    let Some(e) = bridge_env() else { return };
+    vault_up(&e);
+    let d = e.d();
+    let url = "https://notes.example.com/mcp";
+    add_remote(&e, &remote_manifest("notes", url, RemoteAuth::Oauth, 30)).unwrap();
+    // Clio's bridge, in canned words; what its token exchange was given.
+    let given = Arc::new(Mutex::new(String::new()));
+    let (port, noted) = (e.port.clone(), given.clone());
+    let on_worker = move || {
+        let noted = noted.clone();
+        mcp_look::SERVE.set(Some(Box::new(move |job, _, input| {
+            let command = job.job.command.trim_end_matches('\'');
+            let says = if command.ends_with(" sign-in") {
+                json!({"state": "st-0123456789", "code_verifier": "cv-0123456789",
+                    "client": {"id": "client-1"},
+                    "authorize_url": "https://auth.example.com/authorize?state=st-0123456789"})
+            } else if command.ends_with(" token") {
+                *noted.lock().unwrap() += &String::from_utf8_lossy(input);
+                json!({"access_token": "at-aaaaaaaa"})
+            } else {
+                Value::Null
+            };
+            Command::new("sh")
+                .args(["-c", "printf '%s\\n' \"$0\"", &says.to_string()])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })));
+        port.clone()
+    };
+    *mcp_login::ON_WORKER.lock().unwrap() = Some(Box::new(on_worker));
+
+    let p = Page::new(d);
+    let sign = "/api/parts/mcp/notes/login";
+    let paste = format!("{sign}/address");
+    let said = RefCell::new(String::new());
+    let until = |there: &dyn Fn(&Value) -> bool| {
+        for _ in 0..600 {
+            let s = p.get(sign);
+            *said.borrow_mut() += &s.to_string();
+            if there(&s) {
+                return s;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("{}", p.get(sign));
+    };
+    let start = || {
+        p.ok(sign, &json!({ "pasted": true }));
+        let s = until(&|s| s["url"].is_string());
+        assert_eq!(s["running"], true, "{s}");
+    };
+    let send = |path: &str, address: Value| {
+        let got = p.post(path, &json!({ "address": address }));
+        *said.borrow_mut() += &got.body;
+        got.status
+    };
+    let ended = || until(&|s| s["running"] == false);
+    let code = "c0de-Zk81vQ7mTr42";
+    let back = |state: &str| json!(format!("{}?code={code}&state={state}", redirect_url(47823)));
+    let kept = || vault::lets(d, "mcp-notes-access", "mcp", "notes.example.com");
+
+    start();
+    // One at a time, as always; and an address is for the server whose sign-in waits.
+    assert_eq!(p.post(sign, &json!({ "pasted": true })).status, 422);
+    let other = "/api/parts/mcp/other/login/address";
+    assert_eq!(send(other, back("st-0123456789")), 422);
+    assert_eq!(send(&paste, back("st-another")), 200);
+    let s = ended();
+    assert!(
+        s["error"].to_string().contains("its state is another"),
+        "{s}"
+    );
+    assert_eq!(send(&paste, back("st-0123456789")), 422, "it ended");
+    start();
+    assert_eq!(send(&paste, Value::Null), 200);
+    let s = ended();
+    assert!(s["error"].to_string().contains("nothing was pasted"), "{s}");
+    assert_eq!(kept(), Ok(false));
+    assert_eq!(*given.lock().unwrap(), "", "no code was redeemed");
+
+    start();
+    assert_eq!(send(&paste, back("st-0123456789")), 200);
+    let s = ended();
+    assert!(s["said"].to_string().contains("signed in"), "{s}");
+    assert_eq!(kept(), Ok(true));
+    assert!(given.lock().unwrap().contains(code));
+    assert!(!holds_part(&said.borrow(), code));
+    let log = LOG.lock().unwrap().join("\n");
+    assert!(log.contains(&format!("POST {paste} 200")), "{log}");
+    assert!(!holds_part(&log, code));
+    for f in walk(&d.data) {
+        let text = String::from_utf8_lossy(&fs::read(&f).unwrap_or_default()).into_owned();
+        assert!(!holds_part(&text, code), "{}", f.display());
+    }
 }
 
 // S-68: the page shows every file of a skill before the person's yes, and the yes adds exactly

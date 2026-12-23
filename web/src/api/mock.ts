@@ -1,7 +1,7 @@
 import type { z } from "zod";
 
 import type { Channel, ChatEvent, Msg } from "./contract";
-import type { McpEntry, McpListSchema, McpServer } from "./schemas";
+import type { LoginStateSchema, McpEntry, McpListSchema, McpServer } from "./schemas";
 
 // A fake `clio web` for `npm run dev:mock` and the tests: the chat's API as the plan's contract
 // writes it, and what the shell reads of the rest. Every name and value here is made up. It never
@@ -368,6 +368,10 @@ for (const [name, extra] of [
 }
 propose(entryOf("stripe"));
 
+/** How the sign-ins on the pasted way go, by server: gone once the address came. */
+const pasting: Record<string, z.infer<typeof LoginStateSchema>> = {};
+const BACK = "http://127.0.0.1:47823/callback";
+
 /** What the connections answer besides their list: `null`, it is not theirs. */
 function mcpAnswer(method: string, path: string, body: Record<string, unknown>): unknown {
   const drop = (id: string) => {
@@ -400,6 +404,16 @@ function mcpAnswer(method: string, path: string, body: Record<string, unknown>):
     if (s && answer[2] === "secret") ready(s);
     return { said: "hecho" };
   }
+  const back = path.match(/^\/api\/parts\/mcp\/([^/]+)\/login\/address$/)?.[1];
+  if (back) {
+    const given = String(body.address ?? "");
+    const error = given
+      ? `that is not the address the browser stopped at (it starts with ${BACK}): nothing was stored`
+      : "nothing was pasted: nothing was stored";
+    if (given.startsWith(`${BACK}?`)) delete pasting[back];
+    else pasting[back] = { running: false, note: null, url: null, said: null, error };
+    return { said: "recibida: Clio la comprueba ahora" };
+  }
   const [, name, verb] = path.match(/^\/api\/parts\/mcp\/([^/]+)(?:\/([a-z]+))?$/) ?? [];
   const s = mcp.servers.find((x) => x.name === name);
   if (!s) return null;
@@ -412,6 +426,7 @@ function mcpAnswer(method: string, path: string, body: Record<string, unknown>):
     };
   }
   if (method === "GET") {
+    if (pasting[s.name]) return pasting[s.name];
     ready(s);
     return { running: false, note: null, url: null, said: `«${s.name}» está activo.`, error: null };
   }
@@ -419,6 +434,11 @@ function mcpAnswer(method: string, path: string, body: Record<string, unknown>):
     const id = `key-${s.name}`;
     aside(id, "secret", id, { reason: null, rows: null, secret: { name: id, dest: `mcp:${s.hosts}`, why: "Its key." } });
     return { said: "pide su llave", id };
+  }
+  if (verb === "login" && body.pasted) {
+    const url = `https://${s.hosts}/authorize?client_id=x&state=${"y".repeat(80)}`;
+    const note = `Sign in to «${s.name}» at ${s.hosts}: open this address in a browser, and paste in the box the whole address it ends on (it starts with ${BACK}; the page may not load).\n${url}`;
+    pasting[s.name] = { running: true, note, url, said: null, error: null };
   }
   if (verb === "remove") {
     mcp.servers.splice(mcp.servers.indexOf(s), 1);

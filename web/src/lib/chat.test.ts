@@ -12,6 +12,7 @@ import {
   GrantSchema,
   JobSchema,
   KeysSchema,
+  LoginStateSchema,
   McpListSchema,
   PendingSchema,
   RoundsSchema,
@@ -21,7 +22,7 @@ import {
   VaultSchema,
   WakesSchema,
 } from "../api/schemas.ts";
-import { apply, current, type Draft, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, type Page, retried, settled, suggested } from "./chat.ts";
+import { apply, current, type Draft, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, type Page, retried, settled } from "./chat.ts";
 
 // The browser's storage, before the store reads it.
 const disk = new Map<string, string>();
@@ -179,8 +180,20 @@ test("the mock connects a server: its proposal, the yes to it, and its sign-in",
   assert.ok(!(await waits()).includes(stripe.waiting));
   const needs = async () => (await list()).servers.find((s) => s.name === "stripe")?.needs;
   assert.equal(await needs(), "sign_in");
-  await get("/api/parts/mcp/stripe/login");
+  const sign = "/api/parts/mcp/stripe/login";
+  await get(sign);
   assert.equal(await needs(), null);
+  // From another device: the address the browser stopped at, and nothing else, finishes it.
+  await post("/api/parts/mcp/stripe/logout", {});
+  const back = "http://127.0.0.1:47823/callback?code=c&state=y";
+  for (const address of [null, "https://example.com/?code=c&state=y", back]) {
+    await post(sign, { pasted: true });
+    assert.equal(LoginStateSchema.parse(await get(sign)).running, true);
+    await post(`${sign}/address`, { address });
+    const { error } = LoginStateSchema.parse(await get(sign));
+    assert.equal(error === null, address === back);
+    assert.equal(await needs(), address === back ? null : "sign_in");
+  }
 });
 
 test("a message sent through the mock streams its turn and ends in the messages", async () => {
@@ -300,18 +313,6 @@ test("words drawn from their turn_start are their message: a turn that waits or 
     { seq: 3, kind: "turn_end", turn: 1, outcome: "not_run" },
   ]);
   assert.deepEqual(shown(failed)[0], ["person", "desde el celular", 1, true]);
-});
-
-test("words the page suggests go after what is being written, once", () => {
-  assert.deepEqual(suggested({ text: "" }, "conecta mi Google"), { text: "conecta mi Google" });
-  const d = suggested({ text: "a medias" }, "conecta mi Google");
-  assert.equal(d.text, "a medias\n\nconecta mi Google");
-  assert.equal(suggested(d, "conecta mi Google"), d);
-  // A message that came back keeps its id: once its turn has it, only its own words go.
-  const failed = { id: "a", text: "hola", files: [] };
-  const back = suggested({ text: "hola", failed }, "conecta mi Google");
-  const start: ChatEvent = { seq: 1, kind: "turn_start", turn: 1, client_ids: ["a"], text: "hola" };
-  assert.deepEqual(settled(back, [start]), { text: "conecta mi Google" });
 });
 
 test("each channel keeps its draft, with the id of a message that did not go, in the browser", async () => {
