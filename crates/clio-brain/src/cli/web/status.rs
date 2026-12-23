@@ -221,6 +221,6 @@ pub(crate) fn usage(d: &Dirs) -> Value {
             "cost_micro_usd": limits.map(|l| l.max_cost_micro_usd),
             "steps": limits.map(|l| l.max_steps),
         },
-        "spend": super::super::usage::spent(d, None),
+        "spend": super::super::usage::spent(d, now_ms(), None),
     })
 }

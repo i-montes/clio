@@ -31,7 +31,7 @@ use crate::cli::chat::local::OPEN_ELSEWHERE;
 use crate::cli::chat::{Opened, Refresh, Row};
 use crate::cli::doctor::Report;
 use crate::cli::runs::{RunInfo, RunSummary};
-use crate::cli::usage::{DEFAULT_WINDOW, RunLimits, RunUsage, Snapshot};
+use crate::cli::usage::{self, DEFAULT_WINDOW, RunLimits, RunUsage, Snapshot};
 use crate::cli::words::pick;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2449,7 +2449,11 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                 // Before the register's part (after a blank line), whichever came first.
                 let at = m.lines.iter().position(String::is_empty);
                 let at = at.unwrap_or(m.lines.len());
-                m.lines.splice(at..at, l.lines().map(str::to_owned));
+                // What a plan covers is said once in the box.
+                let note = usage::plan_note();
+                let said = m.lines.iter().any(|x| x.contains(note));
+                let new = l.lines().filter(|x| !(said && *x == note));
+                m.lines.splice(at..at, new.map(str::to_owned));
             }
             vec![]
         }

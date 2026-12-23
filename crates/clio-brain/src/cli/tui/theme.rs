@@ -6,6 +6,7 @@
 //! of the DIM modifier (which terminals render unevenly). The default foreground and background
 //! are never set. Without Unicode every symbol has an ASCII stand-in.
 
+use clio_brain::pi::rpc::Usage;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::border;
 
@@ -175,6 +176,18 @@ impl Theme {
     pub fn dot(self) -> &'static str {
         self.pick("·", "-")
     }
+    /// `usage::worth`, with a stand-in for its mark.
+    pub fn worth(self, u: &Usage) -> String {
+        crate::cli::usage::worth(u).replace('≈', self.pick("≈", "~"))
+    }
+    /// The same where only a few columns are left (a table, the status bar): `$?` for no price.
+    pub fn cost(self, u: &Usage) -> String {
+        if u.unpriced && u.cost == 0.0 {
+            "$?".into()
+        } else {
+            self.worth(u)
+        }
+    }
     pub fn sel(self) -> &'static str {
         self.pick("▸", ">")
     }
@@ -343,6 +356,12 @@ mod tests {
         ] {
             assert!(sym.is_ascii(), "{sym:?}");
         }
+        let plan = Usage {
+            cost: 0.5,
+            plan: true,
+            ..Usage::default()
+        };
+        assert_eq!(t.worth(&plan), "~$0.50");
         let b = t.border();
         for sym in [b.top_left, b.top_right, b.horizontal_top, b.vertical_left] {
             assert!(sym.is_ascii(), "{sym:?}");

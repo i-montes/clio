@@ -98,6 +98,9 @@ impl Prices {
     /// them. `None`: no price is known for `model` (one listed at 0 is worth 0). The person's own
     /// price wins; the cache, which it says nothing of, keeps the list's.
     pub fn value_micro(&self, model: &str, u: &Usage) -> Option<u64> {
+        if unused(u) {
+            return Some(0);
+        }
         let seen = u
             .input
             .saturating_add(u.cache_read)
@@ -133,6 +136,11 @@ impl Prices {
         });
         Some(u64::try_from(micro.div_ceil(1_000_000)).unwrap_or(u64::MAX))
     }
+}
+
+/// No tokens at all: a call that failed before using anything, or a message that just began.
+fn unused(u: &Usage) -> bool {
+    [u.input, u.output, u.cache_read, u.cache_write] == [0; 4]
 }
 
 /// One line of the register. `value` and `paid` are `null` when the price is not known.
@@ -174,15 +182,46 @@ pub struct Ledger {
 }
 
 impl Ledger {
+    /// The model a message names, or the session's.
+    fn named<'a>(&'a self, model: Option<&'a str>) -> &'a str {
+        model.filter(|m| !m.is_empty()).unwrap_or(&self.model)
+    }
+
+    /// Puts in `u` what its tokens are worth here, in place of the cost Pi says.
+    pub fn price(&self, model: Option<&str>, u: &mut Usage) {
+        let value = self.prices.value_micro(self.named(model), u);
+        u.cost = value.unwrap_or(0) as f64 / 1e6;
+        (u.plan, u.unpriced) = (self.flat, value.is_none());
+    }
+
+    /// What a whole session used and is worth, from its entries, as Pi's `getSessionStats` adds
+    /// them up: the messages, the compactions, the branch summaries and Pi's own calls.
+    /// shortcut: at the prices of the connector in use now; the messages of a session that came
+    /// from another one count as having no price when this one's list lacks their model.
+    pub fn session(&self, entries: &[Value]) -> Usage {
+        let mut all = Usage::default();
+        for e in entries {
+            let m = if e["type"] == "message" {
+                &e["message"]
+            } else {
+                e
+            };
+            if let Some(mut u) = Usage::from_value(&m["usage"]) {
+                self.price(m["model"].as_str(), &mut u);
+                all.add(&u);
+            }
+        }
+        all
+    }
+
     /// Writes one model message and says what was paid for it; `None`: not known. Best effort, as
     /// `DayBudget::save`: a line that cannot be written stops nothing.
     pub fn record(&self, at_ms: i64, model: Option<&str>, usage: Option<&Usage>) -> Option<u64> {
-        let u = usage.copied().unwrap_or_default();
-        // A call that failed before using anything is not a message to price.
-        if usage.is_some() && [u.input, u.output, u.cache_read, u.cache_write] == [0; 4] {
+        if usage.is_some_and(unused) {
             return Some(0);
         }
-        let model = model.filter(|m| !m.is_empty()).unwrap_or(&self.model);
+        let u = usage.copied().unwrap_or_default();
+        let model = self.named(model);
         let value = usage.and_then(|u| self.prices.value_micro(model, u));
         let paid = if self.flat { Some(0) } else { value };
         let _ = self.write(&Entry {
@@ -217,6 +256,37 @@ impl Ledger {
     }
 }
 
+/// The register's lines from the file of month `first` on.
+fn entries(dir: &Path, first: &str) -> impl Iterator<Item = Entry> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(move |f| {
+            f.file_name()
+                .to_str()
+                .and_then(|n| n.strip_suffix(".jsonl"))
+                .is_some_and(|m| m >= first)
+        })
+        .flat_map(|f| {
+            // By bytes: a broken line, even one that is not text, is only that line.
+            std::fs::read(f.path())
+                .unwrap_or_default()
+                .split(|b| *b == b'\n')
+                .filter_map(|l| serde_json::from_slice(l).ok())
+                .collect::<Vec<Entry>>()
+        })
+}
+
+/// What the runs `ids` spent, over the whole register.
+pub fn of_runs(dir: &Path, ids: &[String]) -> Total {
+    let mut all = Total::default();
+    for e in entries(dir, "").filter(|e| ids.contains(&e.run)) {
+        all.add(&e);
+    }
+    all
+}
+
 /// The sum of some lines.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Total {
@@ -232,6 +302,20 @@ pub struct Total {
 }
 
 impl Total {
+    /// The same as a session's, for the screens that show both.
+    pub fn usage(&self) -> Usage {
+        Usage {
+            input: self.input_tokens,
+            output: self.output_tokens,
+            cache_read: self.cache_read_tokens,
+            cache_write: self.cache_write_tokens,
+            cost: self.value_micro_usd as f64 / 1e6,
+            plan: self.value_micro_usd > self.paid_micro_usd,
+            unpriced: self.unpriced_messages > 0,
+            ..Usage::default()
+        }
+    }
+
     fn add(&mut self, e: &Entry) {
         for (sum, n) in [
             (&mut self.messages, 1),
@@ -283,41 +367,26 @@ impl Summary {
             since: date(since),
             ..Self::default()
         };
-        for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let name = f.file_name();
-            if name
-                .to_str()
-                .and_then(|n| n.strip_suffix(".jsonl"))
-                .is_none_or(|m| m < first_file.as_str())
-            {
+        for e in entries(dir, &first_file) {
+            let d = day(e.at);
+            if d > today {
                 continue;
             }
-            // By bytes: a broken line, even one that is not text, is only that line.
-            let bytes = std::fs::read(f.path()).unwrap_or_default();
-            for e in bytes
-                .split(|b| *b == b'\n')
-                .filter_map(|l| serde_json::from_slice::<Entry>(l).ok())
-            {
-                let d = day(e.at);
-                if d > today {
-                    continue;
+            for (from, total) in [
+                (today, &mut s.today),
+                (back(7), &mut s.last_7_days),
+                (month, &mut s.month),
+            ] {
+                if d >= from {
+                    total.add(&e);
                 }
-                for (from, total) in [
-                    (today, &mut s.today),
-                    (back(7), &mut s.last_7_days),
-                    (month, &mut s.month),
-                ] {
-                    if d >= from {
-                        total.add(&e);
-                    }
-                }
-                if d >= since {
-                    s.by_source.entry(e.src.clone()).or_default().add(&e);
-                    s.by_model.entry(e.model.clone()).or_default().add(&e);
-                }
-                if d >= listed {
-                    s.days.entry(date(d)).or_default().add(&e);
-                }
+            }
+            if d >= since {
+                s.by_source.entry(e.src.clone()).or_default().add(&e);
+                s.by_model.entry(e.model.clone()).or_default().add(&e);
+            }
+            if d >= listed {
+                s.days.entry(date(d)).or_default().add(&e);
             }
         }
         s
@@ -412,6 +481,32 @@ pub(crate) mod tests {
         // Pi's counters are not trusted.
         let huge = used(u64::MAX, u64::MAX, u64::MAX, u64::MAX);
         assert_eq!(api.value_micro("claude-opus-5-6", &huge), Some(u64::MAX));
+    }
+
+    // A reopened session says what it is worth, not the $0 Pi adds up: every entry Pi counts, once.
+    #[test]
+    fn a_session_is_worth_what_its_entries_are() {
+        use serde_json::json;
+        let t = tempfile::tempdir().unwrap();
+        let l = ledger(t.path(), true);
+        let usage = |output: u64| json!({"input": 1, "output": output, "cost": {"total": 0}});
+        let mut entries = vec![
+            json!({"type": "message", "message": {"role": "user", "content": "hola"}}),
+            json!({"type": "message", "message": {"role": "assistant", "model": "claude-opus-5-6", "usage": usage(100)}}),
+            // It names no model: the session's.
+            json!({"type": "compaction", "summary": "s", "usage": usage(10)}),
+            // A call that failed, whatever its model.
+            json!({"type": "message", "message": {"role": "assistant", "model": "otro", "usage": {}}}),
+        ];
+        let u = l.session(&entries);
+        assert_eq!((u.input, u.output), (2, 110));
+        // In micro-USD, as every screen rounds it.
+        let micro = |u: &Usage| (u.cost * 1e6).round();
+        assert_eq!((micro(&u), u.plan, u.unpriced), (2_208.0, true, false));
+        entries.push(json!({"type": "message", "message": {"role": "assistant", "model": "otro", "usage": usage(5)}}));
+        let more = l.session(&entries);
+        assert!(more.unpriced && micro(&more) == micro(&u) && more.output == 115);
+        assert!(!l.dir.exists(), "reading a session writes nothing");
     }
 
     // The lists Clio reads are Pi's: a Pi that moves them must fail here, not show no prices.

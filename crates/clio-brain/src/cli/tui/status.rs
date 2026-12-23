@@ -106,7 +106,7 @@ fn variants(t: Theme, s: &Snapshot) -> Vec<Vec<(String, Style)>> {
             format!(
                 "{}{sep}{}{sep}{}{sep}{}",
                 tok(tokword),
-                usage::usd(s.cost_micro),
+                t.cost(&s.spent),
                 steps(stepword),
                 time(short)
             ),
@@ -118,7 +118,7 @@ fn variants(t: Theme, s: &Snapshot) -> Vec<Vec<(String, Style)>> {
             format!(
                 "{} {} {} {}",
                 tok(false),
-                usage::usd(s.cost_micro),
+                t.cost(&s.spent),
                 steps("st"),
                 time(true)
             ),
@@ -175,7 +175,8 @@ mod tests {
         Snapshot {
             tokens_in: 12_400,
             tokens_out: 3_100,
-            cost_micro: 0,
+            spent: clio_brain::pi::rpc::Usage::default(),
+            counted_micro: 0,
             steps: 8,
             secs: 21,
             limits: RunLimits {

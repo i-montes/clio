@@ -235,6 +235,7 @@ impl Row {
             "name": self.name, "mode": self.mode, "model": self.model, "state": self.state,
             "why": self.why, "started_ms": self.started_ms, "ended_ms": self.ended_ms,
             "steps": self.steps, "cost": self.usage.cost,
+            "plan": self.usage.plan, "unpriced": self.usage.unpriced,
             "input": self.usage.input + self.usage.cache_read + self.usage.cache_write,
             "output": self.usage.output, "report": self.report,
         })
@@ -250,7 +251,8 @@ fn summary(rows: &[Row], secs: u64) -> String {
             None => by.push((r.state, 1)),
         }
     }
-    let cost: f64 = rows.iter().map(|r| r.usage.cost).sum();
+    let mut used = Usage::default();
+    rows.iter().for_each(|r| used.add(&r.usage));
     format!(
         "{} subagent{}: {} · {} · {}",
         rows.len(),
@@ -260,7 +262,7 @@ fn summary(rows: &[Row], secs: u64) -> String {
             .collect::<Vec<_>>()
             .join(", "),
         usage::duration(secs),
-        usage::usd((cost.max(0.0) * 1e6).round() as u64)
+        usage::worth(&used)
     )
 }
 

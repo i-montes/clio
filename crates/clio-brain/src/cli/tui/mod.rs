@@ -1155,7 +1155,7 @@ fn day_usage(dirs: &Dirs) -> String {
         clio_brain::control::today(&dirs.day_file(), crate::cli::now_ms()),
         caps,
     );
-    let spent = usage::spend_lines(&usage::spent(dirs, None), None);
+    let spent = usage::spend_lines(&usage::spent(dirs, crate::cli::now_ms(), None), None);
     if spent.is_empty() {
         return day;
     }

@@ -272,6 +272,7 @@ impl Model for Slow {
             text: call("read_file", json!({"path": format!("f{}.txt", m.len())})),
             input_tokens: self.tokens,
             output_tokens: 0,
+            ..Reply::default()
         })
     }
 }
@@ -624,6 +625,7 @@ impl Model for Priced {
             text,
             input_tokens: 1_000 * self.1 as u32,
             output_tokens: 100,
+            ..Reply::default()
         })
     }
 }

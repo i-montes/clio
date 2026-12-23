@@ -11,6 +11,7 @@ use clio_brain::connector::by_provider;
 use clio_brain::models::Catalog;
 use clio_brain::pi::PiPaths;
 use clio_brain::pi::install::pinned_version;
+use clio_brain::pi::rpc::Usage;
 use clio_brain::spend::{self, Ledger, Prices, Summary, Total};
 use serde::{Deserialize, Serialize};
 
@@ -76,15 +77,20 @@ impl RunUsage {
         }
     }
 
-    /// (input tokens, output tokens, cost in micro-USD).
-    pub fn totals(&self) -> (u64, u64, u64) {
-        self.calls.iter().fold((0, 0, 0), |(i, o, c), u| {
-            (
-                i.saturating_add(u64::from(u.input_tokens)),
-                o.saturating_add(u64::from(u.output_tokens)),
-                c.saturating_add(u.cost_micro),
-            )
-        })
+    /// What its calls used, and what that is worth.
+    pub fn totals(&self) -> Usage {
+        let mut all = Usage::default();
+        for c in &self.calls {
+            all.add(&of_call(c));
+        }
+        all
+    }
+
+    /// What its calls count against the caps, in micro-USD.
+    pub fn counted(&self) -> u64 {
+        self.calls
+            .iter()
+            .fold(0, |sum, c| sum.saturating_add(c.cost_micro))
     }
 
     pub fn load(run_dir: &Path) -> Self {
@@ -92,12 +98,28 @@ impl RunUsage {
     }
 }
 
+/// One call's tokens and what they are worth; without the register's price, at the configured one.
+pub fn of_call(c: &CallUsage) -> Usage {
+    let micro = c.value_micro.unwrap_or(c.cost_micro);
+    Usage {
+        input: c.input_tokens.into(),
+        output: c.output_tokens.into(),
+        cost: micro as f64 / 1e6,
+        plan: c.plan,
+        unpriced: c.value_micro.is_none() && micro == 0,
+        ..Usage::default()
+    }
+}
+
 /// Everything the status bar and the usage screen need, from a live run or a finished one.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Snapshot {
     pub tokens_in: u64,
     pub tokens_out: u64,
-    pub cost_micro: u64,
+    /// What it is worth: only its cost and the marks of that are read ([`worth`]).
+    pub spent: Usage,
+    /// What counts against `limits.max_cost_micro`.
+    pub counted_micro: u64,
     pub steps: u32,
     pub secs: u64,
     pub limits: RunLimits,
@@ -126,7 +148,16 @@ impl Snapshot {
         Self {
             tokens_in: s.input_tokens,
             tokens_out: s.output_tokens,
-            cost_micro: s.cost_micro,
+            // Older than `usage.json`: only the summary says what it cost.
+            spent: if usage.calls.is_empty() {
+                of_call(&CallUsage {
+                    cost_micro: s.cost_micro,
+                    ..CallUsage::default()
+                })
+            } else {
+                usage.totals()
+            },
+            counted_micro: s.cost_micro,
             steps: s.steps,
             secs: u64::try_from(s.elapsed_ms).unwrap_or(0) / 1000,
             limits,
@@ -252,9 +283,8 @@ pub fn ledger(data: &Path, m: &ModelCfg, src: &'static str, run: &str) -> Ledger
     }
 }
 
-/// What was spent up to now, in this machine's local days (`Summary::read`).
-pub fn spent(dirs: &Dirs, last: Option<u32>) -> Summary {
-    let now = now_ms();
+/// What was spent up to `now`, in this machine's local days (`Summary::read`).
+pub fn spent(dirs: &Dirs, now: i64, last: Option<u32>) -> Summary {
     let offset = clio_toolhost::services::local_offset(now);
     Summary::read(&spend::dir(&dirs.data), now, offset, last)
 }
@@ -272,7 +302,7 @@ pub fn cmd(dirs: &Dirs, mut args: Args) -> Res<()> {
     if !args.rest()?.is_empty() {
         return Err("usage: clio usage [--days N] [--json]".into());
     }
-    let s = spent(dirs, last);
+    let s = spent(dirs, now_ms(), last);
     if json {
         println!("{}", serde_json::to_string(&s).map_err(|e| e.to_string())?);
         return Ok(());
@@ -368,13 +398,7 @@ pub fn spend_lines(s: &Summary, last: Option<u32>) -> Vec<String> {
         .iter()
         .any(|(_, t)| t.value_micro_usd > t.paid_micro_usd)
     {
-        out.push(
-            pick(
-                "a precio de API; lo cubre tu suscripción",
-                "at API prices; your subscription covers it",
-            )
-            .into(),
-        );
+        out.push(plan_note().into());
     }
     let when = match last {
         None => pick("este mes", "this month").to_owned(),
@@ -463,6 +487,38 @@ pub fn usd(micro: u64) -> String {
     }
     let digits = format!("{micro:06}");
     format!("$0.{}", digits.trim_end_matches('0'))
+}
+
+/// What some tokens are worth, as every screen shows it: `≈` before what a plan covers, `+` after
+/// what lacks messages with no known price, and never `$0` for those.
+pub fn worth(u: &Usage) -> String {
+    let micro = (u.cost.max(0.0) * 1e6).round() as u64;
+    if micro == 0 && u.unpriced {
+        return pick("sin precio", "no price").into();
+    }
+    format!(
+        "{}{}{}",
+        if u.plan && micro > 0 { "≈" } else { "" },
+        usd(micro),
+        if u.unpriced { "+" } else { "" }
+    )
+}
+
+/// What a value that a plan covers is.
+pub fn plan_note() -> &'static str {
+    pick(
+        "a precio de API; lo cubre tu suscripción",
+        "at API prices; your subscription covers it",
+    )
+}
+
+/// The note after a worth, where it fits: ` (at API prices; …)`; empty when no plan covers it.
+pub fn covered(u: &Usage) -> String {
+    if u.plan && u.cost > 0.0 {
+        format!(" ({})", plan_note())
+    } else {
+        String::new()
+    }
 }
 
 /// `21 s`, `2 min 5 s`, `10 min`.
@@ -676,6 +732,25 @@ claude-opus-5-6  $3.00"
     }
 
     #[test]
+    fn a_worth_says_what_a_plan_covers_and_never_a_zero_for_no_price() {
+        let of = |cost, plan, unpriced| {
+            let u = Usage {
+                cost,
+                plan,
+                unpriced,
+                ..Usage::default()
+            };
+            (worth(&u), !covered(&u).is_empty())
+        };
+        assert_eq!(of(0.5, false, false), ("$0.50".into(), false));
+        assert_eq!(of(0.5, true, false), ("≈$0.50".into(), true));
+        assert_eq!(of(0.5, true, true), ("≈$0.50+".into(), true));
+        assert_eq!(of(0.0, true, false), ("$0".into(), false));
+        assert_eq!(of(0.0, true, true), ("no price".into(), false));
+        assert_eq!(of(f64::NAN, false, false).0, "$0");
+    }
+
+    #[test]
     fn usage_records_and_adds_up() {
         let mut u = RunUsage::new(1000, true, RunLimits::default());
         for (call, i, o, c) in [(1, 100, 10, 5), (2, 200, 20, 7)] {
@@ -684,12 +759,20 @@ claude-opus-5-6  $3.00"
                 input_tokens: i,
                 output_tokens: o,
                 cost_micro: c,
-                model_ms: 1,
-                at_ms: 1,
-                retries: 0,
+                ..CallUsage::default()
             }));
         }
-        assert_eq!(u.totals(), (300, 30, 12));
+        let t = u.totals();
+        assert_eq!((t.input, t.output, u.counted()), (300, 30, 12));
+        assert_eq!(worth(&t), "$0.000012");
+        // The register's price is what is shown; the cap still counts the configured one.
+        u.record(&Event::Usage(CallUsage {
+            value_micro: Some(500_000),
+            plan: true,
+            ..CallUsage::default()
+        }));
+        assert_eq!((worth(&u.totals()).as_str(), u.counted()), ("≈$0.50", 12));
+        u.calls.pop();
         u.record(&Event::Final);
         assert_eq!(u.calls.len(), 2);
         let back: RunUsage = serde_json::from_str(&serde_json::to_string(&u).unwrap()).unwrap();

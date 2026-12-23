@@ -975,8 +975,12 @@ fn clio_run_with_pi_prints_the_answer_and_the_change_shows_in_diff() {
         out.contains("hello from the fake model") && out.contains("[write] ok"),
         "{out}"
     );
-    // 100 tokens in at $1/Mtok and 5 out at $2/Mtok, plus the first call's.
-    assert!(out.contains("usage:") && out.contains('$'), "{out}");
+    // 100 tokens in at $1/Mtok and 5 out at $2/Mtok, plus the first call's: what they are worth.
+    assert!(out.contains(" · ≈$0.00"), "{out}");
+    assert!(
+        out.contains("(at API prices; your subscription covers it)"),
+        "{out}"
+    );
     // Both messages are in the register, as Pi names the model; a plan pays for neither.
     let u = w.clio(&["usage", "--json"]).output().unwrap();
     let u: Value = serde_json::from_slice(&u.stdout).unwrap();

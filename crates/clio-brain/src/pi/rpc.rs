@@ -32,7 +32,8 @@ const STDERR_SHOWN: usize = 800;
 /// Options of a dialog, lines of a widget: more than this are dropped.
 pub const MAX_UI_ITEMS: usize = 32;
 
-/// Token counts and cost. `cost` is in US dollars.
+/// Token counts and cost, in US dollars: what Pi says, until the register's prices put there what
+/// the tokens are worth (`spend::Ledger::price`), which is what the screens show.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Usage {
     pub input: u64,
@@ -41,6 +42,10 @@ pub struct Usage {
     pub cache_write: u64,
     pub total_tokens: u64,
     pub cost: f64,
+    /// A flat-rate plan covers `cost`: it is not money paid.
+    pub plan: bool,
+    /// Some of the tokens have no known price: `cost` lacks them.
+    pub unpriced: bool,
 }
 
 impl Usage {
@@ -58,6 +63,7 @@ impl Usage {
                 .and_then(|c| c.get("total"))
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0),
+            ..Self::default()
         })
     }
 
@@ -69,6 +75,8 @@ impl Usage {
         self.cache_write = self.cache_write.saturating_add(o.cache_write);
         self.total_tokens = self.total_tokens.saturating_add(o.total_tokens);
         self.cost += o.cost;
+        self.plan |= o.plan;
+        self.unpriced |= o.unpriced;
     }
 }
 
@@ -396,6 +404,7 @@ impl SessionStats {
                 cache_write: n("cacheWrite"),
                 total_tokens: n("total"),
                 cost: v["cost"].as_f64().unwrap_or(0.0),
+                ..Usage::default()
             },
             context: c.is_object().then(|| ContextUsage {
                 tokens: c["tokens"].as_u64(),
@@ -1109,10 +1118,14 @@ impl RpcClient {
                     secs,
                 });
             }
-            let Some(ev) = self.next_event(Duration::from_millis(50))? else {
+            let Some(mut ev) = self.next_event(Duration::from_millis(50))? else {
                 continue;
             };
             last = Instant::now();
+            // Before anybody adds it up or shows it.
+            if let Some(g) = guard.as_deref() {
+                g.price(&mut ev);
+            }
             match &ev {
                 Event::MessageEnd(m) if m.role == "assistant" => {
                     sum.text.clone_from(&m.text);

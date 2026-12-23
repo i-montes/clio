@@ -465,13 +465,7 @@ pub fn ended(app: &mut App, session: &str, result: Result<Box<Reviewed>, String>
         return;
     }
     let r = &mut app.chat.review;
-    let u = &mut r.usage;
-    u.input += rv.usage.input;
-    u.output += rv.usage.output;
-    u.cache_read += rv.usage.cache_read;
-    u.cache_write += rv.usage.cache_write;
-    u.total_tokens += rv.usage.total_tokens;
-    u.cost += rv.usage.cost;
+    r.usage.add(&rv.usage);
     r.count += 1;
     if rv.answer.goes_to_model() && rv.skill.is_none() {
         r.findings = Some((rv.answer.for_model(), rv.marked, REVIEW_ASK));
@@ -601,7 +595,7 @@ pub fn usage_line(app: &App) -> Option<String> {
             r.count,
             usage::tokens(r.usage.input + r.usage.cache_read + r.usage.cache_write),
             usage::tokens(r.usage.output),
-            usage::usd((r.usage.cost * 1e6) as u64)
+            app.theme.worth(&r.usage)
         )
     })
 }

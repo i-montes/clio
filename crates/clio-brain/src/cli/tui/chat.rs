@@ -865,15 +865,16 @@ impl Chat {
     }
 
     pub fn snapshot(&self, now_ms: u64, fallback: (u64, bool, RunLimits)) -> Snapshot {
-        let t = self.meter.total();
+        let mut t = self.meter.total();
         let c = self.meter.context;
         let window = c.map(|c| c.window).filter(|w| *w > 0);
         // The subagents' spending is the session's (S-73).
-        let (sub_cost, sub_in, sub_out) = self.subagents.spent();
+        t.add(&self.subagents.spent());
         Snapshot {
-            tokens_in: t.input + t.cache_read + sub_in,
-            tokens_out: t.output + sub_out,
-            cost_micro: ((t.cost * 1e6).round().max(0.0) as u64).saturating_add(sub_cost),
+            tokens_in: t.input.saturating_add(t.cache_read),
+            tokens_out: t.output,
+            spent: t,
+            counted_micro: 0,
             steps: self.turns,
             secs: now_ms.saturating_sub(self.started_ms) / 1000,
             limits: RunLimits::default(),
@@ -1975,8 +1976,8 @@ pub(super) fn meter(app: &App) -> Vec<Vec<Span<'static>>> {
         t.down(),
         usage::tokens(s.tokens_out)
     );
-    if s.cost_micro > 0 {
-        text.push_str(&format!(" {} {}", t.dot(), usage::usd(s.cost_micro)));
+    if s.spent.cost > 0.0 {
+        text.push_str(&format!(" {} {}", t.dot(), t.worth(&s.spent)));
     }
     text.push_str(&crate::tr!(" {} contexto ", " {} context ", t.dot()));
     let pct = match s.ctx_percent() {
@@ -2268,8 +2269,8 @@ mod tests {
         c.on_event(&Event::TurnEnd);
         let s = c.snapshot(5000, (1000, false, RunLimits::default()));
         assert_eq!(
-            (s.tokens_out, s.steps, s.secs, s.cost_micro),
-            (2, 1, 5, 500_000)
+            (s.tokens_out, s.steps, s.secs, s.spent.cost),
+            (2, 1, 5, 0.5)
         );
     }
 

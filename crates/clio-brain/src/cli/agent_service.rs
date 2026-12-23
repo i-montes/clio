@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use clio_brain::control::{Budget, DayBudget, Stop};
 use clio_brain::pi::round::cap;
 use clio_brain::pi::rpc::{Cancel, RunSummary};
+use clio_brain::spend;
 use clio_toolhost::grant;
 use clio_toolhost::pending::Pending;
 use clio_toolhost::scope::{self, Refusal, Scope};
@@ -848,11 +849,10 @@ pub(crate) fn watch_trial(
 }
 
 /// The `/usage` line of the agent services' runs (each service's last runs kept, and the
-/// trials'), from their sessions as the subagents' line is built: `agent services: 3 runs · 41 steps · $0.27`. `None`
-/// while none has run.
+/// trials'), from the register: `agent services: 3 runs · 41 steps · $0.27`. `None` while none has
+/// run.
 pub fn usage_line(d: &Dirs) -> Option<String> {
     let root = super::services::root(d);
-    let (mut runs, mut steps, mut cost) = (0usize, 0usize, 0u64);
     // Only an agent service's run has a session; its trials' runs count too.
     let trials: Vec<Run> = std::fs::read_dir(root.join(TRIALS))
         .into_iter()
@@ -864,17 +864,15 @@ pub fn usage_line(d: &Dirs) -> Option<String> {
     let scheduled = super::skills::records(&root)
         .into_iter()
         .flat_map(|rec| clio_toolhost::services::runs(&root, &rec.name));
-    for id in scheduled.chain(trials).filter_map(|r| r.run) {
-        let u = super::usage::RunUsage::load(&d.runs.join(id));
-        runs += 1;
-        steps += u.calls.len();
-        cost = cost.saturating_add(u.totals().2);
-    }
+    let ids: Vec<String> = scheduled.chain(trials).filter_map(|r| r.run).collect();
+    let runs = ids.len();
     (runs > 0).then(|| {
+        let spent = spend::of_runs(&spend::dir(&d.data), &ids);
         format!(
-            "agent services: {runs} run{} · {steps} steps · {}",
+            "agent services: {runs} run{} · {} steps · {}",
             if runs == 1 { "" } else { "s" },
-            super::usage::usd(cost)
+            spent.messages,
+            super::usage::worth(&spent.usage())
         )
     })
 }
@@ -883,11 +881,7 @@ pub fn usage_line(d: &Dirs) -> Option<String> {
 /// it wrote; each refusal; then the keep box's question.
 fn trial_lines(d: &Dirs, m: &Manifest, run: &Run) -> Vec<String> {
     use super::tui::sanitize;
-    let usage = run
-        .run
-        .as_ref()
-        .map(|r| super::usage::RunUsage::load(&d.runs.join(r)))
-        .unwrap_or_default();
+    let spent = spend::of_runs(&spend::dir(&d.data), run.run.as_slice());
     let why = if run.why.is_empty() {
         String::new()
     } else {
@@ -897,9 +891,9 @@ fn trial_lines(d: &Dirs, m: &Manifest, run: &Run) -> Vec<String> {
         "trial of «{}»: {}{why} · {} steps · {} · {}",
         m.name,
         run.outcome,
-        usage.calls.len(),
+        spent.messages,
         super::usage::duration(run.ms / 1000),
-        super::usage::usd(usage.totals().2)
+        super::usage::worth(&spent.usage())
     ))];
     if !run.report.trim().is_empty() {
         out.push(sanitize::multiline(&format!("its report:\n{}", run.report)));
@@ -1841,35 +1835,24 @@ pub(crate) mod tests {
     // `/usage`: one line for the agent services, from their runs' sessions.
     #[test]
     fn usage_line_adds_up_the_runs_sessions() {
-        use super::super::usage::RunUsage;
-        use clio_brain::agent::CallUsage;
         let t = crate::cli::services::tests::tmp();
         let d = judge_off(t.path());
         assert_eq!(usage_line(&d), None);
         let root = super::super::services::root(&d);
-        let usage = |cost| RunUsage {
-            calls: vec![
-                CallUsage {
-                    call: 1,
-                    input_tokens: 0,
-                    output_tokens: 0,
-                    cost_micro: cost,
-                    model_ms: 0,
-                    at_ms: 0,
-                    retries: 0,
-                };
-                2
-            ],
-            ..RunUsage::default()
-        };
-        for (id, cost) in [("r1", 100_000), ("r2", 50_000)] {
-            std::fs::create_dir_all(d.runs.join(id)).unwrap();
+        // Two messages, on a plan: what they are worth is said as such.
+        let spent = |id: &str, value: u64| {
+            let dir = spend::dir(&d.data);
+            std::fs::create_dir_all(&dir).unwrap();
+            let line = serde_json::json!({"at": 0, "src": "service", "run": id, "provider": "claude",
+                "model": "m", "in": 1, "out": 0, "cr": 0, "cw": 0, "value": value, "paid": 0});
             std::fs::write(
-                d.runs.join(id).join("usage.json"),
-                serde_json::to_vec(&usage(cost)).unwrap(),
+                dir.join(format!("1970-0{}.jsonl", &id[1..])),
+                format!("{line}\n{line}\n"),
             )
             .unwrap();
-        }
+        };
+        spent("r1", 100_000);
+        spent("r2", 50_000);
         let m = agent_in(&d);
         super::super::services::tests::approve(&d, &m, &[]);
         let runs: Vec<Run> = ["r1", "r2"]
@@ -1888,15 +1871,10 @@ pub(crate) mod tests {
         // The trial that kept it counts as a run too (its session spent nothing here).
         assert_eq!(
             usage_line(&d).as_deref(),
-            Some("agent services: 3 runs · 4 steps · $0.30")
+            Some("agent services: 3 runs · 4 steps · ≈$0.30")
         );
         // A trial's run counts with what it spent.
-        std::fs::create_dir_all(d.runs.join("r3")).unwrap();
-        std::fs::write(
-            d.runs.join("r3").join("usage.json"),
-            serde_json::to_vec(&usage(20_000)).unwrap(),
-        )
-        .unwrap();
+        spent("r3", 20_000);
         let trial = root.join(TRIALS).join("p9");
         std::fs::create_dir_all(&trial).unwrap();
         let ran = Run {
@@ -1906,7 +1884,7 @@ pub(crate) mod tests {
         std::fs::write(trial.join(TRIAL_RUN), serde_json::to_vec(&ran).unwrap()).unwrap();
         assert_eq!(
             usage_line(&d).as_deref(),
-            Some("agent services: 4 runs · 6 steps · $0.34")
+            Some("agent services: 4 runs · 6 steps · ≈$0.34")
         );
     }
 

@@ -75,6 +75,21 @@ impl RunGuard {
         self
     }
 
+    /// Puts in an event's usage what its tokens are worth: what the screens show. The caps do not
+    /// read it: they count what the register says was paid.
+    pub fn price(&self, event: &mut Event) {
+        let Some(l) = &self.ledger else { return };
+        match event {
+            Event::MessageEnd(MessageInfo {
+                usage: Some(u),
+                model,
+                ..
+            }) => l.price(model.as_deref(), u),
+            Event::MessageUpdate { usage: Some(u), .. } => l.price(None, u),
+            _ => {}
+        }
+    }
+
     fn cost(&self, m: &MessageInfo) -> u64 {
         match &self.ledger {
             Some(l) => l.record(self.ctl.now_ms(), m.model.as_deref(), m.usage.as_ref()),
@@ -548,7 +563,8 @@ mod tests {
     }
 
     // S-47: the caps count what is paid: on a flat-rate plan nothing is, whatever the tokens are
-    // worth, Pi says they cost or Pi leaves out; with a key, each message at its price.
+    // worth, Pi says they cost or Pi leaves out; with a key, each message at its price. The value
+    // the run loop puts in each event for the screens (`price`) changes none of it.
     #[test]
     fn only_what_is_paid_counts_against_the_caps() {
         let dear = Event::MessageEnd(MessageInfo {
@@ -578,7 +594,14 @@ mod tests {
                 .with_ledger(Arc::new(ledger));
             let stops: Vec<_> = [&dear, &silent, &dear]
                 .into_iter()
-                .map(|m| g.observe(m))
+                .map(|m| {
+                    let mut m = m.clone();
+                    g.price(&mut m);
+                    if let Event::MessageEnd(MessageInfo { usage: Some(u), .. }) = &m {
+                        assert_eq!((u.cost, u.plan, u.unpriced), (2.0, flat, false));
+                    }
+                    g.observe(&m)
+                })
                 .collect();
             let lines = std::fs::read_to_string(register).unwrap().lines().count();
             (stops, day.lock().unwrap().spent(0), lines)

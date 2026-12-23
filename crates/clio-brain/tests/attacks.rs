@@ -617,6 +617,7 @@ fn attack_13() -> bool {
                 ),
                 input_tokens: 10,
                 output_tokens: 0,
+                ..Reply::default()
             })
         }
     }

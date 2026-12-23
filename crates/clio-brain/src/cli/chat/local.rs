@@ -3501,7 +3501,7 @@ impl Session for ChatSession {
     }
 
     fn refresh(&self) -> Result<Refresh, PiError> {
-        let stats = self.pi.client.get_session_stats()?;
+        let mut stats = self.pi.client.get_session_stats()?;
         // The guard writes `clio-guard.taint` into the session when it read outside content.
         let entries = self.pi.client.request("get_entries", json!({}))?;
         let tainted = self.taint_file.is_file()
@@ -3509,6 +3509,7 @@ impl Session for ChatSession {
                 .as_array()
                 .is_some_and(|a| a.iter().any(is_taint));
         let all = entries["entries"].as_array().map_or(&[][..], Vec::as_slice);
+        stats.usage = self.ledger.session(all);
         let masked = masked_total(all);
         let egress_denied = self
             .pi

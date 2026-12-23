@@ -41,6 +41,7 @@ impl Model for Fake {
             text: (self.answer)(messages),
             input_tokens: self.tokens,
             output_tokens: 0,
+            ..Reply::default()
         })
     }
 }

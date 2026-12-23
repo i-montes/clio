@@ -94,7 +94,7 @@ impl Block {
                 usage::ms_label(u.model_ms),
                 tokens(u64::from(u.input_tokens)),
                 tokens(u64::from(u.output_tokens)),
-                usage::usd(u.cost_micro)
+                usage::worth(&usage::of_call(u))
             ),
         ));
     }
