@@ -684,7 +684,7 @@ pub fn told(id: &str, m: &Manifest, later: bool) -> String {
         )
     } else {
         format!(
-            "set aside {id}: the remote MCP server «{}» ({url}) waits for the person's approval. No code of it runs on this machine. If they approve (a permission window never does), Clio opens its sign-in or its key's box on their screen when it needs one and they approve it in their browser or type the key there ({NEVER_YOU}), and Clio lists its tools; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest and say so at the end.",
+            "set aside {id}: the remote MCP server «{}» ({url}) waits for the person's approval. No code of it runs on this machine. If they approve (a permission window never does), Clio opens its sign-in or its key's box on their screen when it needs one and they approve it in their browser or type the key there ({NEVER_YOU}), and Clio lists its tools; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest.",
             m.name
         )
     }

@@ -1967,7 +1967,7 @@ fn memory_aside(r: &Response) -> String {
     assert_eq!(
         r.content,
         format!(
-            "set aside {id}: «memory» needs the person's approval. Do not try it another way. Go on with the rest and say so at the end."
+            "set aside {id}: «memory» needs the person's approval. Do not try it another way. Go on with the rest."
         )
     );
     id

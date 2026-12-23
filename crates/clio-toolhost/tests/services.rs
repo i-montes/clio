@@ -774,7 +774,7 @@ fn waits_text(id: &str) -> String {
 
 fn aside_text(id: &str, class: &str) -> String {
     format!(
-        "set aside {id}: «{class}» needs the person's approval. Do not try it another way. Go on with the rest and say so at the end."
+        "set aside {id}: «{class}» needs the person's approval. Do not try it another way. Go on with the rest."
     )
 }
 

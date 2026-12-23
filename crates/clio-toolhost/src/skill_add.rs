@@ -2149,12 +2149,12 @@ impl crate::ToolHost {
             )
         } else if bypass && all_clean && self.is_unjudged(&req.session) {
             format!(
-                "set aside from {origin}: {}. The judge has not finished reading what this conversation read, so nothing is added yet: once it does, Clio adds each by herself under the person's bypass (you hear what came of it in a turn she starts by herself), and if that reading does not end clean each waits for the person's yes. Nothing is installed yet. Do not add them again meanwhile; go on with the rest and say so at the end.",
+                "set aside from {origin}: {}. The judge has not finished reading what this conversation read, so nothing is added yet: once it does, Clio adds each by herself under the person's bypass (you hear what came of it in a turn she starts by herself), and if that reading does not end clean each waits for the person's yes. Nothing is installed yet. Do not add them again meanwhile; go on with the rest.",
                 set.join(", ")
             )
         } else {
             format!(
-                "set aside for the person, from {origin}: {}. Each is added only if the person says yes to it (never a permission window); then it is available from the next message. Nothing is installed yet. Do not add them again meanwhile; go on with the rest and say so at the end.",
+                "set aside for the person, from {origin}: {}. Each is added only if the person says yes to it (never a permission window); then it is available from the next message. Nothing is installed yet. Do not add them again meanwhile; go on with the rest.",
                 set.join(", ")
             )
         };

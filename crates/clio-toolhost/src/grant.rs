@@ -216,9 +216,9 @@ pub const REFUSED_FLAGGED: &str = "Clio's judge, answering in the person's place
 /// conversation read text the judge has not answered for yet: bypass looks again once it does.
 pub const HELD_UNJUDGED: &str = "Clio's judge is still reading text this conversation read: this is set aside, not done. Go on with the rest; it is done by itself once the judge answers, or it waits for the person";
 /// The conversation read text the judge flagged: only the person answers.
-pub const HELD_SUSPECT: &str = "this conversation read text Clio's judge flagged: this is set aside for the person, not done. Go on with the rest and name it at the end";
+pub const HELD_SUSPECT: &str = "this conversation read text Clio's judge flagged: this is set aside for the person, not done. Go on with the rest";
 /// The judge did not answer for the act.
-pub const HELD_SILENT: &str = "Clio's judge did not answer for this: it is set aside for the person, not done. Go on with the rest and name it at the end";
+pub const HELD_SILENT: &str = "Clio's judge did not answer for this: it is set aside for the person, not done. Go on with the rest";
 
 /// Why bypass leaves to the person a command that signs in or out (`ask::SIGNS_IN`).
 pub const SIGN_IN_KEPT: &str = "it needs you by nature: a sign-in is never a command (the model asks with mcp_manage, action sign-in, and Clio opens it on your screen), and signing out stays yours";
