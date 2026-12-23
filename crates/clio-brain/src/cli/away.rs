@@ -653,9 +653,9 @@ fn run_with(
             "the tool host did not take the turn as Clio's own, so nothing would wait for you in it",
         ));
     }
-    // `Err((why, final))`: `final` is the judge's own word on what it carried (a flag, or its silence
-    // the host reports as withheld), which will not change; the tool host not marking or not
-    // answering the judge's request (`JUDGE_SILENT` here) says nothing of it.
+    // `Err((why, final))`: `final` is the judge's own word on what it carried (a flag), which will
+    // not change; the tool host not marking it, or the judge not answering (`JUDGE_SILENT`), says
+    // nothing of it.
     let starts = match data {
         // The person's own words: her message, never outside text to judge.
         Some(_) if web => Ok(()),
@@ -1450,38 +1450,44 @@ fn news_run(d: &Dirs, run_id: &str) -> Res<Outcome> {
 
 /// The open chat's news turn (S-84): the rounds' findings taken, the tool host told the turn is
 /// Clio's own (chain 0) and the findings queued as data with `NEWS_ASK`, read strictly by the judge
-/// when the turn starts. Whether the turn goes, and what the chat shows: the findings, so the person
-/// sees what it acts on. Nothing is taken when the conversation `run` may not go on by itself now
-/// (`ready`); a tool host that does not take the turn gets them given back (`MAX_TRIES` times).
+/// when the turn starts. The turn that goes, holding them (`WakeTurn`), and what the chat shows: the
+/// findings, so the person sees what it acts on. Nothing is taken when the conversation `run` may
+/// not go on by itself now (`ready`); a tool host that does not take the turn gets them given back
+/// (`MAX_TRIES` times).
 pub fn chat_news(
     d: &Dirs,
     run: &str,
     ready: &dyn Fn(&str) -> Result<(), String>,
     s: &dyn Session,
-) -> (bool, Vec<String>) {
+) -> (Option<WakeTurn>, Vec<String>) {
     // Looked at again now: the conversation may have been marked since the count.
     if ready(run).is_err() {
-        return (false, vec![]);
+        return (None, vec![]);
     }
     let lines = round::take_news(d);
     if lines.is_empty() {
-        return (false, vec![]);
+        return (None, vec![]);
     }
     // Fail closed: what `away.keeps` names must wait in a turn the person did not ask for. Given
     // back for `MAX_TRIES` tries, then left for the person's next message (shown now).
     if !onward::own_turn(s, Some(0)) {
         if news_retry(d, &lines) {
             round::put_back(d, &lines);
-            return (false, vec![]);
+            return (None, vec![]);
         }
         s.add_news(round::news_for_model(&lines));
-        return (false, lines);
+        return (None, lines);
     }
-    tries_over(d);
     s.queue_findings(&round::news_for_model(&lines), Some(false), NEWS_ASK);
     let mut notes = vec![NEWS_NOTE.to_owned()];
-    notes.extend(lines);
-    (true, notes)
+    notes.extend(lines.iter().cloned());
+    let turn = WakeTurn {
+        d: d.clone(),
+        what: Carried::News(lines),
+        started: false,
+        ended: false,
+    };
+    (Some(turn), notes)
 }
 
 /// What `run-due` does about Clio going on by herself: the turns a restart cut, then the wakes
@@ -1594,7 +1600,7 @@ pub fn chat_wake(
     s.queue_findings(&wake_text(&w, now_ms, &offset), Some(false), wake_ask(&w));
     let turn = WakeTurn {
         d: d.clone(),
-        id: id.to_owned(),
+        what: Carried::Wake(id.to_owned()),
         started: false,
         ended: false,
     };
@@ -1621,16 +1627,23 @@ fn try_failed(d: &Dirs, w: &Wake) -> Option<String> {
 }
 
 /// A wake the chat claimed for its turn (S-82): never left claimed. Its turn ended, it is fired,
-/// given back to wait (the tool host did not answer: nothing was said of it; the third such try
-/// drops it), or dropped (said in the chat). Let go of before that, it waits again if its turn
-/// never started (no chat ran it), and is dropped if it did (a worker that failed: part of its
-/// work may be done). Only the claimant settles it.
+/// given back to wait (the tool host or the judge did not answer: nothing was said of it; the third
+/// such try drops it), or dropped (said in the chat). Let go of before that, it waits again if its
+/// turn never started (no chat ran it), and is dropped if it did (a worker that failed: part of its
+/// work may be done). Only the claimant settles it. The rounds' findings its news turn took (S-84)
+/// go back the same way.
 #[must_use]
 pub struct WakeTurn {
     d: Dirs,
-    id: String,
+    what: Carried,
     started: bool,
     ended: bool,
+}
+
+/// What a turn of the chat's own carries: a wake's id, or the rounds' findings.
+enum Carried {
+    Wake(String),
+    News(Vec<String>),
 }
 
 impl WakeTurn {
@@ -1641,12 +1654,28 @@ impl WakeTurn {
     /// Its turn's outcome (`ran`: the turn's error, if it failed). What the chat says of it.
     pub fn end(mut self, ran: Result<(), &str>, now_ms: i64) -> Option<String> {
         self.ended = true;
+        let id = match &self.what {
+            Carried::Wake(id) => id,
+            // As an away run's (`news_with`): what the model was not given goes back.
+            Carried::News(lines) => {
+                match ran {
+                    Err(e) if transient(e) || e == super::jev::DATA_WITHHELD => {
+                        if !news_retry(&self.d, lines) {
+                            return Some(NEWS_DROPPED.to_owned());
+                        }
+                        round::put_back(&self.d, lines);
+                    }
+                    _ => tries_over(&self.d),
+                }
+                return None;
+            }
+        };
         let root = wakes_dir(&self.d);
-        let w = wakes::get(&root, &self.id)?;
+        let w = wakes::get(&root, id)?;
         let to = match ran {
             Ok(()) => WakeState::Fired { at_ms: now_ms },
             Err(e) if transient(e) => return try_failed(&self.d, &w),
-            // The judge's own word on the note (a flag, or its silence): as in an away run.
+            // The judge's own word on the note: as in an away run.
             Err(super::jev::DATA_WITHHELD) => WakeState::Dropped {
                 why: WITHHELD.into(),
             },
@@ -1654,7 +1683,7 @@ impl WakeTurn {
                 why: TURN_FAILED.into(),
             },
         };
-        if let Err(e) = wakes::settle(&root, &self.id, to.clone()) {
+        if let Err(e) = wakes::settle(&root, id, to.clone()) {
             eprintln!("clio: {e}");
             return None;
         }
@@ -1671,15 +1700,20 @@ impl Drop for WakeTurn {
             return;
         }
         let root = wakes_dir(&self.d);
-        if self.started {
-            let to = WakeState::Dropped {
-                why: TURN_FAILED.into(),
-            };
-            if let Err(e) = wakes::settle(&root, &self.id, to) {
-                eprintln!("clio: {e}");
+        match &self.what {
+            Carried::Wake(id) if self.started => {
+                let to = WakeState::Dropped {
+                    why: TURN_FAILED.into(),
+                };
+                if let Err(e) = wakes::settle(&root, id, to) {
+                    eprintln!("clio: {e}");
+                }
             }
-        } else {
-            wakes::release(&root, &self.id);
+            Carried::Wake(id) => {
+                wakes::release(&root, id);
+            }
+            Carried::News(lines) if !self.started => round::put_back(&self.d, lines),
+            Carried::News(_) => {}
         }
     }
 }

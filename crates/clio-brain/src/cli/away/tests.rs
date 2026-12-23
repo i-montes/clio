@@ -812,8 +812,7 @@ fn away_data_the_judge_flags_never_starts_a_turn() {
 }
 
 // S-82: the tool host failing the judge's request (no answer in time, an error) is no verdict on
-// the note: the wake is not dropped for it, it waits for its next try. A judge's own flag, or its
-// silence the host reports as withheld, drops it.
+// the note: the wake is not dropped for it, it waits for its next try. A judge's own flag drops it.
 #[test]
 fn a_judge_request_the_host_failed_does_not_drop_a_wake() {
     let t = tempfile::tempdir().unwrap();
@@ -2625,9 +2624,14 @@ fn pi_session(d: &Dirs, run: &str) {
     std::fs::write(dir.join(format!("{run}.jsonl")), format!("{header}\n")).unwrap();
 }
 
-/// How many batches of the round's news have failed tries counted.
-fn news_tries(d: &Dirs) -> usize {
-    tries(d).keys().filter(|k| k.starts_with(NEWS_TRY)).count()
+/// The failed tries of the news, whatever their batch.
+fn news_tries(d: &Dirs) -> u8 {
+    let news = |k: &String| k.starts_with(NEWS_TRY);
+    tries(d)
+        .iter()
+        .filter(|(k, _)| news(k))
+        .map(|(_, n)| n)
+        .sum()
 }
 
 /// A round's finding (`key` empty: a line of Clio's own), as a round leaves it.
@@ -2872,11 +2876,13 @@ fn the_chat_takes_the_news_as_clios_own_turn() {
     // A try the tool host refused, first: the turn that goes starts the tries over.
     let mut no = Fake::new(endless());
     no.own_ok = false;
-    assert_eq!(chat_news(&d, "r1", &ok, &no), (false, vec![]));
+    assert_eq!(newsed(&d, &no), (false, vec![]));
     assert_eq!(news_tries(&d), 1);
     let fake = Fake::new(endless());
-    let (started, notes) = chat_news(&d, "r1", &ok, &fake);
-    assert!(started);
+    let (turn, notes) = chat_news(&d, "r1", &ok, &fake);
+    let mut turn = turn.expect("it goes");
+    turn.start();
+    assert_eq!(turn.end(Ok(()), T0), None);
     assert_eq!(notes.len(), 2, "{notes:?}");
     assert_eq!(notes[0], NEWS_NOTE);
     assert!(notes[1].contains("«meeting-friday» A meeting on Friday at 10."));
@@ -2891,17 +2897,49 @@ fn the_chat_takes_the_news_as_clios_own_turn() {
     );
     assert_eq!(round::peek_notices(&d), 0);
     assert_eq!(news_tries(&d), 0);
-    assert_eq!(
-        chat_news(&d, "r1", &ok, &fake),
-        (false, vec![]),
-        "nothing left"
-    );
+    assert_eq!(newsed(&d, &fake), (false, vec![]), "nothing left");
     finding(&d, "invoice", "An invoice is due on the 20th.");
     let mut f = Fake::new(endless());
     f.own_ok = false;
-    assert_eq!(chat_news(&d, "r1", &ok, &f), (false, vec![]));
+    assert_eq!(newsed(&d, &f), (false, vec![]));
     assert_eq!(f.said(), ["own_turn chain 0"]);
     assert_eq!(round::peek_notices(&d), 1, "given back");
+}
+
+/// `chat_news` in `r1`, its news given back as no chat ran the turn: whether it started, and what
+/// was said.
+fn newsed(d: &Dirs, fake: &Fake) -> (bool, Vec<String>) {
+    let (turn, notes) = chat_news(d, "r1", &ok, fake);
+    (turn.is_some(), notes)
+}
+
+// S-84: the findings the chat's news turn took are not lost when the judge was silent, or withheld
+// them, or no chat ran the turn: given back and tried again, as an away run's, and the last try
+// says so. A turn that failed after its prompt keeps them: part of the work may be done.
+#[test]
+fn news_the_chats_turn_did_not_give_are_put_back() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    finding(&d, "meeting-friday", "A meeting on Friday at 10.");
+    assert!(newsed(&d, &Fake::new(endless())).0);
+    assert_eq!(round::peek_notices(&d), 1, "no chat ran it");
+    assert_eq!(news_tries(&d), 0);
+    let end = |e: &str| {
+        let (turn, _) = chat_news(&d, "r1", &ok, &Fake::new(endless()));
+        let mut turn = turn.expect("it goes");
+        turn.start();
+        assert_eq!(round::peek_notices(&d), 0, "taken while it runs");
+        turn.end(Err(e), T0)
+    };
+    assert_eq!(end(round::JUDGE_SILENT), None);
+    assert_eq!((round::peek_notices(&d), news_tries(&d)), (1, 1));
+    assert_eq!(end(super::super::jev::DATA_WITHHELD), None);
+    assert_eq!((round::peek_notices(&d), news_tries(&d)), (1, 2));
+    assert_eq!(end(round::JUDGE_SILENT).as_deref(), Some(NEWS_DROPPED));
+    assert_eq!((round::peek_notices(&d), news_tries(&d)), (0, 0));
+    finding(&d, "invoice", "An invoice is due on the 20th.");
+    assert_eq!(end("pi exited"), None);
+    assert_eq!(round::peek_notices(&d), 0);
 }
 
 // S-84: the chat's news turn looks at its conversation again when it fires: one that may not go on
@@ -2913,7 +2951,8 @@ fn the_chats_news_turn_looks_at_its_conversation_when_it_fires() {
     finding(&d, "meeting-friday", "A meeting on Friday at 10.");
     let fake = Fake::new(endless());
     let marked = |_: &str| Err("the judge flagged this conversation".to_owned());
-    assert_eq!(chat_news(&d, "r1", &marked, &fake), (false, vec![]));
+    let (turn, notes) = chat_news(&d, "r1", &marked, &fake);
+    assert!(turn.is_none() && notes.is_empty());
     assert!(fake.said().is_empty(), "{:?}", fake.said());
     assert_eq!(round::peek_notices(&d), 1);
 }
@@ -2929,10 +2968,10 @@ fn a_news_turn_the_tool_host_refuses_is_tried_three_times() {
     let mut f = Fake::new(endless());
     f.own_ok = false;
     for _ in 0..2 {
-        assert_eq!(chat_news(&d, "r1", &ok, &f), (false, vec![]));
+        assert_eq!(newsed(&d, &f), (false, vec![]));
         assert_eq!(round::peek_notices(&d), 1);
     }
-    let (started, notes) = chat_news(&d, "r1", &ok, &f);
+    let (started, notes) = newsed(&d, &f);
     assert!(!started);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes[0].contains("«meeting-friday» A meeting on Friday at 10."));
