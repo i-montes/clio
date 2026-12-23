@@ -104,6 +104,42 @@ fn a_page_looked_at_takes_the_notification_else_the_devices_do() {
     assert_eq!(sent(&d, 2)[1]["devices"].as_array().unwrap().len(), 1);
 }
 
+// S-83: a page left alone does not eat what Clio notifies: one of the channel on its screen waits
+// until the page is touched, and with the page not touched for a minute it goes to the devices.
+#[test]
+fn a_page_left_alone_leaves_the_notification_to_the_devices() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    let web = d.data.join("web");
+    let mut p = push::Push::default();
+    let e = device("https://fcm.googleapis.com/a");
+    p.route(&d, fake, ("POST", "/api/push/on"), &e, true)
+        .unwrap();
+    let ask = |p: &mut push::Push, idle: i64| {
+        let body = json!({"open": "principal", "idle_ms": idle});
+        let r = p.route(&d, fake, ("POST", "/api/notices"), &body, true);
+        r.unwrap().1["notices"].as_array().unwrap().len()
+    };
+    leave(&web, "principal", "una").unwrap();
+    leave(&web, "contador", "otra").unwrap();
+    assert_eq!(ask(&mut p, 30_000), 1, "only the other channel's");
+    assert_eq!(new_files(&d), 1, "the open one's waits");
+    p.tick(&d, fake);
+    assert_eq!(
+        sent(&d, 0).len(),
+        0,
+        "the page was touched half a minute ago"
+    );
+    std::thread::sleep(Duration::from_millis(5));
+    assert_eq!(ask(&mut p, 0), 1, "touched: seen");
+    assert_eq!(new_files(&d), 0);
+    leave(&web, "principal", "tercera").unwrap();
+    let mut p = push::Push::default();
+    assert_eq!(ask(&mut p, 60_000), 0);
+    p.tick(&d, fake);
+    assert_eq!(sent(&d, 1)[0]["payload"]["text"], "tercera");
+}
+
 // S-83: the page sends only to the browsers' own push services, whatever it is given; the code's
 // alarm forgets the devices a code turned on, and closing every session forgets them all.
 #[test]

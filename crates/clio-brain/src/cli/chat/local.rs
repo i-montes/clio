@@ -964,8 +964,12 @@ impl SessionSource for LocalSource {
         );
         pre.set_summaries(cfg.memory.session_summary);
         // A new session of a channel is told which, and gets what waited for it (S-90).
-        if fresh && let Some((ask, lines)) = crate::cli::channels::intro(d, &channel) {
-            pre.channel(ask, lines);
+        let mut channel_notes = Vec::new();
+        if fresh {
+            channel_notes = crate::cli::channels::first_notes(d, &channel);
+            if let Some((ask, lines)) = crate::cli::channels::intro(d, &channel, &channel_notes) {
+                pre.channel(ask, lines);
+            }
         }
         // A new session's prompt holds the blocks: they are not sent again in the message. A
         // reopened one may keep the prompt it began with (the Claude bridge does): as before.
@@ -1068,6 +1072,8 @@ impl SessionSource for LocalSource {
             skill_handed: Mutex::default(),
             round_news: Mutex::new(round_news),
             round: self.round,
+            channel,
+            channel_notes,
             subagents: self.has_subagents(),
             shared: self.looks_at_shared(),
             last_stop: Mutex::new(kept_stop(&run_dir)),
@@ -1296,6 +1302,9 @@ struct ChatSession {
     round_news: Mutex<Vec<String>>,
     /// A round's session (`LocalSource::round`).
     round: bool,
+    /// Its channel, and what waited for this session when it began (`channels::intro`).
+    channel: String,
+    channel_notes: Vec<String>,
     /// A chat: its model has `subagent` (S-73).
     subagents: bool,
     /// A person's chat: the shared skills folder is looked at beside it (S-74).
@@ -2993,14 +3002,16 @@ impl Session for ChatSession {
             self.pi.client.attach(images);
         }
         // What the person changed of the channel since the session was told. A new session's first
-        // message has it already (`intro`): only noted.
+        // message has its `intro`, made again: they may have changed it since the chat opened.
         // shortcut: a compaction right before the chat closes is not seen by the next opening; keep
         // it in the run's folder if a channel ever loses its instructions that way.
         let channel = crate::cli::channels::news(&self.dirs, &self.id, self.pre.took_compaction());
         let channel = channel.map(|(ask, lines, what)| {
-            if !self.pre.channel_waits() {
-                self.pre.channel(ask, lines);
-            }
+            let first = self.pre.channel_waits().then(|| {
+                crate::cli::channels::intro(&self.dirs, &self.channel, &self.channel_notes)
+            });
+            let (ask, lines) = first.flatten().unwrap_or((ask, lines));
+            self.pre.channel(ask, lines);
             what
         });
         let r = std::thread::scope(|sc| {

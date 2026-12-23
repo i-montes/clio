@@ -27,6 +27,8 @@ const MAX_DEVICES: usize = 10;
 const KEEP_MS: i64 = 24 * 3_600_000;
 /// A page asked this lately: somebody looks at it (it asks every 5 s while it is visible).
 const LOOKED: Duration = Duration::from_secs(7);
+/// A visible page not touched for this long is looked at by nobody.
+const IDLE_MS: i64 = 60_000;
 /// How long before a notification no push service took is sent again.
 const AGAIN: Duration = Duration::from_secs(60);
 /// The push services of the browsers (Chrome and its kin, Firefox, Safari, Edge): the page sends
@@ -183,7 +185,9 @@ impl Push {
         }
     }
 
-    /// `POST /api/notices`: a page somebody looks at takes what waits. `GET /api/push`: the key a
+    /// `POST /api/notices {open?, idle_ms?}`: a page somebody looks at takes what waits. One of the
+    /// channel it has `open` waits until the page is touched again: left alone (`IDLE_MS`), the
+    /// page takes nothing and it goes to the devices. `GET /api/push`: the key a
     /// browser subscribes with. `POST /api/push/on {endpoint, p256dh, auth, quiet?}` and `off
     /// {endpoint}`: this device; `on` sends it a first notification, but `quiet`.
     pub(crate) fn route(
@@ -197,9 +201,20 @@ impl Push {
         let text = |k: &str| body[k].as_str().unwrap_or("").to_owned();
         let r = match at {
             ("POST", "/api/notices") => {
-                self.looked = Some(Instant::now());
+                let idle = body["idle_ms"].as_i64().unwrap_or(0);
+                let here = idle < IDLE_MS;
+                if here {
+                    self.looked = Some(Instant::now());
+                }
+                let touched = now_ms().saturating_sub(idle);
                 let all: Vec<Value> = waiting(d)
                     .into_iter()
+                    .filter(|(_, n)| {
+                        let seen = body["open"].is_null()
+                            || n["channel"] != body["open"]
+                            || n["at_ms"].as_i64().is_some_and(|t| t <= touched);
+                        here && seen
+                    })
                     .map(|(p, n)| {
                         let _ = std::fs::remove_file(p);
                         shown(d, &n)
