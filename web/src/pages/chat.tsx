@@ -227,7 +227,8 @@ function Conversation({ channel }: { channel: string }) {
 
   const halt = async () => {
     try {
-      await stop(channel);
+      const r = await stop(channel);
+      if (!r.stopped && !r.dropped) toast({ kind: "note", title: t.stopLate });
       // What waited is dropped: its messages will not go.
       setExtra((x) => x.filter((m) => !(m.role === "person" && m.turn === undefined)));
     } catch (e) {

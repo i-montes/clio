@@ -346,7 +346,16 @@ elif scenario == "abort":
     send(fd, ENTER)
     out["working"] = wait_screen(fd, "working", 30)
     time.sleep(1.0)
-    send(fd, ESC)
+    if "page" in cfg:
+        # The page's stop, as its server leaves it (`web::chat::stop`), in the channel's state.
+        with open(cfg["page"]) as f:
+            state = json.load(f)
+        state["stop"] = state["next_turn"] - 1
+        with open(cfg["page"] + ".new", "w") as f:
+            json.dump(state, f)
+        os.rename(cfg["page"] + ".new", cfg["page"])
+    else:
+        send(fd, ESC)
     out["aborting_shown"] = wait_screen(fd, "aborting", 10) or IDLE in screen()
     out["idle_again"] = idle(fd)
     out["slow_text_absent"] = "never shown" not in screen()

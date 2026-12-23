@@ -759,6 +759,56 @@ fn a_terminal_turn_writes_the_pages_events() {
     );
 }
 
+// The page's stop cuts the turn the terminal runs in the channel, while it runs and with nothing
+// said in it, in a session just begun (`/new`: no Pi file yet) too. One that came as its turn ended stays
+// behind and never cuts a later turn, and with no turn running the page is told so.
+#[test]
+fn the_pages_stop_cuts_the_terminals_turn_and_no_later_one() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    session(&d, "20261130-aaaa", None, None, &[("user", "hola")]);
+    let file = session(&d, "20261201-aaaa", None, None, &[("user", "hola")]);
+    std::fs::remove_file(file).unwrap();
+    let lock = d.runs.join("20261201-aaaa/session.lock");
+    std::fs::write(&lock, "").unwrap();
+    let held = std::fs::File::open(&lock).unwrap();
+    assert!(lock_now(&held));
+    let stop = || {
+        let path = "/api/channels/principal/stop";
+        chat::route(&d, "POST", path, "", &Value::Null).unwrap().1
+    };
+    let none = json!({"stopped": false, "dropped": 0});
+    let asked = json!({"stopped": true, "dropped": 0});
+    let done = |t| chat::ended(&d, "principal", t, &super::super::away::Outcome::Done);
+    // Runs `turn` until it is cut, `max` at most: whether it was.
+    let run = |turn: &chat::Taken, max: Duration, first: &dyn Fn()| {
+        let cut = AtomicBool::new(false);
+        let work = || {
+            first();
+            let began = Instant::now();
+            while !cut.load(Ordering::SeqCst) && began.elapsed() < max {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let end = || cut.store(true, Ordering::SeqCst);
+        chat::stoppable(&d, ("principal", turn.turn), end, work);
+        cut.into_inner()
+    };
+    assert_eq!(stop(), none, "no turn runs");
+    let one = chat::begin(&d, "principal", "uno").unwrap();
+    let cut = run(&one, Duration::from_secs(20), &|| assert_eq!(stop(), asked));
+    assert!(cut);
+    done(one);
+    let two = chat::begin(&d, "principal", "dos").unwrap();
+    assert_eq!(stop(), asked);
+    done(two);
+    assert_eq!(stop(), none, "it ended");
+    let three = chat::begin(&d, "principal", "tres").unwrap();
+    assert!(!run(&three, Duration::from_millis(2500), &|| {}));
+}
+
 // A terminal opening the channel while the page's turn runs follows it from its `turn_start` (an
 // earlier turn is not shown again) as it comes, until its `turn_end`; with no page's turn there is
 // nothing to follow.

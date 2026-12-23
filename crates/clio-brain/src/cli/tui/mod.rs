@@ -1829,7 +1829,22 @@ impl Ctx {
                 if let Some(w) = &mut wake {
                     w.start();
                 }
-                let result = session.run_prompt(&text, &cancel, &mut forward);
+                let mut run = || session.run_prompt(&text, &cancel, &mut forward);
+                let result = match &web {
+                    // Cut here, by this turn's own `cancel`: never the next one's.
+                    Some((key, t)) => {
+                        let cut = || {
+                            let _ = tx.send(Input::Bg(Bg::WebStop));
+                            cancel.cancel();
+                        };
+                        page::stoppable(d, (key, t.turn), cut, run)
+                    }
+                    None => run(),
+                };
+                let stopped = match &result {
+                    Ok(s) => s.aborted && cancel.is_cancelled(),
+                    Err(e) => matches!(e, clio_brain::pi::PiError::Cancelled),
+                };
                 if let Err(e @ clio_brain::pi::PiError::Reload(_)) = &result {
                     let _ = tx.send(Input::Bg(Bg::Unsent(text.clone(), e.to_string())));
                 }
@@ -1839,6 +1854,9 @@ impl Ctx {
                     // is an error to read; a `prompt-capture:` one renews the session here and the
                     // words go again in the new one, as a turn of their own.
                     let o = match &result {
+                        _ if stopped => super::away::Outcome::Stopped(
+                            words::pick("detuviste el turno", "you stopped the turn").into(),
+                        ),
                         Ok(s) if s.text.trim().is_empty() && !s.errors.is_empty() => {
                             let why = s.errors.join("; ");
                             super::away::Outcome::Failed(clio_brain::pi::round::cap(&why, 300))

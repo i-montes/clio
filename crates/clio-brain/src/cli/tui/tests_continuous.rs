@@ -1025,6 +1025,31 @@ fn a_message_from_the_page_goes_again_in_the_renewed_session() {
     assert_eq!(a.chat.queued, None);
 }
 
+// The page's stop of the turn that runs here shows and does what Esc does: said once (also when
+// Esc came first), and Clio starts no turn of her own after it, her checklist open or not.
+#[test]
+fn the_pages_stop_is_the_terminals_esc() {
+    let notes = |a: &App| {
+        let mine = |i: &&Item| matches!(i, Item::Note(n) if n.contains("aborting the turn"));
+        a.chat.items.iter().filter(mine).count()
+    };
+    let mut a = turn_running();
+    a.chat.todo = vec![(super::todo::Status::Pending, "algo".into())];
+    let (a, cmds) = feed(
+        a,
+        vec![
+            Input::Bg(Bg::WebStop),
+            Input::Bg(Bg::WebStop),
+            key(KeyCode::Esc),
+        ],
+    );
+    assert_eq!(cmds, [], "the turn's own thread cuts it");
+    assert!(a.chat.aborting);
+    assert_eq!(notes(&a), 1);
+    let (a, _) = feed(a, vec![settled(Some(1000))]);
+    assert!(!a.chat.aborting && a.chat.onward.armed.is_none());
+}
+
 // A chat that opens the channel while the page's turn runs shows that turn as it goes (the
 // person's words, Clio's text, her tools by name) and lets it go at its end: the history read
 // again has it whole. Another chat's events, or events with no turn begun, show nothing.

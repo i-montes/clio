@@ -15,6 +15,7 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use clio_brain::pi::rpc::Event;
@@ -87,6 +88,9 @@ struct State {
     /// The `seq` of the `turn_start` of the turn running now (0: none).
     #[serde(default)]
     open: u64,
+    /// The terminal's turn the page asked to stop, by its number: never a later one.
+    #[serde(default)]
+    stop: u64,
     /// The person's last words in the channel came from the page: Clio notifies them there
     /// (`clio_toolhost::notify::on_page` reads it).
     #[serde(default)]
@@ -263,13 +267,43 @@ pub(crate) fn taken_by(d: &Dirs, run: &str) -> Res<Option<(String, Taken)>> {
     Ok(take(d, &key)?.map(|t| (key, t)))
 }
 
-/// The page's turn (an away run) working in channel `key`'s conversation now: its run.
-pub(crate) fn page_turn(d: &Dirs, key: &str) -> Option<String> {
-    let web = |r: &String| away::working_in(d, r).as_deref() == Some("web");
+/// How often the terminal looks whether the page asked to stop the turn it runs.
+const STOP_LOOK: Duration = Duration::from_secs(1);
+
+/// The terminal's turn number `n` of channel `key`, run by `run`: `cut` is called once if the page
+/// asks to stop that turn (`stop`) before it ends.
+pub(crate) fn stoppable<R>(
+    d: &Dirs,
+    (key, n): (&str, u64),
+    cut: impl FnOnce() + Send,
+    run: impl FnOnce() -> R,
+) -> R {
+    std::thread::scope(|sc| {
+        let (ends, ended) = mpsc::channel::<()>();
+        sc.spawn(move || {
+            while ended.recv_timeout(STOP_LOOK) == Err(RecvTimeoutError::Timeout) {
+                if with_state(d, key, |s| s.stop == n).unwrap_or(false) {
+                    return cut();
+                }
+            }
+        });
+        // Dropped as the turn ends, a panic too: the looker ends at once.
+        let _ends = ends;
+        run()
+    })
+}
+
+/// The run of channel `key`'s conversation, its current session or the one starting, if `works`.
+fn run_where(d: &Dirs, key: &str, works: impl Fn(&String) -> bool) -> Option<String> {
     channel_head(d, key)
         .map(|(r, _)| r)
-        .filter(web)
-        .or_else(|| starting(d, key).filter(web))
+        .filter(&works)
+        .or_else(|| starting(d, key).filter(works))
+}
+
+/// The page's turn (an away run) working in channel `key`'s conversation now: its run.
+pub(crate) fn page_turn(d: &Dirs, key: &str) -> Option<String> {
+    run_where(d, key, |r| away::working_in(d, r).as_deref() == Some("web"))
 }
 
 /// How often `follow` reads the events, and how long it waits for a `turn_end` once the turn's
@@ -547,10 +581,7 @@ fn where_is(d: &Dirs, key: &str) -> (Option<(String, String)>, bool) {
         .is_some_and(|(run, _)| away::working_in(d, run).is_some());
     let running = away
         || (with_state(d, key, |s| s.open != 0).unwrap_or(false)
-            && match &head {
-                Some((run, _)) => held(d, run),
-                None => starting(d, key).is_some(),
-            });
+            && (head.as_ref().is_some_and(|(run, _)| held(d, run)) || starting(d, key).is_some()));
     (head, running)
 }
 
@@ -815,14 +846,25 @@ fn events(d: &Dirs, key: &str, after: u64) -> Out {
     )
 }
 
-/// `POST /api/channels/<key>/stop`: what waits is dropped and the away run working in the
-/// channel now is cut (`away::cut`).
+/// `POST /api/channels/<key>/stop`: what waits is dropped and the turn working in the channel now
+/// is cut: an away run's (`away::cut`), or the terminal's, which looks while it runs (`stoppable`).
 fn stop(d: &Dirs, key: &str) -> Out {
     let dropped = with_state(d, key, |s| std::mem::take(&mut s.queue).len()).unwrap_or(0);
-    let cut = channel_head(d, key)
-        .filter(|(run, _)| away::working_in(d, run).is_some())
-        .is_some_and(|(run, _)| away::cut(d, &run).is_ok());
-    (200, json!({ "stopped": cut, "dropped": dropped }))
+    let stopped = match run_where(d, key, |r| away::working_in(d, r).is_some()) {
+        Some(run) => away::cut(d, &run).is_ok(),
+        None => {
+            where_is(d, key).1
+                && with_state(d, key, |s| {
+                    if s.open > 0 {
+                        // The last one that began.
+                        s.stop = s.next_turn.saturating_sub(1);
+                    }
+                    s.open > 0
+                })
+                .unwrap_or(false)
+        }
+    };
+    (200, json!({ "stopped": stopped, "dropped": dropped }))
 }
 
 /// `GET /api/channels/<key>/messages?before=<cursor>&limit=<turns>`: a page of the channel's
