@@ -2,6 +2,7 @@
 //! running` in the status line, one note when a call ends, their line in `/usage`, and
 //! `/subagents`. Everything comes from the call's `ToolUpdate`s (the brain's, `chat::subagent`).
 
+use clio_brain::pi::rpc::Usage;
 use clio_brain::pi::text;
 use serde_json::Value;
 
@@ -56,15 +57,20 @@ impl Subagents {
         })
     }
 
-    /// What the ended children spent: (cost in micro-dollars, tokens in, tokens out).
-    pub fn spent(&self) -> (u64, u64, u64) {
-        self.past.iter().fold((0, 0, 0), |(c, i, o), r| {
-            (
-                c + (r["cost"].as_f64().unwrap_or(0.0).max(0.0) * 1e6).round() as u64,
-                i + r["input"].as_u64().unwrap_or(0),
-                o + r["output"].as_u64().unwrap_or(0),
-            )
-        })
+    /// What the ended children spent.
+    pub fn spent(&self) -> Usage {
+        let mut all = Usage::default();
+        for r in &self.past {
+            all.add(&Usage {
+                input: r["input"].as_u64().unwrap_or(0),
+                output: r["output"].as_u64().unwrap_or(0),
+                cost: r["cost"].as_f64().unwrap_or(0.0).max(0.0),
+                plan: r["plan"] == true,
+                unpriced: r["unpriced"] == true,
+                ..Usage::default()
+            });
+        }
+        all
     }
 }
 
@@ -127,7 +133,7 @@ pub fn usage_line(app: &App) -> Option<String> {
         "subagents     {} launched ({read} read, {} write) · {steps} steps · {}",
         past.len(),
         past.len() - read,
-        usage::usd(app.chat.subagents.spent().0)
+        app.theme.worth(&app.chat.subagents.spent())
     ))
 }
 
@@ -231,7 +237,8 @@ mod tests {
             |i| matches!(i, Item::Note(n) if n == "2 subagents: 1 failed, 1 done · 1 min 4 s · $0.42")
         ));
         // Their spending is the session's.
-        assert_eq!(a.chat.subagents.spent(), (420_000, 2000, 200));
+        let spent = a.chat.subagents.spent();
+        assert_eq!((spent.cost, spent.input, spent.output), (0.42, 2000, 200));
         assert_eq!(
             usage_line(&a).unwrap(),
             "subagents     2 launched (2 read, 0 write) · 6 steps · $0.42"

@@ -419,7 +419,14 @@ pub(super) fn with_panel() -> App {
     a.chat.approvals.kept = vec![("a1b2".into(), "it touches Clio's own setup".into())];
     a.chat.approvals.waiting = 1;
     a.panel_data = Some(super::panel::PanelData {
-        today: Some((1_250_000, 37)),
+        today: Some((
+            clio_brain::pi::rpc::Usage {
+                cost: 1.25,
+                plan: true,
+                ..Default::default()
+            },
+            37,
+        )),
         services: vec![("backup".into(), "14:00".into())],
         round_next: Some("15:00".into()),
         wakes: vec![("reunion".into(), "13:45".into(), "the build".into())],

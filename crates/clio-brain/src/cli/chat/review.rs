@@ -366,7 +366,8 @@ fn started(
         &id,
         review_budget(&cfg),
         p.day.clone(),
-    );
+    )
+    .with_ledger(Arc::new(usage::ledger(&d.data, &rc.model, "review", &id)));
     let ask = match what {
         Subject::Work(_) => review::request(&req.what, &req.subject, &req.check),
         Subject::Skill(_) => {

@@ -1185,9 +1185,10 @@ fn numbers(app: &App, context: bool) -> Modal {
                 tokens(t.output)
             ),
             crate::tr!(
-                "costo         {}",
-                "cost          {}",
-                usage::usd(s.cost_micro)
+                "costo         {}{}",
+                "cost          {}{}",
+                app.theme.worth(&s.spent),
+                usage::covered(&s.spent)
             ),
             crate::tr!("pasos         {}", "steps         {}", s.steps),
             crate::tr!(

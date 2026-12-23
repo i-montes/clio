@@ -102,7 +102,7 @@ fn the_memory_screen_draws_clean_and_exact_at_every_size() {
         let last = t.lines().last().unwrap().trim();
         let home = screen_text(&with_runs(), w, h);
         let home_last = home.lines().last().unwrap();
-        for data in ["↑12.4k", "↓3.1k", "$0", "7/40", "31"] {
+        for data in ["↑12.4k", "↓3.1k", "$?", "7/40", "31"] {
             assert!(
                 last.contains(data) && home_last.contains(data),
                 "{w}x{h}: {data} not in {last:?} / {home_last:?}"

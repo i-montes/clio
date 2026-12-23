@@ -254,6 +254,20 @@ const Caps = z.object({
   steps: z.number().int().nullable(),
 });
 
+/** A sum of the register (`clio usage --json`). Not `int()`: Clio's counters may be past 2^53. */
+const Spent = z.object({
+  messages: z.number(),
+  /** How many of them have no known price: the value lacks them. */
+  unpriced_messages: z.number(),
+  value_micro_usd: z.number(),
+  paid_micro_usd: z.number(),
+  input_tokens: z.number(),
+  output_tokens: z.number(),
+  cache_read_tokens: z.number(),
+  cache_write_tokens: z.number(),
+});
+export type Spent = z.infer<typeof Spent>;
+
 export const UsageSchema = z.object({
   host: z.boolean(),
   today: z
@@ -261,6 +275,15 @@ export const UsageSchema = z.object({
     .nullable(),
   caps: Caps,
   run: Caps,
+  /** In local days; the splits are this month's, and `days` the last 30 that have something. */
+  spend: z.object({
+    today: Spent,
+    last_7_days: Spent,
+    month: Spent,
+    by_source: z.record(z.string(), Spent),
+    by_model: z.record(z.string(), Spent),
+    days: z.record(z.string(), Spent),
+  }),
 });
 
 /** The board (`/api/tasks`): the open tasks, those waiting for the person first. */

@@ -1759,7 +1759,7 @@ fn what_the_panel_read_is_kept_and_frees_the_next_read() {
     let (a, _) = feed(a, vec![ctrl('t')]);
     assert!(a.panel_data.is_none() && a.panel_busy);
     let d = PanelData {
-        today: Some((0, 7)),
+        today: Some((clio_brain::pi::rpc::Usage::default(), 7)),
         ..PanelData::default()
     };
     let (a, cmds) = feed(a, vec![Input::Bg(Bg::Panel(d.clone()))]);

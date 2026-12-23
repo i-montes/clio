@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use clio_brain::pi::rpc::Usage;
 use clio_toolhost::services::local_offset;
 use clio_toolhost::suggest;
 use clio_toolhost::wakes::{self, WakeState};
@@ -25,11 +26,12 @@ use super::todo::Status;
 use super::{sanitize, text};
 
 /// The panel's data at `at_ms`. Times are local `HH:MM`, with the day when it is not today.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PanelData {
-    /// Today's spend (micro-USD) and steps; `None` when the day's file is there and does not
-    /// read, or nothing was read: not the zero of a day with nothing spent.
-    pub today: Option<(u64, u64)>,
+    /// What today's messages are worth, from the register, and the day's steps; `None` when the
+    /// day's file is there and does not read, or nothing was read: not the zero of a day with
+    /// nothing spent.
+    pub today: Option<(Usage, u64)>,
     /// (name, next run).
     pub services: Vec<(String, String)>,
     pub round_next: Option<String>,
@@ -81,7 +83,8 @@ pub fn load(d: &Dirs, now_ms: i64, known: &BTreeMap<String, String>) -> PanelDat
         })
         .collect();
     PanelData {
-        today: today(&d.day_file(), now_ms),
+        today: today(&d.day_file(), now_ms)
+            .map(|(_, steps)| (usage::spent(d, now_ms, None).today.usage(), steps)),
         services: services::next_runs(d, now_ms)
             .into_iter()
             .map(|(n, at)| (n, when(at, now_ms, local_offset)))
@@ -181,19 +184,15 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
         plain(used),
         plain(p.today.map_or_else(
             || crate::tr!("hoy {}", "today {}", dash(t)),
-            |(cost, steps)| {
+            |(spent, steps)| {
                 crate::tr!(
                     "hoy {} {dot} {steps} pasos",
                     "today {} {dot} {steps} steps",
-                    usage::usd(cost)
+                    t.worth(&spent)
                 )
             },
         )),
-        plain(crate::tr!(
-            "sesión {}",
-            "session {}",
-            usage::usd(snap.cost_micro)
-        )),
+        plain(crate::tr!("sesión {}", "session {}", t.worth(&snap.spent))),
     ];
 
     let checklist = c
@@ -486,7 +485,8 @@ mod draw_tests {
         let s = panel_text(&a, 42, 50);
         for want in [
             "Context",
-            "today $1.25 · 37 steps",
+            // The day's value, which a plan covers: not money paid.
+            "today ≈$1.25 · 37 steps",
             "Checklist",
             "✓ read the config",
             "→ move the pool size",
@@ -574,7 +574,7 @@ mod draw_tests {
             assert!(!s.contains("$0 · 0 steps"), "{s}");
         }
         a.panel_data = Some(PanelData {
-            today: Some((0, 0)),
+            today: Some((Usage::default(), 0)),
             ..PanelData::default()
         });
         let s = panel_text(&a, 42, 40);
@@ -906,7 +906,7 @@ mod tests {
         assert_eq!(
             load(&d, NOW, &BTreeMap::new()),
             PanelData {
-                today: Some((0, 0)),
+                today: Some((Usage::default(), 0)),
                 at_ms: NOW,
                 ..PanelData::default()
             }
@@ -923,8 +923,17 @@ mod tests {
             std::fs::write(d.day_file(), text).unwrap();
             assert_eq!(load(&d, NOW, &BTreeMap::new()).today, None, "{text:?}");
         }
+        // The money is what the register says today's messages are worth, not the `$1.25` paid that
+        // the day's file counts against the cap.
         spent_today(&d);
-        assert_eq!(load(&d, NOW, &BTreeMap::new()).today, Some((1_250_000, 37)));
+        let register = clio_brain::spend::dir(&d.data);
+        std::fs::create_dir_all(&register).unwrap();
+        let line = serde_json::json!({"at": NOW, "src": "chat", "run": "r", "provider": "claude",
+            "model": "m", "in": 1, "out": 1, "cr": 0, "cw": 0, "value": 2_000_000, "paid": 0});
+        let month = &clio_core::utc_stamp(NOW / 1000)[..7];
+        std::fs::write(register.join(format!("{month}.jsonl")), line.to_string()).unwrap();
+        let (spent, steps) = load(&d, NOW, &BTreeMap::new()).today.unwrap();
+        assert_eq!((usage::worth(&spent).as_str(), steps), ("≈$2.00", 37));
     }
 
     // Listing reads every conversation's file: a refresh that knows its wakes' titles does not.
@@ -992,7 +1001,7 @@ mod tests {
             titles.contains(&"Pay the rent") && !titles.contains(&"Old"),
             "{titles:?}"
         );
-        assert_eq!(p.today, Some((1_250_000, 37)));
+        assert_eq!(p.today, Some((Usage::default(), 37)));
         assert_eq!(
             p.wakes,
             [(
@@ -1040,7 +1049,7 @@ mod tests {
         let p = load(&d, NOW, &BTreeMap::new());
         assert!(p.suggestions.is_empty());
         assert_eq!(p.wakes.len(), 1);
-        assert_eq!(p.today, Some((1_250_000, 37)));
+        assert_eq!(p.today, Some((Usage::default(), 37)));
     }
 
     #[test]

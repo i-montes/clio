@@ -3,6 +3,7 @@
 //! Sizes in tokens are approximate (four characters per token) and say so.
 
 use clio_brain::agent::ContextReport;
+use clio_brain::pi::rpc::Usage;
 use crossterm::event::KeyEvent;
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -348,16 +349,17 @@ fn limit_lines(t: Theme, s: &Snapshot) -> Vec<Line<'static>> {
         limit_line(
             t,
             pick("costo", "cost"),
-            usage::usd(s.cost_micro),
+            usage::usd(s.counted_micro),
             some(l.max_cost_micro).map(usage::usd),
-            some(l.max_cost_micro).map(|n| percent(s.cost_micro, n)),
+            some(l.max_cost_micro).map(|n| percent(s.counted_micro, n)),
         ),
     ]
 }
 
 /// What the day has counted, against its caps (0 is no cap):
-/// `today (host mode): $1.25 · 37 steps · no limit`, or
-/// `today (host mode): $1.25 of $3.00 · 37 of 100 steps`.
+/// `today (host mode): paid $1.25 · 37 steps · no limit`, or
+/// `today (host mode): paid $1.25 of $3.00 · 37 of 100 steps`; no money when nothing was paid
+/// and nothing caps it.
 pub fn day_line(day: (u64, u64), caps: (u64, u64)) -> String {
     let some = |n: u64| (n > 0).then_some(n);
     let of = |used: String, cap: Option<String>| {
@@ -365,7 +367,12 @@ pub fn day_line(day: (u64, u64), caps: (u64, u64)) -> String {
             crate::tr!("{used} de {c}", "{used} of {c}")
         })
     };
-    let money = of(usage::usd(day.0), some(caps.0).map(usage::usd));
+    let money = if day.0 == 0 && caps.0 == 0 {
+        String::new()
+    } else {
+        let paid = of(usage::usd(day.0), some(caps.0).map(usage::usd));
+        crate::tr!("pagado {paid} · ", "paid {paid} · ")
+    };
     let steps = match some(caps.1) {
         Some(c) => crate::tr!("{} de {c} pasos", "{} of {c} steps", day.1),
         None => crate::tr!("{} pasos", "{} steps", day.1),
@@ -376,8 +383,8 @@ pub fn day_line(day: (u64, u64), caps: (u64, u64)) -> String {
         ""
     };
     crate::tr!(
-        "hoy (modo host): {money} · {steps}{tail}",
-        "today (host mode): {money} · {steps}{tail}"
+        "hoy (modo host): {money}{steps}{tail}",
+        "today (host mode): {money}{steps}{tail}"
     )
 }
 
@@ -397,8 +404,9 @@ pub fn usage_lines(
             t.down(),
             tokens(s.tokens_out),
             t.dot(),
-            usage::usd(s.cost_micro)
+            t.worth(&s.spent)
         )),
+        Span::styled(usage::covered(&s.spent), t.dim()),
     ])];
     out.push(Line::from(""));
     if u.calls.is_empty() {
@@ -431,20 +439,19 @@ pub fn usage_lines(
             pick("tok.ac", "cum.tok")
         );
         out.push(Line::from(Span::styled(head, t.dim())));
-        let (mut ci, mut co, mut cc) = (0u64, 0u64, 0u64);
+        let mut sum = Usage::default();
         for c in &u.calls {
-            ci += u64::from(c.input_tokens);
-            co += u64::from(c.output_tokens);
-            cc += c.cost_micro;
+            let call = usage::of_call(c);
+            sum.add(&call);
             out.push(Line::from(format!(
                 "{:>4}{gap}{:>w_in$}{gap}{:>w_in$}{gap}{:>9}{gap}{:>w_ms$}{gap}{:>8}{gap}{:>w_cc$}",
                 c.call,
                 tokens(u64::from(c.input_tokens)),
                 tokens(u64::from(c.output_tokens)),
-                usage::usd(c.cost_micro),
+                t.cost(&call),
                 usage::ms_label(c.model_ms),
-                tokens(ci + co),
-                usage::usd(cc),
+                tokens(sum.input.saturating_add(sum.output)),
+                t.cost(&sum),
             )));
         }
         let retries: u32 = u.calls.iter().map(|c| c.retries).sum();
@@ -466,8 +473,8 @@ pub fn usage_lines(
     out.push(Line::from(""));
     out.push(Line::from(Span::styled(
         pick(
-            "Los tokens y el costo los reporta el modelo; el contexto es aproximado.",
-            "Tokens and cost are reported by the model; the context is approximate.",
+            "El costo es a precio de lista; el contexto es aproximado.",
+            "The cost is at the list price; the context is approximate.",
         ),
         t.dim(),
     )));
@@ -504,7 +511,7 @@ pub fn draw_side(f: &mut Frame, area: Rect, app: &App) {
         t.down(),
         tokens(snap.tokens_out),
         t.dot(),
-        usage::usd(snap.cost_micro)
+        t.worth(&snap.spent)
     )));
     lines.extend(limit_lines(t, &snap));
     let h = usize::from(area.height);

@@ -153,6 +153,10 @@ pub fn runtime_dir(
     ours(&p, true).then_some(p)
 }
 
+/// What `init` writes: the model and its price, in and out.
+const FACTORY_MODEL: &str = "mimo-v2.6-flash";
+const FACTORY_PRICE: (u64, u64) = (140_000, 280_000);
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelCfg {
     /// A connector's provider id (`crate::connector`): `opencode-go` or `claude`.
@@ -179,6 +183,19 @@ pub struct ModelCfg {
     /// to it instead of the connector's default.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub last: std::collections::BTreeMap<String, String>,
+}
+
+impl ModelCfg {
+    /// The price the person set, in and out, for the register; (0, 0): none. The factory's says
+    /// nothing of another model, and it stays in the file when the person changes theirs.
+    pub fn own_price(&self) -> (u64, u64) {
+        let p = (self.price_in_micro_per_mtok, self.price_out_micro_per_mtok);
+        if p == FACTORY_PRICE && self.model != FACTORY_MODEL {
+            (0, 0)
+        } else {
+            p
+        }
+    }
 }
 
 fn factory_thinking() -> String {
@@ -753,11 +770,11 @@ impl Config {
             mode: Mode::Host,
             model: ModelCfg {
                 provider: "opencode-go".into(),
-                model: "mimo-v2.6-flash".into(),
+                model: FACTORY_MODEL.into(),
                 command,
                 prompt: DEFAULT_PROMPT_NAME.into(),
-                price_in_micro_per_mtok: 140_000,
-                price_out_micro_per_mtok: 280_000,
+                price_in_micro_per_mtok: FACTORY_PRICE.0,
+                price_out_micro_per_mtok: FACTORY_PRICE.1,
                 base_url: None,
                 thinking: factory_thinking(),
                 last: std::collections::BTreeMap::new(),

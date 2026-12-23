@@ -1110,6 +1110,25 @@ fn usage_shows_the_cache_hit_rate_or_that_there_is_none() {
         s.contains("cache hit     95 % of the prompt (95k tokens read from cache)"),
         "{s}"
     );
+    // The value a plan covers says so; the register's own line of it is not said again.
+    let plan = Usage {
+        cost: 0.52,
+        plan: true,
+        ..Usage::default()
+    };
+    let note = "at API prices; your subscription covers it";
+    let cost = format!("cost          ≈$0.52 ({note})");
+    assert!(lines(plan).contains(&cost));
+    let mut a = open();
+    a.chat.meter.refresh(&SessionStats {
+        usage: plan,
+        ..SessionStats::default()
+    });
+    let day = format!("today: 37 steps\n\ntoday         $1.25\n{note}\n\nend");
+    let (a, _) = feed(run(a, "/usage").0, vec![Input::Bg(Bg::DayUsage(Some(day)))]);
+    let box_ = a.modal.unwrap().lines;
+    assert_eq!(box_.iter().filter(|l| l.contains(note)).count(), 1);
+    assert_eq!(box_.last().unwrap(), "end");
     let s = lines(Usage {
         input: 2_000,
         ..Usage::default()
@@ -1132,6 +1151,16 @@ fn usage_gets_the_agent_services_line() {
     let (a, _) = run(open(), "/context");
     let (a, _) = feed(a, vec![Input::Bg(Bg::AgentUsage(Some(line.into())))]);
     assert!(!a.modal.unwrap().lines.iter().any(|l| l == line));
+    // The day's part came first: the line still goes over the register's, after its blank line.
+    let (a, _) = run(open(), "/usage");
+    let day = "today: 37 steps\n\ntoday         $1.25";
+    let (a, _) = feed(a, vec![Input::Bg(Bg::DayUsage(Some(day.into())))]);
+    let (a, _) = feed(a, vec![Input::Bg(Bg::AgentUsage(Some(line.into())))]);
+    let lines = a.modal.unwrap().lines;
+    assert_eq!(
+        lines[lines.len() - 4..],
+        ["today: 37 steps", line, "", "today         $1.25"]
+    );
 }
 
 // The mouse is the chat's unless the person leaves it to the terminal: `/mouse on|off` applies at
@@ -1260,7 +1289,7 @@ fn usage_reads_the_day_when_it_opens() {
     cfg.limits.day_cost_micro_usd = 3_000_000;
     std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
     let line = super::day_usage(&d);
-    assert_eq!(line, "today (host mode): $1.25 of $3.00 · 37 steps");
+    assert_eq!(line, "today (host mode): paid $1.25 of $3.00 · 37 steps");
     let (a, _) = feed(a, vec![Input::Bg(Bg::DayUsage(Some(line.clone())))]);
     assert_eq!(a.modal.as_ref().unwrap().lines.last().unwrap(), &line);
 }

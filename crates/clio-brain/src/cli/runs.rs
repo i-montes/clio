@@ -633,6 +633,7 @@ pub fn execute(
         }),
     }
     let mut model = CommandModel::new(&p.program, &cfg.model.command[1..], &cfg.model.model);
+    model.ledger = Some(usage::ledger(&p.data, &cfg.model, "run", id));
     if let Some(k) = &p.key {
         model = model.with_key(k.clone());
     }

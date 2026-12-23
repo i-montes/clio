@@ -30,6 +30,8 @@ pub struct Connector {
     pub secret: &'static str,
     pub domain: &'static str,
     pub default_model: &'static str,
+    /// A plan paid by the month: what a message is worth is not paid, so no cap of cost counts it.
+    pub flat_rate: bool,
 }
 
 /// The name the model's key is struck out under, everywhere (`[secret:model-api-key redacted]`):
@@ -56,6 +58,7 @@ pub const CONNECTORS: [Connector; 3] = [
         secret: "opencode",
         domain: "opencode.ai",
         default_model: "mimo-v2.6-flash",
+        flat_rate: true,
     },
     Connector {
         name: "claude",
@@ -76,6 +79,7 @@ pub const CONNECTORS: [Connector; 3] = [
         secret: "claude",
         domain: "api.anthropic.com",
         default_model: "claude-sonnet-5-5",
+        flat_rate: true,
     },
     Connector {
         name: "anthropic-api",
@@ -92,6 +96,7 @@ pub const CONNECTORS: [Connector; 3] = [
         secret: "anthropic-api",
         domain: "api.anthropic.com",
         default_model: "claude-sonnet-5-5",
+        flat_rate: false,
     },
 ];
 
@@ -178,6 +183,7 @@ mod tests {
     fn three_connectors() {
         let names: Vec<_> = CONNECTORS.iter().map(|c| c.name).collect();
         assert_eq!(names, ["opencode", "claude", "anthropic-api"]);
+        assert_eq!(CONNECTORS.map(|c| c.flat_rate), [true, true, false]);
         assert_eq!(by_name("claude").unwrap().provider, "claude");
         assert_eq!(by_provider("opencode-go").unwrap().name, "opencode");
         assert!(by_name("gpt").is_none());

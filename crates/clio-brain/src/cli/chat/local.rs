@@ -48,6 +48,7 @@ use clio_brain::pi::session::{
     Toolhost, ToolhostOpts, agent_service_guard_env, chat_guard_env, ensure_guard, round_guard_env,
 };
 use clio_brain::pi::sessions::{SessionInfo, list_sessions};
+use clio_brain::spend::Ledger;
 use clio_gateway::Source;
 use serde_json::{Value, json};
 
@@ -397,6 +398,21 @@ impl LocalSource {
         // A conversation's model hands tasks to subagents (S-73).
         o.subagents = self.has_subagents();
         o
+    }
+
+    /// Whose this kind of session's spending is, in the register (`clio usage`).
+    fn spender(&self) -> &'static str {
+        if self.agent.is_some() {
+            "service"
+        } else if self.round {
+            "round"
+        } else if self.nobody() {
+            "away"
+        } else if self.presentation || self.web {
+            "chat"
+        } else {
+            "run"
+        }
     }
 
     /// The caps of one turn of this kind of session.
@@ -1051,6 +1067,7 @@ impl SessionSource for LocalSource {
             } else {
                 DayBudget::new(u64::MAX)
             })),
+            ledger: Arc::new(usage::ledger(&d.data, &cfg.model, self.spender(), &id)),
             prompts: AtomicU64::new(0),
             turns: AtomicU64::new(0),
             assessor: Assessor::new(Arc::new(SystemClock)),
@@ -1257,6 +1274,8 @@ struct ChatSession {
     /// S-47: each prompt is a task with these caps; the day's spend is shared by all of them.
     budget: Budget,
     day: Arc<Mutex<DayBudget>>,
+    /// Where its messages are written, and what says what was paid for each.
+    ledger: Arc<Ledger>,
     /// The person's typed messages: the closing summary needs `SUMMARY_AFTER_PROMPTS`.
     prompts: AtomicU64,
     /// Every turn, typed or started by Clio: each one's budget id.
@@ -2865,7 +2884,8 @@ impl Session for ChatSession {
             &format!("{}-{n}", self.pi.session_id),
             self.budget,
             self.day.clone(),
-        );
+        )
+        .with_ledger(self.ledger.clone());
         // An ended window's summary goes only in a turn Clio starts by herself (nothing typed, no
         // findings): else it waits for the next idle moment. Claimed now, as it is sent; another
         // conversation that claimed it first told it.
@@ -3483,7 +3503,7 @@ impl Session for ChatSession {
     }
 
     fn refresh(&self) -> Result<Refresh, PiError> {
-        let stats = self.pi.client.get_session_stats()?;
+        let mut stats = self.pi.client.get_session_stats()?;
         // The guard writes `clio-guard.taint` into the session when it read outside content.
         let entries = self.pi.client.request("get_entries", json!({}))?;
         let tainted = self.taint_file.is_file()
@@ -3491,6 +3511,7 @@ impl Session for ChatSession {
                 .as_array()
                 .is_some_and(|a| a.iter().any(is_taint));
         let all = entries["entries"].as_array().map_or(&[][..], Vec::as_slice);
+        stats.usage = self.ledger.session(all);
         let masked = masked_total(all);
         let egress_denied = self
             .pi
@@ -3555,7 +3576,8 @@ impl Session for ChatSession {
             &format!("{}-cierre", self.pi.session_id),
             budget,
             self.day.clone(),
-        );
+        )
+        .with_ledger(self.ledger.clone());
         // Best effort: a Pi still busy with a turn, or a model that does not answer in time, closes
         // the session without a summary.
         let _ = self
@@ -4847,6 +4869,31 @@ pub(crate) mod tests {
         assert!(
             !args(&agent, true).iter().any(|x| x == "--notify"),
             "an agent service"
+        );
+    }
+
+    // The register says who spent: the page's turn is the person's chat, not an away one.
+    #[test]
+    fn each_kind_of_session_spends_under_its_own_name() {
+        let t = tempfile::tempdir().unwrap();
+        let new = || LocalSource::new(host_side(t.path()).dirs);
+        let service = new().agent_service(AgentRun {
+            name: "research".into(),
+            scope: t.path().join("scope.json"),
+            limits: clio_toolhost::services::AGENT_DEFAULT_LIMITS,
+            model: None,
+        });
+        let kinds = [
+            new(),
+            new().web(),
+            new().away(),
+            new().round(),
+            service,
+            new().one_shot(),
+        ];
+        assert_eq!(
+            kinds.map(|k| k.spender()),
+            ["chat", "chat", "away", "round", "service", "run"]
         );
     }
 

@@ -15,15 +15,17 @@ use std::sync::{Arc, Mutex};
 use clio_core::{Clock, Level};
 use serde_json::Value;
 
-use super::rpc::Event;
+use super::rpc::{Event, MessageInfo};
 use crate::control::{Budget, Controller, DayBudget, Stop};
+use crate::spend::Ledger;
 
 /// Micro-USD per dollar: Pi reports cost in dollars.
 const MICRO: f64 = 1_000_000.0;
 
-/// What an assistant message counts for when Pi reports no usage at all (US$ 0.01): a provider
-/// that hides its usage must not turn the cost cap into no cap. The tool-call and time caps
-/// bound a run anyway; this makes the cost cap bound it too, at a pessimistic price per message.
+/// What an assistant message counts for when what it cost is not known, no usage at all or no
+/// price for its model (US$ 0.01): a provider that hides its usage must not turn the cost cap
+/// into no cap. The tool-call and time caps bound a run anyway; this makes the cost cap bound it
+/// too, at a pessimistic price per message.
 const UNREPORTED_MESSAGE_MICRO: u64 = 10_000;
 
 /// What makes two calls the same: the name and the arguments, without the model's `reason` (the
@@ -45,6 +47,8 @@ pub struct RunGuard {
     paused: Option<i64>,
     /// The key of each `job_output` call under way, by call id: its answer may free it.
     polls: HashMap<String, String>,
+    /// Where each message is written, and what says what was paid for it.
+    ledger: Option<Arc<Ledger>>,
 }
 
 impl RunGuard {
@@ -59,7 +63,43 @@ impl RunGuard {
             day,
             paused: None,
             polls: HashMap::new(),
+            ledger: None,
         }
+    }
+
+    /// Writes every message in the register, and counts against the caps what was paid for it
+    /// instead of the cost Pi reports.
+    #[must_use]
+    pub fn with_ledger(mut self, ledger: Arc<Ledger>) -> Self {
+        self.ledger = Some(ledger);
+        self
+    }
+
+    /// Puts in an event's usage what its tokens are worth: what the screens show. The caps do not
+    /// read it: they count what the register says was paid.
+    pub fn price(&self, event: &mut Event) {
+        let Some(l) = &self.ledger else { return };
+        match event {
+            Event::MessageEnd(MessageInfo {
+                usage: Some(u),
+                model,
+                ..
+            }) => l.price(model.as_deref(), u),
+            Event::MessageUpdate { usage: Some(u), .. } => l.price(None, u),
+            _ => {}
+        }
+    }
+
+    fn cost(&self, m: &MessageInfo) -> u64 {
+        match &self.ledger {
+            Some(l) => l.record(self.ctl.now_ms(), m.model.as_deref(), m.usage.as_ref()),
+            // `max` also turns a NaN into 0; the cast saturates.
+            None => m
+                .usage
+                .as_ref()
+                .map(|u| (u.cost.max(0.0) * MICRO).round() as u64),
+        }
+        .unwrap_or(UNREPORTED_MESSAGE_MICRO)
     }
 
     /// The time inside a `subagent` call so far, taken off the task's.
@@ -74,6 +114,11 @@ impl RunGuard {
     /// Counts what one Pi event spends. `Some` is the reason to stop; once a cap is hit every
     /// later call answers the same.
     pub fn observe(&mut self, event: &Event) -> Option<Stop> {
+        // Before the caps: the message an abort cuts was spent too.
+        let spent = match event {
+            Event::MessageEnd(m) if m.role == "assistant" => Some(self.cost(m)),
+            _ => None,
+        };
         if let Some(s) = self.ctl.halted() {
             return Some(s);
         }
@@ -122,15 +167,11 @@ impl RunGuard {
                 }
                 return None;
             }
-            Event::MessageEnd(m) if m.role == "assistant" => {
-                // `max` also turns a NaN into 0; the cast saturates.
-                let spent = m.usage.as_ref().map_or(UNREPORTED_MESSAGE_MICRO, |u| {
-                    (u.cost.max(0.0) * MICRO).round() as u64
-                });
+            _ => {
+                let spent = spent?;
                 self.ctl.settle(0, spent, &mut day);
                 self.ctl.halted()
             }
-            _ => return None,
         };
         day.save();
         stop
@@ -519,6 +560,55 @@ mod tests {
         assert_eq!(g.observe(&message_costing(0.1)), None);
         assert_eq!(g.observe(&message_costing(0.1)), None);
         assert_eq!(g.observe(&message_costing(0.1)), Some(Stop::Cost));
+    }
+
+    // S-47: the caps count what is paid: on a flat-rate plan nothing is, whatever the tokens are
+    // worth, Pi says they cost or Pi leaves out; with a key, each message at its price. The value
+    // the run loop puts in each event for the screens (`price`) changes none of it.
+    #[test]
+    fn only_what_is_paid_counts_against_the_caps() {
+        let dear = Event::MessageEnd(MessageInfo {
+            role: "assistant".into(),
+            usage: Some(Usage {
+                output: 100_000,
+                cost: 50.0,
+                ..Usage::default()
+            }),
+            model: Some("claude-opus-5-6".into()),
+            ..MessageInfo::default()
+        });
+        let silent = Event::MessageEnd(MessageInfo {
+            role: "assistant".into(),
+            ..MessageInfo::default()
+        });
+        let run = |flat| {
+            let t = tempfile::tempdir().unwrap();
+            let day = Arc::new(Mutex::new(DayBudget::new(1_000)));
+            let ledger = crate::spend::tests::ledger(t.path(), flat);
+            let register = ledger.dir.join("1970-01.jsonl");
+            let caps = Budget {
+                max_cost_micro: 1_000,
+                ..budget()
+            };
+            let mut g = guard_with(caps, Arc::new(FixedClock::new(0)), day.clone())
+                .with_ledger(Arc::new(ledger));
+            let stops: Vec<_> = [&dear, &silent, &dear]
+                .into_iter()
+                .map(|m| {
+                    let mut m = m.clone();
+                    g.price(&mut m);
+                    if let Event::MessageEnd(MessageInfo { usage: Some(u), .. }) = &m {
+                        assert_eq!((u.cost, u.plan, u.unpriced), (2.0, flat, false));
+                    }
+                    g.observe(&m)
+                })
+                .collect();
+            let lines = std::fs::read_to_string(register).unwrap().lines().count();
+            (stops, day.lock().unwrap().spent(0), lines)
+        };
+        assert_eq!(run(true), (vec![None; 3], 0, 3));
+        // 100 000 tokens at $20 a million; what comes after the cap is still written.
+        assert_eq!(run(false), (vec![Some(Stop::Cost); 3], 2_000_000, 3));
     }
 
     // S-47: time is cut by the clock even if Pi sends nothing.

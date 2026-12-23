@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use clio_contract as contract;
-use clio_core::{Clock, Effect, Level};
+use clio_core::{Clock, Effect, Level, SystemClock};
 use clio_gateway::{
     ActionRequest, ArgKind, ArgSpec, Budget as GwBudget, Decision, Egress, Gateway, Outcome, Rules,
     SessionInfo, Source, ToolDecl, wrap_untrusted,
@@ -26,6 +26,7 @@ use sha2::{Digest, Sha256};
 
 use crate::control::{Budget, Controller, DayBudget, OutputFilter, Stop};
 use crate::pi::launch::Secret;
+use crate::pi::rpc::Usage;
 use crate::verify::{Checklist, Criterion, ExternalSignal, Scope, Signal};
 
 /// One chat message. Same JSON as the bench's `Request` messages.
@@ -49,6 +50,9 @@ pub struct Reply {
     pub text: String,
     pub input_tokens: u32,
     pub output_tokens: u32,
+    /// As in `CallUsage`.
+    pub value_micro: Option<u64>,
+    pub plan: bool,
 }
 
 /// Something that answers a conversation. Closures `FnMut(&[Msg]) -> String` are models too
@@ -86,6 +90,11 @@ struct WireResponse {
     input_tokens: u32,
     #[serde(default)]
     output_tokens: u32,
+    /// Not in `input_tokens`; only the Claude adapter says them.
+    #[serde(default)]
+    cache_read_tokens: u64,
+    #[serde(default)]
+    cache_write_tokens: u64,
 }
 
 /// A real model reached through a program that reads a `Request` as JSON on stdin and writes a
@@ -105,6 +114,8 @@ pub struct CommandModel {
     pub timeout: std::time::Duration,
     /// Retries done by the last `complete`.
     pub last_retries: u32,
+    /// The register each answer is written in.
+    pub ledger: Option<crate::spend::Ledger>,
     /// The model key, for the adapter inside Clio: it travels in an envelope on stdin, never in
     /// the arguments or the environment.
     key: Option<Secret>,
@@ -124,6 +135,7 @@ impl CommandModel {
             backoff_ms: vec![5_000, 20_000, 60_000],
             timeout: std::time::Duration::from_secs(180),
             last_retries: 0,
+            ledger: None,
             key: None,
         }
     }
@@ -209,10 +221,24 @@ impl CommandModel {
         }
         let r: WireResponse =
             serde_json::from_slice(&stdout).map_err(|e| fail(format!("bad answer: {e}")))?;
+        let (mut value_micro, mut plan) = (None, false);
+        if let Some(l) = &self.ledger {
+            let usage = Usage {
+                input: r.input_tokens.into(),
+                output: r.output_tokens.into(),
+                cache_read: r.cache_read_tokens,
+                cache_write: r.cache_write_tokens,
+                ..Usage::default()
+            };
+            l.record(SystemClock.now_ms(), None, Some(&usage));
+            (value_micro, plan) = (l.prices.value_micro(&l.model, &usage), l.flat);
+        }
         Ok(Reply {
             text: r.content,
             input_tokens: r.input_tokens,
             output_tokens: r.output_tokens,
+            value_micro,
+            plan,
         })
     }
 }
@@ -329,13 +355,21 @@ pub fn approx_tokens(text: &str) -> u64 {
 }
 
 /// One model call: tokens as the provider reported them, cost in integer micro-USD.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallUsage {
     /// Counts model calls from 1.
     pub call: u32,
     pub input_tokens: u32,
     pub output_tokens: u32,
+    /// What counts against the caps: the tokens at the configured price.
     pub cost_micro: u64,
+    /// What it is worth at the register's prices, what the screens show. `None`: no known price,
+    /// or a run from before the register.
+    #[serde(default)]
+    pub value_micro: Option<u64>,
+    /// A flat-rate plan covers it: it is not money paid.
+    #[serde(default)]
+    pub plan: bool,
     /// How long the call took, retries included.
     pub model_ms: u64,
     /// Milliseconds since the loop started, when the call ended.
@@ -932,6 +966,8 @@ impl AgentLoop {
                 input_tokens: reply.input_tokens,
                 output_tokens: reply.output_tokens,
                 cost_micro: cost,
+                value_micro: reply.value_micro,
+                plan: reply.plan,
                 model_ms: u64::try_from(after - call_start).unwrap_or(0),
                 at_ms: u64::try_from(after - loop_start).unwrap_or(0),
                 retries: model.retries(),

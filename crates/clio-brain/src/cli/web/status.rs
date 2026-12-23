@@ -205,7 +205,7 @@ pub(crate) fn bypass(d: &Dirs) -> Value {
 }
 
 /// `GET /api/usage`: what the day has spent, in micro-USD and steps, against `limits.day_*` (0:
-/// no cap). Copy mode keeps no day.
+/// no cap), and what the register holds (`clio usage --json`). Copy mode keeps no day.
 pub(crate) fn usage(d: &Dirs) -> Value {
     let cfg = Config::load(d).ok();
     let limits = cfg.as_ref().map(|c| &c.limits);
@@ -221,5 +221,6 @@ pub(crate) fn usage(d: &Dirs) -> Value {
             "cost_micro_usd": limits.map(|l| l.max_cost_micro_usd),
             "steps": limits.map(|l| l.max_steps),
         },
+        "spend": super::super::usage::spent(d, now_ms(), None),
     })
 }

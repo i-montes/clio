@@ -158,7 +158,7 @@ impl Live {
 
     /// What the status bar and the views show for this run.
     pub fn snapshot(&self, now_ms: u64, fallback: (u64, bool, RunLimits)) -> Snapshot {
-        let (i, o, c) = self.usage.totals();
+        let spent = self.usage.totals();
         let (window, window_known, limits) = if self.usage.window > 0 {
             (
                 self.usage.window,
@@ -169,9 +169,10 @@ impl Live {
             fallback
         };
         Snapshot {
-            tokens_in: i,
-            tokens_out: o,
-            cost_micro: c,
+            tokens_in: spent.input,
+            tokens_out: spent.output,
+            spent,
+            counted_micro: self.usage.counted(),
             steps: self.step,
             secs: self.elapsed_secs(now_ms),
             limits,

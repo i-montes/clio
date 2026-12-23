@@ -41,6 +41,7 @@ impl Model for Fake {
             text: (self.answer)(messages),
             input_tokens: self.tokens,
             output_tokens: 0,
+            ..Reply::default()
         })
     }
 }
@@ -188,9 +189,9 @@ fn a_vault_that_cannot_clean_the_text_sends_nothing() {
 
 #[test]
 fn no_configured_model_still_sleeps_without_merging() {
-    assert!(ModelMerger::from_command(&[], "modelo", None, None, clean(), 1_000).is_none());
+    assert!(ModelMerger::from_command(&[], "modelo", None, None, None, clean(), 1_000).is_none());
     let cmd = vec!["adapters/models/cualquiera.py".to_owned()];
-    assert!(ModelMerger::from_command(&cmd, "modelo", None, None, clean(), 1_000).is_some());
+    assert!(ModelMerger::from_command(&cmd, "modelo", None, None, None, clean(), 1_000).is_some());
 }
 
 // Without the vault or a key variable the night still sleeps and says it does not merge.

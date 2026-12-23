@@ -95,10 +95,11 @@ pub fn run(
     }
     if let Some(f) = refresh {
         println!(
-            "usage: ↑{} ↓{} tok · {} · {} tools{}",
+            "usage: ↑{} ↓{} tok · {}{} · {} tools{}",
             usage::tokens(f.stats.usage.input),
             usage::tokens(f.stats.usage.output),
-            usage::usd((f.stats.usage.cost * 1e6).round() as u64),
+            usage::worth(&f.stats.usage),
+            usage::covered(&f.stats.usage),
             r.tool_calls,
             if f.tainted {
                 " · read outside content"

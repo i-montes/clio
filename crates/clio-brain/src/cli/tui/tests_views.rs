@@ -26,7 +26,7 @@ fn call(n: u32, i: u32, o: u32, cost: u64, model_ms: u64, at_ms: u64) -> CallUsa
         cost_micro: cost,
         model_ms,
         at_ms,
-        retries: 0,
+        ..CallUsage::default()
     }
 }
 
@@ -174,7 +174,7 @@ fn the_status_bar_has_the_four_data_on_every_screen_with_a_run() {
         let t = screen_text(&a, 120, 30);
         let bar = last_line(&t);
         let short = |s: &str| s.replace(" steps", "st").replace(" s/10 min", "s/10m");
-        for want in ["↑12.4k", "↓3.1k", "$0", &short(steps), &short(secs), "31"] {
+        for want in ["↑12.4k", "↓3.1k", "$?", &short(steps), &short(secs), "31"] {
             assert!(bar.contains(want), "{name}: {want:?} not in {bar:?}");
         }
         assert!(
@@ -185,7 +185,7 @@ fn the_status_bar_has_the_four_data_on_every_screen_with_a_run() {
         assert_eq!(usage.contains("ext"), tainted, "{name}: {bar:?}");
         let t = screen_text(&a, 80, 24);
         let bar = last_line(&t);
-        for want in ["↑12.4k", "↓3.1k", "$0", &short(steps), &short(secs), "31%"] {
+        for want in ["↑12.4k", "↓3.1k", "$?", &short(steps), &short(secs), "31%"] {
             assert!(bar.contains(want), "{name}: {want:?} not in {bar:?}");
         }
         assert_eq!(bar.contains(" ext"), tainted, "{name}: {bar:?}");
@@ -199,7 +199,17 @@ fn the_status_bar_abbreviates_without_cutting_at_the_minimum_size() {
     let t = screen_text(&live_app(), 60, 16);
     assert_fits(&t, 60, 16);
     let bar = last_line(&t);
-    for want in ["↑12.4k", "↓3.1k", "$0", "8/40", "21s", "31%", "ext"] {
+    for want in ["↑12.4k", "↓3.1k", "$?", "8/40", "21s", "31%", "ext"] {
+        assert!(bar.contains(want), "{want:?} not in {bar:?}");
+    }
+    // The longest cost, a plan's with messages that have no price, cuts nothing either.
+    let mut a = live_app();
+    let first = &mut a.live.usage.calls[0];
+    (first.value_micro, first.plan) = (Some(12_340_000), true);
+    let t = screen_text(&a, 60, 16);
+    assert_fits(&t, 60, 16);
+    let bar = last_line(&t);
+    for want in ["↑12.4k", "≈$12.34+", "8/40", "21s", "31%", "ext", "help"] {
         assert!(bar.contains(want), "{want:?} not in {bar:?}");
     }
     // Wide, with the session tainted, it shows everything with more words.
@@ -496,7 +506,7 @@ fn u_shows_a_compact_table_per_step_with_running_totals_and_the_limits() {
     let t = screen_text(&a, 80, 24);
     assert_fits(&t, 80, 24);
     for want in [
-        "usage ↑12.4k ↓3.1k tokens · $0",
+        "usage ↑12.4k ↓3.1k tokens · no price",
         "step",
         "input",
         "output",
@@ -511,7 +521,7 @@ fn u_shows_a_compact_table_per_step_with_running_totals_and_the_limits() {
         .lines()
         .find(|l| l.trim_start().starts_with("1 "))
         .unwrap();
-    for want in ["10k", "2k", "$0", "1.2 s", "12k"] {
+    for want in ["10k", "2k", "$?", "1.2 s", "12k"] {
         assert!(row1.contains(want), "{want:?} in {row1:?}");
     }
     let row2 = t
@@ -549,16 +559,21 @@ fn usage_shows_the_day_and_says_when_there_is_no_cap() {
     let (a, _) = feed(a, vec![ch('U')]);
     let t = screen_text(&a, 100, 30);
     assert!(
-        t.contains("today (host mode): $1.25 · 37 steps · no limit"),
+        t.contains("today (host mode): paid $1.25 · 37 steps · no limit"),
         "{t}"
     );
     let mut a = a;
     a.home.header.as_mut().unwrap().day_caps = (3_000_000, 100);
     let t = screen_text(&a, 100, 30);
     assert!(
-        t.contains("today (host mode): $1.25 of $3.00 · 37 of 100 steps"),
+        t.contains("today (host mode): paid $1.25 of $3.00 · 37 of 100 steps"),
         "{t}"
     );
+    // A plan pays nothing: no $0.
+    a.home.header.as_mut().unwrap().day = (0, 37);
+    a.home.header.as_mut().unwrap().day_caps = (0, 0);
+    let t = screen_text(&a, 100, 30);
+    assert!(t.contains("today (host mode): 37 steps · no limit"), "{t}");
 }
 
 #[test]

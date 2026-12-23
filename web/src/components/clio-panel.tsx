@@ -6,7 +6,7 @@ import useSWR from "swr";
 import { api, useClioState } from "../api/client";
 import { UsageSchema } from "../api/schemas";
 import { fill, useT } from "../i18n";
-import { usd, when } from "../lib/format";
+import { usd, when, worth } from "../lib/format";
 import { cn } from "../lib/utils";
 import { type Theme, useUi } from "../store/ui";
 import { Enso, focus, Group, Opt, press } from "./design";
@@ -28,7 +28,7 @@ function Go({
 }: {
   to: string;
   title?: string;
-  sub?: string;
+  sub?: ReactNode;
   onGo: () => void;
   aside?: ReactNode;
 }) {
@@ -53,7 +53,7 @@ export function ClioPanel({ open, onClose, onStop }: { open: boolean; onClose: (
   const s = useClioState().data;
   const u = useSWR(open ? "/api/usage" : null, (p: string) => api(p, UsageSchema)).data;
   const { theme, setTheme } = useUi();
-  const spent = u?.today?.cost_micro_usd ?? 0;
+  const paid = u?.today?.cost_micro_usd ?? 0;
   const cap = u?.caps.cost_micro_usd;
   const doctor = s?.doctor;
   return (
@@ -95,17 +95,21 @@ export function ClioPanel({ open, onClose, onStop }: { open: boolean; onClose: (
                   }
                 />
                 {u && (
-                  <Opt
+                  <Go
+                    to="/state/usage"
+                    onGo={onClose}
                     title={w.spend}
                     sub={
                       <>
-                        {cap ? fill(w.of, { a: usd(spent), b: usd(cap) }) : fill(w.noCap, { a: usd(spent) })}
+                        {worth(u.spend.today)}
+                        {u.spend.today.value_micro_usd > 0 && u.spend.today.paid_micro_usd === 0 && ` ${w.covered}`}
+                        {cap ? <span className="block">{fill(w.of, { a: usd(paid), b: usd(cap) })}</span> : null}
                         {cap ? (
                           <meter
                             min={0}
                             max={cap}
-                            value={spent}
-                            aria-label={w.spend}
+                            value={paid}
+                            aria-label={fill(w.of, { a: usd(paid), b: usd(cap) })}
                             className="mt-1.5 block h-1.5 w-full appearance-none overflow-hidden rounded-[3px] [&::-moz-meter-bar]:bg-foreground [&::-webkit-meter-bar]:rounded-[3px] [&::-webkit-meter-bar]:border-0 [&::-webkit-meter-bar]:bg-border [&::-webkit-meter-bar]:bg-none [&::-webkit-meter-optimum-value]:bg-none [&::-webkit-meter-optimum-value]:bg-foreground"
                           />
                         ) : null}
