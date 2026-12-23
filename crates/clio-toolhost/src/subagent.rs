@@ -71,6 +71,9 @@ pub(crate) const WRITER_OPS: [&str; 12] = [
 ];
 /// The guard's and Clio's own operations among them, never a model's tool.
 pub(crate) const INTERNAL_OPS: [&str; 5] = ["filter", "judge", "jobs", "taint", "closing"];
+/// The rule of the brain's own question about a call that is not there, or not yet (it asks again
+/// until the guard's arrives): nothing the model called was denied.
+pub(crate) const NOT_WAITING: &str = "subagent/not-waiting";
 /// Calls of one tool host held at once (a call is alone in its step: one is the usual).
 const MAX_CALLS: usize = 16;
 /// How often a waiting call looks whether its caller left.
@@ -154,7 +157,7 @@ impl ToolHost {
                     calls.changed.notify_all();
                     Self::ok_answer(req, String::new(), Value::Null, tainted)
                 }
-                _ => refuse("no such call waits"),
+                _ => self.refuse(&req.id, NOT_WAITING, "no such call waits".into(), tainted),
             };
         }
         let k = key(&req.session, &req.call_id);

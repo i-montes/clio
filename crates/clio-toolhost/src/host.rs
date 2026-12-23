@@ -2,6 +2,7 @@
 //! (`control`). Every change of a file is copied first (`changes.jsonl`, undone by `undo`), and
 //! every command or change leaves a line in the action log before it runs and another after.
 
+use std::cell::RefCell;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -484,7 +485,25 @@ pub fn log_line(
         .append(true)
         .mode(0o600)
         .open(state.join("actions.jsonl"))?
-        .write_all(line.as_bytes())
+        .write_all(line.as_bytes())?;
+    CALL.with_borrow_mut(|(of, left)| *left |= of == tool);
+    Ok(())
+}
+
+thread_local! {
+    /// The tool of the call this thread answers, and whether the log has a line of it. A call is
+    /// answered on one thread, so another call's lines, or a background command's, never count;
+    /// nor do the judge's own, under another tool's name.
+    static CALL: RefCell<(String, bool)> = const { RefCell::new((String::new(), false)) };
+}
+
+/// A call of `tool` begins on this thread: `left_a_line` says then whether it left its line.
+pub(crate) fn call_begins(tool: &str) {
+    CALL.set((tool.to_owned(), false));
+}
+
+pub(crate) fn left_a_line() -> bool {
+    CALL.with_borrow(|(_, left)| *left)
 }
 
 /// A folder of Clio's data, 0700 whatever the umask, and closed again if an older version left it

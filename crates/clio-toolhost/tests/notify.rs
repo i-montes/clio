@@ -556,7 +556,11 @@ fn without_notify_send_the_tool_says_so() {
         r.content
     );
     assert!(!e.counts().exists(), "it costs no place in the hour");
-    assert!(e.actions().iter().all(|a| a["tool"] != "notify"));
+    // The log has the refusal (S-58), and nothing sent.
+    let log = e.actions();
+    let lines: Vec<_> = log.iter().filter(|a| a["tool"] == "notify").collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["outcome"], "deny");
 }
 
 // S-83: every notification is one line of the action log: the tool, the clean text that went out,

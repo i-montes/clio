@@ -432,6 +432,9 @@ fn the_reports_are_judged_and_wrapped_and_the_session_is_marked_before_they_go_b
     grant::open(&e.state, 4, &["x1".into()]).unwrap().unwrap();
     grant::bypass_on(&e.state).unwrap();
     let gone = AtomicBool::new(false);
+    // The brain asks before the guard's call is there: not yet.
+    let early = json!({"token": TOKEN, "call": "c1"});
+    assert!(!call(&h, "b", "subagent_take", early).ok);
     std::thread::scope(|s| {
         let g = guard_call(s, &h, "c1", &gone);
         // Another call is served meanwhile: the wait holds no lock.
@@ -474,6 +477,9 @@ fn the_reports_are_judged_and_wrapped_and_the_session_is_marked_before_they_go_b
         );
         assert_eq!(r.data["withheld"].as_array().unwrap().len(), 1);
     });
+    // S-58: the log has the one without the token, and none of the brain's early questions.
+    let log = std::fs::read_to_string(e.state.join("actions.jsonl")).unwrap();
+    assert_eq!(log.matches("\"subagent_take\"").count(), 1, "{log}");
     assert!(h.is_tainted("s"));
     let marks = std::fs::read_to_string(e.r.join("clio/data/runs/r1/toolhost/tainted.json"));
     assert!(marks.unwrap().contains("\"suspect\""));

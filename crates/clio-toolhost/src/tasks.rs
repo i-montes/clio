@@ -748,7 +748,7 @@ impl ToolHost {
         )
     }
 
-    fn task_yes(&self, req: &Request, rule: &str, content: String) -> Response {
+    pub(crate) fn task_yes(&self, req: &Request, rule: &str, content: String) -> Response {
         Response {
             id: req.id.clone(),
             ok: true,

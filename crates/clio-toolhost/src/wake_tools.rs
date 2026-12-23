@@ -53,7 +53,7 @@ fn instant(
 }
 
 /// `ms` in the machine's local time, for the model and the person.
-fn local(ms: i64) -> String {
+pub(crate) fn local(ms: i64) -> String {
     crate::pending::local(ms, "%Y-%m-%d %H:%M").unwrap_or_else(|| format!("{ms} ms"))
 }
 

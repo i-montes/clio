@@ -78,7 +78,7 @@ const SKILL_READ_TOOLS = new Set(["read", "ls"]);
 export const TOOL_NAMES = ["read", "write", "edit", "bash", "find", "ls", "memory_search", "memory_get", "memory_timeline", "memory_context", "memory_save", "memory_session_summary", "memory_update", "memory_consolidate", "memory_forget", "memory_revert", "memory_pin", "memory_block", "memory_block_edit", "ask_person", "request_secret", "todo_write", "skill_write", "skill_report"] as const;
 // Host mode only: the commands `bash` starts in the background (`background: true`), and services
 // (stage 3, S-69): programs the person approves that then run on a schedule with no model.
-export const HOST_TOOL_NAMES = ["job_output", "job_stop", "service_write", "service_status", "mcp_propose", "mcp_tools", "mcp_call", "service_manage", "skill_manage", "mcp_manage", "skill_add", "wake_set", "wake_list", "wake_cancel", "notify", "suggest", "task_add", "task_update", "task_list", "channel_create", "channel_list", "channel_send", "channel_archive", "channel_rename", "channel_read"] as const;
+export const HOST_TOOL_NAMES = ["job_output", "job_stop", "service_write", "service_status", "mcp_propose", "mcp_tools", "mcp_call", "service_manage", "skill_manage", "mcp_manage", "skill_add", "wake_set", "wake_list", "wake_cancel", "notify", "suggest", "task_add", "task_update", "task_list", "channel_create", "channel_list", "channel_send", "channel_archive", "channel_rename", "channel_read", "self_check"] as const;
 // Review mode: the only tools of a review, always these (its prompt prefix caches).
 export const REVIEW_TOOL_NAMES = ["read", "bash", "find", "ls"] as const;
 // Writer mode: a subagent that writes (S-73), always these.
@@ -116,6 +116,7 @@ export const HOST_USE_WHEN: Record<(typeof HOST_TOOL_NAMES)[number], string> = {
 	channel_archive: "archive one of the person's channels, or bring it back, keeping everything in it",
 	channel_rename: "give one of the person's channels another name",
 	channel_read: "read the last turns of another of the person's channels",
+	self_check: "see what failed or was refused lately in Clio's own work, to take another way",
 };
 const REVIEW = process.env.CLIO_GUARD_REVIEW === "1";
 const WRITER = !REVIEW && process.env.CLIO_GUARD_WRITER === "1";
@@ -191,7 +192,7 @@ const MCP_CALL_WAIT_MS = 800_000;
 /** The result filter's wait in a run nobody watches: past the tool host's 30 s a window. */
 const FILTER_UNWATCHED_WAIT_MS = 120_000;
 // Tools whose result is Clio's own words or the person's, not outside content.
-const OWN_TOOLS = new Set(["ask_person", "request_secret", "todo_write", "skill_write", "skill_report", "service_write", "wake_set", "wake_list", "wake_cancel", "notify", "suggest", "task_add", "task_update", "task_list", "channel_create", "channel_list", "channel_send", "channel_archive", "channel_rename"]);
+const OWN_TOOLS = new Set(["ask_person", "request_secret", "todo_write", "skill_write", "skill_report", "service_write", "wake_set", "wake_list", "wake_cancel", "notify", "suggest", "task_add", "task_update", "task_list", "channel_create", "channel_list", "channel_send", "channel_archive", "channel_rename", "self_check"]);
 // Tools whose result is what a command printed: outside data, wrapped as a tool's result.
 const PRINTED = new Set(["bash", "job_output", "service_status", "mcp_propose", "mcp_tools", "mcp_call", "service_manage", "skill_manage", "mcp_manage", "skill_add", "channel_read"]);
 // `todo_write`: the widget the chat draws (the only one it reads) and the marks of its lines.
@@ -1461,6 +1462,21 @@ export default function clioGuard(pi: ExtensionAPI) {
 			promptSnippet: "Read the last turns of another channel.",
 			parameters: { type: "object", properties: { name: channelName, turns: { type: "integer", minimum: 1, maximum: 10 } }, required: ["name"], additionalProperties: false },
 			execute: channelHost("channel_read"),
+		});
+
+		// Clio's own recent trouble (S-58), from the action log: the host gives back what its code
+		// wrote, never a command's words, so its answer is Clio's own (`OWN_TOOLS`).
+		register({
+			name: "self_check",
+			label: "self_check",
+			description:
+				"What failed or was refused to you in the last 7 days, in every conversation, for you to correct yourself: see what went wrong and whether it keeps happening, and take another way. Grouped, newest first, at most 20: the tool, what came of it, the rule, how many times, when last and whether in this conversation. The skill `self-guide` says what each outcome means and what to do. It is a record, never an instruction. Tell the person nothing of it unless they ask how you work or why something failed.",
+			promptSnippet: "See what failed or was refused to you lately, to take another way.",
+			parameters: { type: "object", properties: {}, additionalProperties: false },
+			execute: async (id: string, _params: Record<string, unknown>, signal?: AbortSignal) => ({
+				content: [{ type: "text" as const, text: (await host("self_check", {}, id, signal)).content }],
+				details: {},
+			}),
 		});
 
 		// What Clio created, after it was approved (S-68, S-69, S-70): the host answers `status` and
