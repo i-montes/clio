@@ -160,24 +160,27 @@ function Conversation({ channel }: { channel: string }) {
   );
 
   // The channel's events: every second while a turn runs or messages wait (or one was just
-  // sent), every 5 s if not.
+  // sent), every 5 s if not, and at once back on the page or on the network.
   useEffect(() => {
     if (!ready) return;
-    let alive = true;
-    let busy = false;
+    // The tick that counts, the last one asked for: one whose call hangs (a phone that slept) holds
+    // no other. It writes nothing until all its reading is done, so the one in its place reads it again.
+    let now = 0;
     let timer = 0;
     const tick = async () => {
-      if (busy) return;
-      busy = true;
+      const mine = ++now;
       clearTimeout(timer);
       const l = live.current;
       try {
         const r = await events(channel, l.after ?? 0);
-        if (!alive) return;
+        if (mine !== now) return;
         const first = l.after === null;
         // A turn ended, or old events were cut: the history has it. With that not read (a passing
         // error) the turn's lines stay, and the next tick asks for both again.
-        if (r.gap || (!first && r.events.some((e) => e.kind === "turn_end"))) await mutate(read(), { revalidate: false });
+        if (r.gap || (!first && r.events.some((e) => e.kind === "turn_end"))) {
+          await mutate(read(), { revalidate: false });
+          if (mine !== now) return;
+        }
         l.after = lastSeq(r.events, l.after ?? 0);
         for (const e of r.events) e.client_ids?.forEach((id) => l.took.add(id));
         const back = useDrafts.getState().drafts[channel];
@@ -195,17 +198,23 @@ function Conversation({ channel }: { channel: string }) {
         setRunning(r.running);
       } catch (e) {
         // The next tick tries again. A channel deleted since: its messages say so.
-        if (gone(e)) void mutate();
-      } finally {
-        busy = false;
+        if (mine === now && gone(e)) void mutate();
       }
-      if (alive) timer = window.setTimeout(() => void tick(), l.running || Date.now() - l.sent < 10_000 ? 1000 : 5000);
+      if (mine === now) timer = window.setTimeout(() => void tick(), l.running || Date.now() - l.sent < 10_000 ? 1000 : 5000);
     };
     poke.current = () => void tick();
     void tick();
+    const back = () => {
+      if (!document.hidden) void tick();
+    };
+    document.addEventListener("visibilitychange", back);
+    window.addEventListener("online", back);
     return () => {
-      alive = false;
+      now = -1;
+      poke.current = () => {};
       clearTimeout(timer);
+      document.removeEventListener("visibilitychange", back);
+      window.removeEventListener("online", back);
     };
   }, [channel, ready, read, mutate, setDraft, setFiles]);
 
