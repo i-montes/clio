@@ -1316,11 +1316,12 @@ fn chat_env(judge: Option<Judge>) -> Env {
 // S-72 S-68: under bypass the verdict a skill's item holds answers in the person's place. Every
 // file clean: it waits only for the chat's check, which adds it under bypass (the model is told
 // so, and not to ask the person); one flagged: nothing is set aside, the conversation becomes
-// `suspect` and bypass turns off for every conversation; not judged: set aside for the person.
+// `suspect`, the window closes and bypass stays on; not judged: set aside for the person.
 #[test]
 fn under_bypass_the_judges_reading_adds_a_skill_or_refuses_it() {
     let e = chat_env(None);
     let st = e.data.join("host");
+    clio_toolhost::grant::open(&st, 4, &["x1".into()]).unwrap();
     let b = clio_toolhost::grant::bypass_on(&st).unwrap();
     let src = source(&e);
     std::fs::remove_dir_all(src.join("skills/evil")).unwrap();
@@ -1359,7 +1360,8 @@ fn under_bypass_the_judges_reading_adds_a_skill_or_refuses_it() {
     );
     assert_eq!(clio_toolhost::pending::list(&st).len(), 1, "none set aside");
     assert!(tainted(&e, "s2"));
-    assert!(clio_toolhost::grant::Kind::Bypass.current(&st).is_none());
+    assert!(clio_toolhost::grant::current(&st).is_none());
+    assert_eq!(clio_toolhost::grant::Kind::Bypass.current(&st), Some(b));
     // Not judged (the judge silent): set aside for the person, never lost, and bypass stays on
     // and answers nothing of it.
     let e = chat_env(Some(Judge {

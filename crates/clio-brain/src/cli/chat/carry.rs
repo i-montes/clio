@@ -15,11 +15,11 @@ pub enum Why {
     Connector,
     /// The last turn ended hours ago.
     Idle,
-    /// The judge flagged text the session had already read (S-72): only the person's words go.
+    /// Nothing ends the session's marks (S-72, `Marks::spent`): only the person's words go.
     Late,
 }
 
-/// Turns carried, and with a late flag (the person's words only).
+/// Turns carried, and with `Why::Late` (the person's words only).
 const TURNS: usize = 6;
 const LATE_TURNS: usize = 10;
 /// Characters of one message, and of all of them.

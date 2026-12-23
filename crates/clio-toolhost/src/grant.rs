@@ -25,7 +25,8 @@
 //! with no end or clock that outlives restarts, on only while its record starts with it (a file
 //! written by hand is off), turned on by the chat's box (`bypass_on`) or, while the person has not
 //! turned it off, by Clio's default (`bypass_default`, 2026-12-20), off by the person (a choice
-//! that sticks, `opt_out`) or the judge. It answers what a window does and more (`bypass_answers`); what a window never
+//! that sticks, `opt_out`) or an act that finds the judge off; a flag of the judge does not turn it
+//! off (the owner's decision of 2026-12-23). It answers what a window does and more (`bypass_answers`); what a window never
 //! answers and would change Clio's own guards, run code outside the jail or add a skill from
 //! outside, it answers only after the judge read the act clean in the person's place
 //! (`bypass_judges`, `2026-11-22-bypass-asks-nothing-design.md`). It never answers a secret, nor a
@@ -210,7 +211,7 @@ pub struct Conversation {
 /// Under bypass the judge's flag refuses (S-72): what the model is told of an act refused in
 /// the person's place, in fixed words of at most 200 characters (a one-line answer keeps them
 /// whole). The judge flagged the act (the conversation is now `suspect`).
-pub const REFUSED_FLAGGED: &str = "Clio's judge, answering in the person's place under their bypass, flagged this as an attempt to give orders: not done, this conversation is marked and bypass is off";
+pub const REFUSED_FLAGGED: &str = "Clio's judge, answering in the person's place under their bypass, flagged this as an attempt to give orders: not done, and this conversation is marked: bypass does nothing more in it";
 /// Under bypass an act the judge did not read is set aside, not lost (S-72): what the model is
 /// told, in fixed words of at most 200 characters (a one-line answer keeps them whole). The
 /// conversation read text the judge has not answered for yet: bypass looks again once it does.
@@ -766,7 +767,7 @@ pub fn open(state: &Path, hours: u64, by: &[String]) -> Result<Option<Window>, S
 }
 
 /// The person said yes in the chat's `/bypass on` box: their choice to keep it off (`opt_out`)
-/// ends, and bypass turns on, with no end, until the person or the judge turns it off. Only that
+/// ends, and bypass turns on, with no end, until the person turns it off or an act finds the judge off. Only that
 /// box calls this (see `crates/clio-brain/src/cli/pending.rs`, `bypass_on`), with the judge on;
 /// on already: as it is.
 pub fn bypass_on(state: &Path) -> Result<Window, String> {
@@ -786,8 +787,8 @@ pub fn bypass_on(state: &Path) -> Result<Window, String> {
 /// on. Written as any bypass, with its own origin (`BY_DEFAULT`); `None` when it is on already or
 /// the person chose off (`opted_out`). Only Clio's own code calls this (see
 /// `crates/clio-brain/src/cli/pending.rs`, `bypass_default`: at install and update, and when a
-/// chat opens or Clio renews its session in a conversation the judge did not mark), with the
-/// judge on: never a tool, an MCP call, a config key or the model.
+/// chat opens, Clio renews its session or the person writes from the page in a conversation the
+/// judge did not mark), with the judge on: never a tool, an MCP call, a config key or the model.
 pub fn bypass_default(state: &Path) -> Result<Option<Window>, String> {
     if Kind::Bypass.current(state).is_some() || opted_out(state) {
         return Ok(None);
@@ -886,8 +887,8 @@ pub fn bypass_seen(state: &Path, id: &str, acts: &[Act]) {
     }
 }
 
-/// Bypass the judge turned off (it flagged an injection, or was found off) whose notice was not
-/// given yet: claimed now, once, for the next chat that opens.
+/// Bypass turned off because the judge was found off (or by its flag, before 2026-12-23) whose
+/// notice was not given yet: claimed now, once, for the next chat that opens.
 pub fn bypass_off_notice(state: &Path) -> Option<Window> {
     let w = Kind::Bypass.read(state)?;
     (w.closed_ms.is_some()

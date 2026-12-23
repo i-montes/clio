@@ -57,12 +57,11 @@ fn turn(
     outcome: Outcome,
 ) -> (Outcome, Option<(String, u8)>) {
     let given = RefCell::new(None);
-    let o = one(d, key, why, now, &ok, &|data, chain| {
+    let o = one(d, key, why, now, &ok, &|data, chain, _| {
         *given.borrow_mut() = Some((data.to_owned(), chain));
         Ok(Ran {
             spoke: matches!(outcome, Outcome::Done | Outcome::Left(_)),
             outcome: outcome.clone(),
-            run: "r1".into(),
         })
     })
     .unwrap();
@@ -167,7 +166,7 @@ fn a_channel_the_person_opened_or_with_no_purpose_never_begins() {
 }
 
 // S-92: a start that did not run is tried 5 times at most, each after a longer wait, and leaves what
-// principal wrote for the channel's first session; what the judge flagged is tried once.
+// principal wrote for the channel's first session; one whose data the judge flagged is tried once.
 #[test]
 fn a_start_that_fails_is_tried_five_times() {
     let t = tempfile::tempdir().unwrap();
@@ -182,12 +181,11 @@ fn a_start_that_fails_is_tried_five_times() {
             &AwayWhy::Start,
             after(WED, min),
             &ok,
-            &|_, _| {
+            &|_, _, _| {
                 // Its session took them as it opened.
                 channels::take_notes(&dir, "casa");
                 Ok(Ran {
                     outcome: no(),
-                    run: "r1".into(),
                     spoke: false,
                 })
             },
@@ -207,36 +205,246 @@ fn a_start_that_fails_is_tried_five_times() {
     assert_eq!(notes(), ["busca camión"]);
     // A run that dies in the middle counts too.
     channel(&d, "luz", "las facturas");
-    let died = one(
-        &d,
-        "luz",
-        &AwayWhy::Start,
-        WED,
-        &ok,
-        &|_, _| Err("x".into()),
-    );
+    let died = one(&d, "luz", &AwayWhy::Start, WED, &ok, &|_, _, _| {
+        Err("x".into())
+    });
     assert!(died.is_err());
     assert_eq!(
         own(&kept(&d), &channels::get(&dir, "luz").unwrap()).tries,
         1
     );
-    // The judge was silent: again. It flagged it: never.
-    let held = Outcome::Withheld("x".into());
-    assert!(ran(&d, "luz", after(WED, 20), held.clone()).1.is_some());
-    assert!(ran(&d, "luz", after(WED, 40), held.clone()).1.is_some());
+    // The judge was silent for its data: again. It flagged it: never.
+    assert!(ran(&d, "luz", after(WED, 20), no()).1.is_some());
+    assert!(ran(&d, "luz", after(WED, 40), no()).1.is_some());
     channel(&d, "agua", "las facturas");
-    fs::write(
-        d.runs.join("r1/toolhost/tainted.json"),
-        "{\"tainted\": [\"suspect\"]}",
-    )
-    .unwrap();
+    let held = Outcome::Withheld("x".into());
     assert!(ran(&d, "agua", WED, held.clone()).1.is_some());
     assert_eq!(ran(&d, "agua", after(WED, 20), held).1, None);
 }
 
+/// A channel's first turn, cut as `outcome` before Clio said a word, in run `run`.
+fn cut_mute(d: &Dirs, key: &str, run: &str, now: Now, outcome: Outcome) -> bool {
+    let went = Cell::new(false);
+    let o = one(d, key, &AwayWhy::Start, now, &ok, &|_, _, _| {
+        went.set(true);
+        conversation(d, key, run);
+        Ok(Ran {
+            outcome: outcome.clone(),
+            spoke: false,
+        })
+    });
+    o.unwrap();
+    went.get()
+}
+
+/// A message of `role` in run `run`'s Pi file.
+fn message(d: &Dirs, run: &str, role: &str, text: &str) {
+    let file = super::super::super::pi::paths(d)
+        .sessions_dir()
+        .join(format!("{run}.jsonl"));
+    let before = fs::read_to_string(&file).unwrap();
+    // Each one after the one before it; the first line is the file's header.
+    let n = before.lines().count();
+    let parent = (n > 1).then(|| format!("m{}", n - 1));
+    let l = json!({"type": "message", "id": format!("m{n}"), "parentId": parent,
+        "message": {"role": role, "content": [{"type": "text", "text": text}]}});
+    fs::write(&file, format!("{before}{l}\n")).unwrap();
+}
+
+// S-92: a first turn cut before Clio said a word (the judge was silent or flagged what she read, her
+// time, a restart, a failure) is owed still: it goes on in the conversation that is there already,
+// each try later than the one before and five at most, and is no turn the person did not answer. One
+// the person stopped, or that hit a limit of theirs, waits for them.
+#[test]
+fn a_first_turn_cut_with_nothing_said_is_tried_again() {
+    for why in [
+        READ_UNREAD,
+        READ_FLAGGED,
+        "her time was up (away.max_seconds: 3600)",
+        SIGNAL,
+        "it failed: Pi exited",
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let d = world(t.path());
+        let c = channel(&d, "casa", "la mudanza");
+        let cut = || Outcome::Stopped(why.into());
+        assert!(cut_mute(&d, "casa", "r2", WED, cut()), "{why}");
+        let mut at = 0;
+        for wait in [1, 10, 60, 4 * 60] {
+            at += wait;
+            let early = after(WED, at - 1);
+            assert!(!cut_mute(&d, "casa", "r2", early, cut()), "{why}: early");
+            assert_eq!(own(&kept(&d), &c).silent, 0, "{why}");
+            assert!(cut_mute(&d, "casa", "r2", after(WED, at), cut()), "{why}");
+        }
+        for min in [at + 24 * 60, at + 48 * 60] {
+            let late = after(WED, min);
+            assert!(!cut_mute(&d, "casa", "r2", late, cut()), "{why}: for ever");
+        }
+        assert!(own(&kept(&d), &c).settled);
+    }
+    for why in ["you stopped her (the page)", "a limit cut her turn: steps"] {
+        let t = tempfile::tempdir().unwrap();
+        let d = world(t.path());
+        channel(&d, "casa", "la mudanza");
+        let cut = || Outcome::Stopped(why.into());
+        assert!(cut_mute(&d, "casa", "r2", WED, cut()), "{why}");
+        assert!(!cut_mute(&d, "casa", "r2", after(WED, 60), cut()), "{why}");
+    }
+    // It speaks at last: begun, as any.
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let c = channel(&d, "casa", "la mudanza");
+    let cut = Outcome::Stopped(READ_UNREAD.into());
+    assert!(cut_mute(&d, "casa", "r2", WED, cut.clone()));
+    // Words of hers on the way are no first turn.
+    message(&d, "r2", "assistant", "Voy a buscar");
+    assert!(ran(&d, "casa", after(WED, 1), Outcome::Done).1.is_some());
+    let o = own(&kept(&d), &c);
+    assert!(o.settled && o.silent == 1, "{o:?}");
+    assert_eq!(ran(&d, "casa", after(WED, 60), Outcome::Done).1, None);
+    // The person wrote there first: it is theirs.
+    channel(&d, "luz", "las facturas");
+    assert!(cut_mute(&d, "luz", "r3", WED, cut));
+    word(&d, "luz", after(WED, 2));
+    assert_eq!(ran(&d, "luz", after(WED, 60), Outcome::Done).1, None);
+}
+
+// S-92: a channel an earlier Clio took for begun, where neither she nor the person said a word, begins
+// that same day with nobody's hand on its state; one where somebody spoke never does.
+#[test]
+fn a_channel_left_mute_begins_again() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let tool = fake_systemd_run(t.path(), true);
+    let c = channel(&d, "Contenido", "guiones");
+    // As that Clio wrote it (no `settled`), an hour before.
+    let at = WED.ms - 60 * MIN;
+    let state = json!({"contenido": {"of": c.created_ms, "begun": true, "day": WED.day(),
+        "done": true, "tries": 0, "tried_ms": at, "clean": false, "last_ms": at, "silent": 1,
+        "told": false, "warned": 0}});
+    let put = || fs::write(root(&d).join(STATE), state.to_string()).unwrap();
+    fs::create_dir_all(root(&d)).unwrap();
+    conversation(&d, "contenido", "r2");
+    // Her own request, what a tool answered and the turn's cut are nobody's words.
+    let pre = clio_brain::pi::preprompt::PrePrompt::time_only();
+    pre.reviewed(START_ASK);
+    let asked = pre.prepare("", "2026-12-23 06:30 -05:00").text;
+    message(&d, "r2", "user", &asked);
+    message(&d, "r2", "toolResult", "49 KB");
+    message(&d, "r2", "assistant", "");
+    for (role, words) in [("", ""), ("assistant", "Hola"), ("user", "hola")] {
+        put();
+        let file = super::super::super::pi::paths(&d)
+            .sessions_dir()
+            .join("r2.jsonl");
+        let before = fs::read_to_string(&file).unwrap();
+        if !role.is_empty() {
+            message(&d, "r2", role, words);
+        }
+        let started = look(&d, &tool, WED).concat();
+        assert_eq!(
+            started.contains("started the channel «Contenido»"),
+            role.is_empty(),
+            "{role}: {started}"
+        );
+        assert_eq!(own(&kept(&d), &c).settled, !role.is_empty(), "{role}");
+        fs::write(&file, before).unwrap();
+    }
+    put();
+    // A restart cut that turn: it goes on, bypass or not.
+    turn_mark::write(&d.runs.join("r2"), "clio", &Default::default(), None).unwrap();
+    let mut m = turn_mark::read(&d.runs.join("r2")).unwrap();
+    m.boot = Some("another-boot".into());
+    let file = d.runs.join("r2/turn.json");
+    fs::write(&file, serde_json::to_vec(&m).unwrap()).unwrap();
+    assert!(!free(&d, "contenido", &ok), "held as any cut turn");
+    assert!(ran(&d, "contenido", WED, Outcome::Done).1.is_some());
+}
+
+// S-92: the turns of each day are owed too when something from outside cut them with nothing said:
+// tried again that day; and none counts as one the person did not answer.
+#[test]
+fn a_daily_turn_cut_with_nothing_said_is_tried_again() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let c = channel(&d, "casa", "la mudanza");
+    conversation(&d, "casa", "r2");
+    pi_session(&d, "r1");
+    let cut = |key: &str, why: AwayWhy, now: Now, how: &str| {
+        let went = Cell::new(false);
+        one(&d, key, &why, now, &ok, &|_, _, _| {
+            went.set(true);
+            Ok(Ran {
+                outcome: Outcome::Stopped(how.into()),
+                spoke: false,
+            })
+        })
+        .unwrap();
+        went.get()
+    };
+    let further = |now, how: &str| cut("casa", AwayWhy::Further, now, how);
+    assert!(further(clock(0, 7, 30), READ_UNREAD));
+    assert!(!further(clock(0, 7, 30), READ_UNREAD), "at once");
+    assert!(further(clock(0, 7, 31), READ_FLAGGED));
+    assert_eq!(own(&kept(&d), &c).silent, 0);
+    assert!(further(clock(0, 7, 41), "a limit cut her turn: steps"));
+    assert!(!further(clock(0, 7, 59), READ_UNREAD), "that day is over");
+    let brief = |now, how: &str| cut(MAIN, AwayWhy::Brief, now, how);
+    assert!(brief(clock(0, 8, 0), READ_UNREAD));
+    assert!(brief(clock(0, 8, 1), "you stopped her (the page)"));
+    assert!(!brief(clock(0, 9, 0), READ_UNREAD), "they did not want it");
+}
+
+// S-92: once a try was cut with nothing said, every one after it writes with what it has and reads
+// nothing more from outside, where the cut came from; the first one, and one after a try that did not
+// run, reads as ever. A new day starts over.
+#[test]
+fn a_try_after_a_cut_one_reads_nothing_more_from_outside() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    channel(&d, "casa", "la mudanza");
+    conversation(&d, "casa", "r2");
+    pi_session(&d, "r1");
+    let asked = |key: &str, why: &AwayWhy, now: Now, outcome: Outcome| {
+        let got = Cell::new("not due");
+        one(&d, key, why, now, &ok, &|_, _, ask| {
+            got.set(ask);
+            Ok(Ran {
+                outcome: outcome.clone(),
+                spoke: false,
+            })
+        })
+        .unwrap();
+        got.get()
+    };
+    let cut = || Outcome::Stopped(READ_FLAGGED.into());
+    let not_run = || Outcome::NotRun("the judge did not answer".into());
+    for (key, why, hour, first, again) in [
+        ("casa", AwayWhy::Further, 7, FURTHER_ASK, AGAIN_ASK),
+        (MAIN, AwayWhy::Brief, 8, BRIEF_ASK, BRIEF_AGAIN_ASK),
+    ] {
+        assert_eq!(asked(key, &why, clock(0, hour, 0), cut()), first);
+        assert_eq!(asked(key, &why, clock(0, hour, 1), not_run()), again);
+        assert_eq!(asked(key, &why, clock(0, hour, 11), cut()), again, "still");
+        assert_eq!(asked(key, &why, clock(1, hour, 0), not_run()), first);
+        assert_eq!(asked(key, &why, clock(1, hour, 1), not_run()), first);
+    }
+    channel(&d, "luz", "las facturas");
+    let start = |now, outcome| asked("luz", &AwayWhy::Start, now, outcome);
+    assert_eq!(start(WED, not_run()), START_ASK);
+    assert_eq!(start(after(WED, 1), cut()), START_ASK);
+    assert_eq!(start(after(WED, 11), cut()), AGAIN_ASK);
+    // One an earlier Clio left with a session and not a word: cut too.
+    channel(&d, "agua", "el riego");
+    conversation(&d, "agua", "r3");
+    assert_eq!(asked("agua", &AwayWhy::Start, WED, cut()), AGAIN_ASK);
+}
+
 // S-92: a turn of hers whose model failed before it said or did anything (a spent quota) did not
 // run: it is due again after a wait, in the conversation that try left. One that failed after a tool
-// ran is not repeated, but for a summary with nothing said, nor is one that died half way.
+// ran is not repeated, but for a summary or a first turn with nothing said, nor is one that died half
+// way.
 #[test]
 fn a_turn_of_hers_that_failed_half_way_is_not_repeated() {
     let t = tempfile::tempdir().unwrap();
@@ -251,11 +459,10 @@ fn a_turn_of_hers_that_failed_half_way_is_not_repeated() {
             }));
             Ok(Arc::new(f) as Arc<dyn Session>)
         };
-        let o = one(&d, key, &why, now, &ok, &|data, _| {
+        let o = one(&d, key, &why, now, &ok, &|data, _, _| {
             let outcome = run_with(&d, run, &why, Some(data), "ask", &ctx(&open))?;
             Ok(Ran {
                 spoke: spoke(&d, run, &outcome),
-                run: run.into(),
                 outcome,
             })
         });
@@ -275,7 +482,16 @@ fn a_turn_of_hers_that_failed_half_way_is_not_repeated() {
     conversation(&d, "casa", "r2");
     assert_eq!(start(WED, 1), "not due", "at once");
     assert_eq!(start(after(WED, 1), 1), "failed");
-    assert_eq!(start(after(WED, 60), 1), "not due");
+    assert_eq!(start(after(WED, 2), 1), "not due", "a longer wait");
+    let spoke = runs(
+        "casa",
+        "r2",
+        AwayWhy::Start,
+        after(WED, 11),
+        vec![said("Hola")],
+    );
+    assert_eq!(spoke, "done");
+    assert_eq!(start(after(WED, 80), 1), "not due");
     let further = |now, tools| runs("casa", "r2", AwayWhy::Further, now, vec![quota(tools)]);
     assert_eq!(further(clock(1, 7, 0), 0), "nothing done");
     assert_eq!(further(clock(1, 7, 1), 1), "failed");
@@ -368,7 +584,7 @@ fn nothing_begins_with_away_off_the_judge_off_or_a_cap_reached() {
     let tool = fake_systemd_run(t.path(), true);
     assert!(due_with(&d, &tool, Path::new("/bin/clio"), WED, &no).is_empty());
     let went = Cell::new(false);
-    let o = one(&d, "casa", &AwayWhy::Start, WED, &no, &|_, _| {
+    let o = one(&d, "casa", &AwayWhy::Start, WED, &no, &|_, _, _| {
         went.set(true);
         Err("x".into())
     });
@@ -560,8 +776,8 @@ fn a_summary_that_did_not_come_is_tried_again_the_same_morning() {
 }
 
 // S-72, S-92: a turn of hers that only waits for the judge to read what its conversation left unread
-// has it read, by a run with no turn; read clean, the turn goes. Until then, or where not every text
-// was kept, none runs there, and one of another channel does not wait for it.
+// has it read, by a run with no turn; read clean, the turn goes. Until then none runs there, and one
+// of another channel does not wait for it. Where not every text was kept nothing is left to wait for.
 #[test]
 fn a_turn_of_hers_has_the_judge_read_what_it_left() {
     use clio_toolhost::TextVerdict;
@@ -575,7 +791,7 @@ fn a_turn_of_hers_has_the_judge_read_what_it_left() {
     let look = |now| due_with(&d, &tool, Path::new("/bin/clio"), now, &may).concat();
     let runs = |now| {
         let went = Cell::new(false);
-        let o = one(&d, MAIN, &AwayWhy::Brief, now, &may, &|_, _| {
+        let o = one(&d, MAIN, &AwayWhy::Brief, now, &may, &|_, _, _| {
             went.set(true);
             Err("x".into())
         });
@@ -593,17 +809,21 @@ fn a_turn_of_hers_has_the_judge_read_what_it_left() {
     assert!(look(clock(0, 8, 10)).starts_with("away: the judge reads"));
     let over = d.runs.join("r1/toolhost/unjudged/over");
     fs::write(&over, "").unwrap();
-    assert!(!look(clock(0, 8, 20)).contains("judge"), "it cannot end it");
-    assert!(!runs(clock(0, 8, 20)));
+    let out = look(clock(0, 8, 20));
+    assert_eq!(
+        out, "away: started the summary of the day",
+        "in a clean one"
+    );
     fs::remove_file(&over).unwrap();
     assert_eq!(read_by(&d, |_| TextVerdict::Clean), Outcome::Done);
     let out = look(clock(0, 8, 30));
     assert_eq!(out, "away: started the summary of the day");
 }
 
-// S-92: when only the person can end what holds the summary back (the judge's mark, a turn left half
-// done), they are told once a day, at its time, with fixed words that say what to do; never of what
-// passes by itself, of what they turned off, nor on a day it came.
+// S-92: when only the person can end what holds the summary back (a turn left half done), they are
+// told once a day, at its time, with fixed words that say what to do; never of what passes by itself
+// (the judge's marks: her turn goes in a clean session), of what they turned off, nor on a day it
+// came.
 #[test]
 fn a_summary_only_the_person_can_free_is_told_once_a_day() {
     let t = tempfile::tempdir().unwrap();
@@ -633,29 +853,23 @@ fn a_summary_only_the_person_can_free_is_told_once_a_day() {
     };
     let none = Vec::<String>::new();
     assert_eq!(told(clock(0, 8, 0)), none, "the vault is closed: it passes");
-    marked(&d, "suspect");
+    for what in ["suspect", clio_toolhost::LATE, clio_toolhost::UNJUDGED] {
+        marked(&d, what);
+        assert_eq!(told(clock(0, 8, 1)), none, "{what}");
+    }
+    fs::remove_file(d.runs.join("r1/toolhost/tainted.json")).unwrap();
+    fs::write(d.runs.join("r1").join(STOPPED), "{}").unwrap();
     assert_eq!(told(clock(0, 7, 59)), none, "not its time");
     let said = told(clock(0, 8, 1));
     assert!(
-        said.len() == 1 && said[0].ends_with("/new"),
+        said.len() == 1 && said[0].ends_with("and I go on"),
         "whole: {said:?}"
     );
     assert_eq!(told(clock(0, 9, 0)), none, "once a day");
     set_off(&d, true).unwrap();
     assert_eq!(told(clock(1, 8, 0)), none, "they turned her off");
     set_off(&d, false).unwrap();
-    marked(&d, clio_toolhost::LATE);
     assert_eq!(told(clock(1, 8, 0)).len(), 1, "another day");
-    // Unread, the judge may still end it; unless a text was not kept.
-    unread_text(&d, "the build is green");
-    let unread = |r: Option<&str>| r.map_or(Ok(()), &all_but_read(&d));
-    assert_eq!(stuck(&d, "r1", &unread), None);
-    fs::write(d.runs.join("r1/toolhost/unjudged/over"), "").unwrap();
-    assert!(stuck(&d, "r1", &unread).unwrap().ends_with("/new"));
-    fs::remove_file(d.runs.join("r1/toolhost/tainted.json")).unwrap();
-    fs::write(d.runs.join("r1").join(STOPPED), "{}").unwrap();
-    let said = told(clock(2, 8, 0));
-    assert!(said.len() == 1 && said[0].ends_with("to go on"), "{said:?}");
     fs::remove_file(d.runs.join("r1").join(STOPPED)).unwrap();
     // A turn a restart cut: Clio goes on with it by herself only under bypass.
     turn_mark::write(&d.runs.join("r1"), "clio", &Default::default(), None).unwrap();
@@ -667,10 +881,62 @@ fn a_summary_only_the_person_can_free_is_told_once_a_day() {
     bypass(&d);
     assert_eq!(stuck(&d, "r1", &ok), None);
     fs::remove_file(&file).unwrap();
-    // It came that day, and was marked later.
+    // It came that day, and was left half done later.
     assert!(brief(&d, clock(5, 8, 0), Outcome::Done));
-    marked(&d, "suspect");
+    fs::write(d.runs.join("r1").join(STOPPED), "{}").unwrap();
     assert_eq!(told(clock(5, 9, 0)), none);
+}
+
+// S-92: a turn left half done that holds the summary back no longer does once the person begins a new
+// conversation there, and they are not told of it; one the terminal is opening is not touched. A
+// conversation whose marks nothing ends (S-72) holds nothing back.
+#[test]
+fn a_new_conversation_frees_the_summary() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let tool = fake_systemd_run(t.path(), true);
+    pi_session(&d, "r1");
+    fs::write(d.runs.join("r1").join(STOPPED), "{}").unwrap();
+    // All but the vault is as `may` says.
+    let vault_open = |r: Option<&str>| match r.map(|r| may(&d, Some(r))) {
+        Some(Err(e)) if e == HALTED || hers(&e) => Err(e),
+        _ => Ok(()),
+    };
+    let look = || {
+        due_with(
+            &d,
+            &tool,
+            Path::new("/bin/clio"),
+            clock(0, 8, 0),
+            &vault_open,
+        )
+    };
+    assert!(look().is_empty(), "half done");
+    let told = d.data.join("web/push/new");
+    assert_eq!(fs::read_dir(&told).unwrap().count(), 1);
+    fs::remove_dir_all(&told).unwrap();
+    change(&d, &principal(&d).unwrap(), |o| *o = Own::default()).unwrap();
+    let path = "/api/channels/principal/new";
+    assert_eq!(
+        chat::route(&d, "POST", path, "", &json!({})).unwrap().0,
+        200
+    );
+    host_run(&d, "r2");
+    let lock = d.runs.join("r2/session.lock");
+    fs::write(&lock, "").unwrap();
+    let held = fs::File::open(&lock).unwrap();
+    assert!(crate::cli::lock_now(&held));
+    assert!(look().is_empty(), "the terminal is opening it");
+    drop(held);
+    assert_eq!(look(), ["away: started the summary of the day"]);
+    assert!(!told.exists(), "nothing to tell");
+    fs::remove_file(d.runs.join("r1").join(STOPPED)).unwrap();
+    fs::remove_file(d.data.join("web/chat/principal.json")).unwrap();
+    for what in ["suspect", clio_toolhost::LATE] {
+        marked(&d, what);
+        assert_eq!(look(), ["away: started the summary of the day"], "{what}");
+    }
+    assert!(!told.exists(), "nothing to tell");
 }
 
 // S-92: what Clio knows goes counted to the summary: what waits for the person, her tasks, what ran
@@ -818,6 +1084,7 @@ fn a_channel_that_waits_for_the_person_does_not_go_on() {
     let dir = person_channels::dir(&d);
     channel(&d, "casa", "la mudanza");
     conversation(&d, "casa", "r2");
+    message(&d, "r2", "user", "hola");
     // Nobody but the person began it: the look says so first.
     assert!(ran(&d, "casa", clock(0, 6, 0), Outcome::Done).1.is_none());
     let due = |now| next(&d, now, &ok).is_some();
@@ -874,6 +1141,7 @@ fn three_channels_a_day_go_on_the_longest_without_a_turn_first() {
         let (key, run) = (format!("c{i}"), format!("s{i}"));
         channel(&d, &key, "algo");
         conversation(&d, &key, &run);
+        message(&d, &run, "user", "hola");
         let f = fs::File::options()
             .write(true)
             .open(sessions.join(format!("{run}.jsonl")))

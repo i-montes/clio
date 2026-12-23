@@ -379,8 +379,8 @@ const DISK: &str =
     "```round\n- key: disk-root\n  state: problem\n  notice: The disk is at 86 % (df -h /).\n```";
 
 // What a round's answer leads to: its entries filtered so nothing is told twice, `nothing` tells
-// nothing, an answer that is not the block is kept as data and said in Clio's words, a limit and
-// a judge flag say so.
+// nothing, an answer that is not the block is kept as data and said in Clio's words, a limit says
+// so, and one the judge ended says what is missing (its outcome keeps the cause).
 #[test]
 fn a_rounds_outcome_and_what_the_person_is_told() {
     let mut st = St::default();
@@ -408,11 +408,11 @@ fn a_rounds_outcome_and_what_the_person_is_told() {
     assert_eq!(raw.as_deref(), Some(orders));
     let (o, told, _) = settle(&mut st, said(DISK), (true, false), now);
     assert!(o.contains("judge flagged"), "{o}");
-    assert!(told[0].1.contains("judge flagged"));
+    assert_eq!(told, [(String::new(), CUT_SHORT.to_owned())]);
     // Its judge did not answer: in the tool host, or about its own data before it started.
     let (o, told, _) = settle(&mut st, said(DISK), (false, true), now);
     assert_eq!(o, "ended: the judge did not answer");
-    assert!(told[0].1.contains("did not answer"), "{told:?}");
+    assert_eq!(told, [(String::new(), CUT_SHORT.to_owned())]);
     let (o, _, _) = settle(&mut st, Err(JUDGE_SILENT.into()), ok, now);
     assert_eq!(o, "ended: the judge did not answer");
     let cut = Ok(RunSummary {
@@ -476,7 +476,7 @@ fn a_round_the_judges_silence_lost_runs_again_once() {
     let (data, (o, told, _)) = round(soon, lost);
     assert!(data.contains(&since(first)), "{data}");
     assert_eq!(o, "ended: the judge did not answer");
-    assert!(told[0].1.contains("did not answer"), "{told:?}");
+    assert_eq!(told, [(String::new(), CUT_SHORT.to_owned())]);
     // Once: the one after comes at its hour, and still looks since the last one that was not lost.
     assert!(!is_due(&cfg, &read_state(&root), soon + H));
     let (data, (_, told, _)) = round(soon + 8 * H, (false, false));

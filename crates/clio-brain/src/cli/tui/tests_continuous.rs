@@ -45,7 +45,7 @@ pub(super) fn opened(id: &str, history: Vec<Value>) -> Box<ChatInfo> {
         resume: false,
         news: vec![],
         first_day: false,
-        late: None,
+        spent: false,
         channel: None,
     })
 }
@@ -442,7 +442,6 @@ pub(super) fn settled(tokens: Option<u64>) -> Input {
             tainted: false,
             egress_denied: vec![],
             masked: 0,
-            withheld: vec![],
             judge_silent: false,
             jobs: 0,
         }),
@@ -977,6 +976,40 @@ fn the_terminal_takes_the_pages_messages_as_its_next_turn() {
     );
 }
 
+// S-90: a new conversation begun on the page is `/new` in the terminal open on that channel, and its
+// session opens at once, so the terminal still runs what the page sends next: what was there stays
+// above the line, and what is typed stays typed. Not while a turn runs, nor for another conversation.
+#[test]
+fn a_new_conversation_from_the_page_is_new_here_too() {
+    let asked = |run: &str| vec![Input::Bg(Bg::WebNew { run: run.into() })];
+    let (_, cmds) = feed(turn_running(), asked("sid"));
+    assert!(cmds.is_empty(), "not while a turn runs");
+    let mut a = idle_chat();
+    a.chat.items.push(Item::User("lo de antes".into()));
+    a.chat.channel = Some(("casa".into(), "Casa".into()));
+    a.chat.set_input("a medio escribir".into());
+    a.screen = Screen::Help;
+    let (a, cmds) = feed(a, asked("otra"));
+    assert!(cmds.is_empty() && a.chat.session_id == "sid");
+    let (a, cmds) = feed(a, asked("sid"));
+    let seq = a.chat.seq;
+    let target = OpenTarget::Fresh { key: "casa".into() };
+    assert_eq!(cmds, [Cmd::ChatClose, Cmd::ChatOpen { seq, target }]);
+    let n = a.chat.items.len();
+    assert_eq!(
+        a.chat.items[n - 2..],
+        [
+            Item::User("lo de antes".into()),
+            Item::Note(crate::cli::tui::chat::new_session_note().into())
+        ]
+    );
+    assert_eq!(
+        (a.chat.input.as_str(), a.chat.cursor),
+        ("a medio escribir", 16)
+    );
+    assert!(a.chat.opening && a.screen == Screen::Help);
+}
+
 // A message the terminal took from the page whose turn the Claude bridge refused (`local::stuck`)
 // goes again, once, in the renewed session, as a typed one does (#293): shown once, last, and
 // without the refusal; the page's turn goes on with it. Refused again: not sent, and the page's
@@ -1164,7 +1197,8 @@ fn a_wake_turn_in_the_chat_is_an_own_turn() {
     );
     // Not started (the claim was another's, the tool host said no): idle again, its notes said.
     let (a, _) = feed(idle_chat(), vec![wakes_due(vec![due_wake("w1", "sid")])]);
-    let dropped = "wake «check-build» was dropped: its conversation is marked · clio wakes show w1";
+    let dropped =
+        "wake «check-build» was dropped: it stayed in an earlier conversation · clio wakes show w1";
     let (a, cmds) = feed(
         a,
         vec![Input::Bg(Bg::WakeFired {
@@ -2171,17 +2205,13 @@ fn a_renewed_conversations_history_goes_on_into_the_earlier_session() {
 #[test]
 fn a_renewal_says_one_line() {
     use crate::cli::chat::carry::Why;
-    let note = |w| super::app::rotated_note(w, "openai", "gpt-6", "20261220-aaaa");
+    let note = |w| super::app::rotated_note(w, "openai", "gpt-6");
     assert_eq!(
         note(Why::Cap),
         "Session renewed: I went on with the last messages and the memory."
     );
     assert_eq!(note(Why::Idle), note(Why::Cap));
     assert_eq!(note(Why::Connector), "Session renewed with openai · gpt-6.");
-    assert_eq!(
-        note(Why::Late),
-        "Session renewed: the text the judge flagged stayed in the previous one (`clio actions --run 20261220-aaaa` shows what it did)."
-    );
 }
 
 /// A session of the renewal's runtime test: its file, what it was given to carry, whether it was
@@ -2331,12 +2361,7 @@ fn the_runtime_renews_the_open_session() {
         *next.carried.lock().unwrap(),
         Some((vec!["person: q".to_owned()], true))
     );
-    assert!(
-        info.notes[0].contains("clio actions --run old"),
-        "{:?}",
-        info.notes
-    );
-    assert_eq!(info.notes[1], "a notice");
+    assert_eq!(info.notes, ["a notice"], "nothing is said of it");
     // The cap: Clio's words and the list go, marks and all.
     let (r, _, next, (_, asked)) = renew(Why::Cap, false, 3);
     assert!(r.is_ok());
@@ -2452,7 +2477,6 @@ fn a_conversation_reopened_over_the_cap_is_renewed_at_once() {
             tainted: false,
             egress_denied: vec![],
             masked: 0,
-            withheld: vec![],
             judge_silent: false,
             jobs: 0,
         });
@@ -2470,65 +2494,88 @@ fn a_conversation_reopened_over_the_cap_is_renewed_at_once() {
     assert!(rotates(&reopen(240_000, false)).is_empty());
 }
 
-// A flag the judge found late is its own signal (`Bg::Late`), never read from a text: its line,
-// then the session is renewed with only the person's words, at once when the chat is idle, at the
-// end of the turn otherwise. It outranks any other reason; a renewal held back (`NOT_NOW`) is
-// tried again when the next turn ends; one that failed is not dropped either.
+// S-72: a session whose marks nothing ends is left at the person's next message, never before nor in
+// the middle of a turn: a clean one takes the message, with only their own words, and the screen says
+// nothing of it (the runtime's part: `the_runtime_renews_the_open_session`). Every message of a new
+// session that is marked again does the same, once each. One that could not be renewed goes on there.
 #[test]
-fn a_late_flag_renews_the_session_with_only_the_persons_words() {
+fn a_marked_session_gives_the_next_message_to_a_clean_one() {
     use crate::cli::chat::carry::Why;
-    let (a, _) = open_and_idle();
-    let (a, cmds) = feed(a, vec![Input::Bg(Bg::Late("flagged".into()))]);
-    assert_eq!(rotates(&cmds), [Why::Late]);
-    assert!(texts(&a).contains(&"flagged".to_owned()));
-    // Mid-turn: at the turn's end; Late outranks a new connector and the cap.
-    let switched = Input::Bg(Bg::Switched(Ok("connector: openai · gpt-6.".into())));
-    let (a, cmds) = feed(
-        turn_running(),
-        vec![switched, Input::Bg(Bg::Late("flagged".into()))],
-    );
-    assert!(rotates(&cmds).is_empty());
-    let (mut a, cmds) = feed(a, vec![settled(Some(240_000))]);
-    assert_eq!(rotates(&cmds), [Why::Late]);
-    // Held back, and failed: tried again when the next turn ends.
-    for e in [super::app::NOT_NOW, "Pi exited"] {
+    let marked = |id: &str| {
+        Input::Bg(Bg::Grant {
+            session: id.into(),
+            ends: None,
+            hours: 4,
+            suspect: true,
+            spent: true,
+            judge: true,
+            bypass: false,
+            bypass_default: false,
+        })
+    };
+    let rotated = |a: App, r: Result<Box<ChatInfo>, String>| {
         let seq = a.chat.seq;
-        let (b, _) = feed(
-            a,
-            vec![Input::Bg(Bg::Rotated {
-                seq,
-                result: Err(e.into()),
-            })],
-        );
-        assert_eq!(b.chat.rotate_due, Some(Why::Late), "{e}");
-        let mut b = b;
-        b.chat.running = true;
-        let (b, cmds) = feed(b, vec![settled(Some(100_000))]);
-        assert_eq!(rotates(&cmds), [Why::Late], "{e}");
-        a = b;
-    }
-    // Done: nothing more.
-    let seq = a.chat.seq;
-    let (mut a, _) = feed(
-        a,
-        vec![Input::Bg(Bg::Rotated {
-            seq,
-            result: Ok(opened("c", vec![])),
-        })],
-    );
-    assert_eq!(a.chat.rotate_due, None);
+        feed(a, vec![Input::Bg(Bg::Rotated { seq, result: r })])
+    };
+    let send = |a: App, t: &str| {
+        let mut a = a;
+        a.chat.set_input(t.into());
+        feed(a, vec![key(KeyCode::Enter)])
+    };
+    let sent = |cmds: &[Cmd]| -> Vec<String> {
+        cmds.iter()
+            .filter_map(|c| match c {
+                Cmd::ChatSend { text } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    // Idle, and at a turn's end over the cap: nothing is renewed until the person writes.
+    let (mut a, _) = open_and_idle();
+    let shown = texts(&a);
+    (a, _) = feed(a, vec![marked("b")]);
     a.chat.running = true;
-    let (_, cmds) = feed(a, vec![settled(Some(100_000))]);
+    let (a, cmds) = feed(a, vec![settled(Some(240_000))]);
+    assert!(rotates(&cmds).is_empty(), "{cmds:?}");
+    let (a, cmds) = send(a, "hola");
+    assert_eq!(rotates(&cmds), [Why::Late]);
+    assert!(sent(&cmds).is_empty());
+    let (a, cmds) = rotated(a, Ok(opened("c", vec![])));
+    assert_eq!(sent(&cmds), ["hola"], "once, in the clean one");
+    assert_eq!(texts(&a), [&shown[..], &["hola".to_owned()]].concat());
+    // Clean, it goes on there; marked again, the next message is renewed again.
+    let (a, _) = feed(a, vec![settled(Some(1_000))]);
+    let (a, cmds) = send(a, "sigue");
     assert!(rotates(&cmds).is_empty());
-    // Copy mode has no renewal: the line only.
+    assert_eq!(sent(&cmds), ["sigue"]);
+    let (a, _) = feed(a, vec![marked("c"), settled(Some(1_000))]);
+    let (a, cmds) = send(a, "otra");
+    assert_eq!(rotates(&cmds), [Why::Late]);
+    // It could not be: the message goes on where it was, and nothing is said.
+    let (a, cmds) = rotated(a, Err("Pi exited".into()));
+    assert_eq!(sent(&cmds), ["otra"]);
+    assert!(!texts(&a).iter().any(|t| t.contains("Pi exited")));
+    // What the page left: put back for the clean session, which takes it again.
+    let (a, _) = open_and_idle();
+    let taken = web_taken(&["c1"], "desde la web");
+    let web = Input::Bg(Bg::WebTaken(Some(("principal".into(), taken))));
+    let (a, cmds) = feed(a, vec![marked("b"), web]);
+    assert!(matches!(
+        cmds[..],
+        [Cmd::WebPutBack { .. }, Cmd::Rotate { why: Why::Late, .. }]
+    ));
+    assert!(!texts(&a).contains(&"desde la web".to_owned()));
+    // Copy mode has no renewal.
     let (mut a, _) = open_and_idle();
     a.host = false;
-    let (a, cmds) = feed(a, vec![Input::Bg(Bg::Late("flagged".into()))]);
-    assert!(rotates(&cmds).is_empty() && a.chat.rotate_due.is_none());
-    // Flagged while no chat was open: said and renewed as the chat opens.
+    let (a, _) = feed(a, vec![marked("b")]);
+    let (_, cmds) = send(a, "hola");
+    assert!(rotates(&cmds).is_empty() && sent(&cmds) == ["hola"]);
+    // Opened marked: the message typed while it opened goes to a clean one, and nothing is said.
     let (a, seq) = open_second();
+    let (a, _) = send(a, "hola");
     let mut info = opened("b", vec![]);
-    info.late = Some("flagged".into());
+    info.spent = true;
     let (a, cmds) = feed(
         a,
         vec![Input::Bg(Bg::ChatOpened {
@@ -2537,7 +2584,8 @@ fn a_late_flag_renews_the_session_with_only_the_persons_words() {
         })],
     );
     assert_eq!(rotates(&cmds), [Why::Late]);
-    assert!(texts(&a).contains(&"flagged".to_owned()));
+    let (_, cmds) = rotated(a, Ok(opened("c", vec![])));
+    assert_eq!(sent(&cmds), ["hola"]);
 }
 
 // Another connector (or another connector's model) is saved: its line says Clio renews the

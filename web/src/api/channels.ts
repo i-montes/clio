@@ -56,6 +56,10 @@ export const actOn = (key: string, verb: "archive" | "unarchive" | "unread" | "d
 export const orderChannels = (keys: string[]) =>
   api(at("principal", "order"), SaidSchema, { method: "POST", body: { keys } });
 
+/** The person sent the message idea `id` of Clio's began as (S-85). Not told: it stays in the list. */
+export const ideaSent = (id: number) =>
+  void api(`/api/tasks/ideas/${id}/started`, SaidSchema, { method: "POST" }).catch(() => undefined);
+
 /** The person's message; `client_id` keeps a retry from sending it twice. 429: 8 already wait. */
 export const send = (key: string, text: string, client_id: string, files: string[] = []) =>
   api(at(key, "send"), SentSchema, { method: "POST", body: { text, client_id, files }, quick: true });
@@ -97,6 +101,10 @@ export const events = (key: string, after: number) => api(`${at(key, "events")}?
 
 /** Drops what waits and cuts the turn working in the channel. */
 export const stop = (key: string) => api(at(key, "stop"), StoppedSchema, { method: "POST" });
+
+/** Leaves the channel's conversation as it is: the next message begins a new one, with nothing of it.
+ * 409: Clio is working there. */
+export const startNew = (key: string) => api(at(key, "new"), SaidSchema, { method: "POST" });
 
 /** A new channel, by the person's own path, with its icon and colour; 422 says why it does not do. */
 export const createChannel = (c: { name: string; purpose: string; icon: string; color: string }) =>

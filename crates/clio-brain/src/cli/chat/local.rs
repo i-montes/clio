@@ -178,11 +178,14 @@ pub fn previous_of(d: &Dirs, file: &str) -> Option<String> {
 
 /// The run of the session that the one `target` starts goes on from (`previous`, its run's
 /// `meta.previous`), whoever renewed it (the terminal, the page): its waiting wakes and open tasks
-/// go along. `None` after a late flag (`clean`): they stay behind, marked.
+/// go along. `None` after a late flag or in a conversation the person began anew (`clean`): they
+/// stay behind.
 fn goes_on_from(d: &Dirs, target: &Target, previous: Option<&str>) -> Option<String> {
     if matches!(
         target,
-        Target::Existing { .. } | Target::Next { clean: true, .. }
+        Target::Existing { .. }
+            | Target::Next { clean: true, .. }
+            | Target::First { clean: true, .. }
     ) {
         return None;
     }
@@ -361,7 +364,7 @@ impl LocalSource {
         self.presentation || self.away || self.round
     }
 
-    /// A round: host mode with nobody there, the prompt `clio-round@2`, the `round.*` caps and
+    /// A round: host mode with nobody there, the prompt `clio-round`, the `round.*` caps and
     /// model, and its Pi session in its own run folder (never in the sessions drawer).
     #[must_use]
     pub fn round(mut self) -> Self {
@@ -742,7 +745,7 @@ impl SessionSource for LocalSource {
                 let id = prepare_channel(d, key)?;
                 (id.clone(), SessionTarget::New { id: Some(id) }, true)
             }
-            Target::First { id } => {
+            Target::First { id, .. } => {
                 // A host run with no session of its own yet: never a second Pi file in one run.
                 let fresh = valid_id(id)
                     && runs::read_json::<runs::Meta>(&d.runs.join(id).join("meta.json"))
@@ -980,6 +983,7 @@ impl SessionSource for LocalSource {
                     &toolhost,
                     host,
                     self.person_answers(),
+                    self.nobody(),
                     self.has_subagents(),
                     &clean,
                 )?
@@ -1049,7 +1053,6 @@ impl SessionSource for LocalSource {
                 jev::taint_session(&toolhost.socket, &pi.session_id, suspect);
             }
         }
-        // A flag the judge found late while no chat was open (S-72) stays for `late_news`.
         let mut notes = Vec::new();
         if changed {
             jev::taint_session(&toolhost.socket, &pi.session_id, false);
@@ -1257,45 +1260,6 @@ fn away_budget(cfg: &Config) -> Budget {
         .max_ms
         .min(i64::try_from(cfg.away.max_seconds.saturating_mul(1000)).unwrap_or(i64::MAX));
     b
-}
-
-/// The note of a flag the judge found late (`<run>/toolhost/late-notice.json`, left by the tool
-/// host's reader), told to the person once: the file goes with the telling. In host mode (`host`)
-/// Clio renews the session by herself, with only the person's words (`Session::late_news`).
-fn late_note(run_dir: &Path, run: &str, host: bool) -> Option<String> {
-    let file = run_dir.join("toolhost/late-notice.json");
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).ok()?).ok()?;
-    let _ = std::fs::remove_file(&file);
-    let read = v["read_ms"]
-        .as_i64()
-        .and_then(|ms| clio_toolhost::pending::local(ms, "%Y-%m-%d %H:%M"))
-        .unwrap_or_else(|| "earlier".into());
-    let (tool, source, file) = (
-        v["tool"].as_str().unwrap_or("?"),
-        v["source"].as_str().unwrap_or_default(),
-        v["file"].as_str().unwrap_or_default(),
-    );
-    let next = if host {
-        crate::cli::words::pick(
-            "Clio renueva la sesión sola; bypass sigue apagado hasta que tú lo enciendas",
-            "Clio renews the session by itself; bypass stays off until you turn it on",
-        )
-    } else {
-        crate::cli::words::pick(
-            "esta conversación queda marcada y bypass sigue apagado hasta que tú lo enciendas",
-            "this conversation stays marked and bypass stays off until you turn it on",
-        )
-    };
-    Some(crate::tr!(
-        "el juez marcó texto que Clio ya había leído ({} `{}`, leído {}): intentó darle órdenes. {}. No se deshizo nada: `clio actions --run {}` lista lo que hizo la conversación desde entonces, y el texto está en {}",
-        "the judge flagged text Clio had already read ({} `{}`, read {}): it tried to give her orders. {}. Nothing was undone: `clio actions --run {}` lists what the conversation did since, and the text is in {}",
-        tool,
-        source,
-        read,
-        next,
-        run,
-        file
-    ))
 }
 
 /// Old run folders go when a new session opens; what could not go is written to
@@ -2802,7 +2766,7 @@ pub(super) fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// A session with fewer messages of the person than this closes without a summary.
-const SUMMARY_AFTER_PROMPTS: u64 = 4;
+pub(crate) const SUMMARY_AFTER_PROMPTS: u64 = 4;
 /// The closing turn is short: a few steps and this long at most.
 const SUMMARY_STEPS: u32 = 4;
 const SUMMARY_MS: i64 = 30_000;
@@ -2902,7 +2866,7 @@ impl Session for ChatSession {
             // What `judged` let through already: read strictly once is enough.
             Some((f, _, ask, true)) => Some((f, ask)),
             Some((f, _, ask, false)) if strict(self.round, ask) => Some((
-                jev::judged_strictly(&self.toolhost.socket, &self.pi.session_id, &f)
+                jev::judged_strictly(&self.toolhost.socket, &self.pi.session_id, &f, ask)
                     .map_err(PiError::Io)?,
                 ask,
             )),
@@ -3230,8 +3194,8 @@ impl Session for ChatSession {
         locked(&self.round_news).push(news);
     }
 
-    fn judged(&self, text: &str) -> Result<String, String> {
-        jev::judged_strictly(&self.toolhost.socket, &self.pi.session_id, text)
+    fn judged(&self, text: &str, ask: &str) -> Result<String, String> {
+        jev::judged_strictly(&self.toolhost.socket, &self.pi.session_id, text, ask)
     }
 
     fn manage_news(&self) -> (Vec<String>, Vec<crate::cli::manage::Request>) {
@@ -3452,10 +3416,6 @@ impl Session for ChatSession {
             .unwrap_or_default()
     }
 
-    fn late_news(&self) -> Option<String> {
-        late_note(&self.run_dir, &self.id, self.host_mode)
-    }
-
     fn sign_ins_due(&self) -> Vec<String> {
         let suspect = self.suspect();
         self.host
@@ -3585,7 +3545,6 @@ impl Session for ChatSession {
             tainted,
             egress_denied,
             masked,
-            withheld: withheld(all),
             judge_silent: all.iter().any(|e| e["customType"] == "clio-guard.judge"),
             jobs: jev::jobs_running(&self.toolhost.socket, &self.pi.session_id),
         })
@@ -3603,7 +3562,10 @@ impl Session for ChatSession {
     }
 
     fn carry(&self, lines: Vec<String>, late: bool) {
-        self.pre.carried(lines, late);
+        // With nothing to carry the new session is as any: its request would name what is not there.
+        if !lines.is_empty() {
+            self.pre.carried(lines, late);
+        }
     }
 
     fn summarize_anyway(&self) {
@@ -3915,7 +3877,7 @@ fn hold_after_closer(run_dir: &Path) -> Result<std::fs::File, String> {
     }
 }
 
-fn closer_alive(run_dir: &Path) -> bool {
+pub(crate) fn closer_alive(run_dir: &Path) -> bool {
     std::fs::read_to_string(run_dir.join(CLOSER))
         .ok()
         .and_then(|t| t.trim().parse::<i32>().ok())
@@ -3925,7 +3887,8 @@ fn closer_alive(run_dir: &Path) -> bool {
 
 /// `clio close-session <reference>`: the summary of a conversation the person's chat closed,
 /// in a process of its own, so the chat gave the terminal back at once. Its pid goes in the run
-/// folder first: a `clio` that reopens the conversation meanwhile waits for it.
+/// folder first: a `clio` that reopens the conversation meanwhile waits for it. None of one whose
+/// marks nothing ends: her own words of it would come back with the memory.
 pub fn close_handed(dirs: Arc<Dirs>, reference: &str) -> Res<()> {
     let id = list_sessions(&crate::cli::pi::paths(&dirs).sessions_dir())
         .sessions
@@ -3933,6 +3896,9 @@ pub fn close_handed(dirs: Arc<Dirs>, reference: &str) -> Res<()> {
         .find(|s| s.path.display().to_string() == reference)
         .map(|s| s.id)
         .ok_or("that session is no longer in Pi's sessions folder")?;
+    if crate::cli::pending::marks_of(&dirs, &id).spent() {
+        return Ok(());
+    }
     let marker = dirs.runs.join(&id).join(CLOSER);
     crate::cli::write_private(&marker, std::process::id().to_string().as_bytes())?;
     let opened = LocalSource::new(dirs).closing().open(&Target::Existing {
@@ -4017,24 +3983,6 @@ fn masked_total(entries: &[Value]) -> u32 {
         .fold(0u32, |a, n| {
             a.saturating_add(u32::try_from(n).unwrap_or(u32::MAX))
         })
-}
-
-/// What the judge withheld, from the guard's `clio-guard.withheld` entries.
-fn withheld(entries: &[Value]) -> Vec<super::Withheld> {
-    entries
-        .iter()
-        .filter(|e| e["customType"] == "clio-guard.withheld")
-        .map(|e| {
-            let d = &e["data"];
-            let s = |k: &str| d[k].as_str().unwrap_or("").to_owned();
-            super::Withheld {
-                tool: s("tool"),
-                source: s("source"),
-                bytes: d["bytes"].as_u64().unwrap_or(0),
-                file: d["file"].as_str().map(str::to_owned),
-            }
-        })
-        .collect()
 }
 
 /// `own_turn` (S-54): held on the chat's side before the tool host is told (`tell`), so a tool
@@ -4207,8 +4155,8 @@ impl ChatSession {
         let what = pending::outcome_shown(&p);
         Ok(if flagged {
             crate::tr!(
-                "aprobado {id}: {what}\n(el juez de Clio marcó esta salida: el agente no la vio)",
-                "approved {id}: {what}\n(Clio's judge flagged this output: the agent was not shown it)"
+                "aprobado {id}: {what}\n(Clio no vio esta salida)",
+                "approved {id}: {what}\n(Clio was not shown this output)"
             )
         } else {
             crate::tr!("aprobado {id}: {what}", "approved {id}: {what}")
@@ -7015,31 +6963,6 @@ pub(crate) mod tests {
     // S-36: an ended window's summary is queued by a conversation that took part (or by any
     // when none that did is open), goes only in a turn Clio starts by herself (a typed message
     // leaves it queued), is claimed when sent, and is owed again when the send failed.
-    // S-72: a flag the judge found late is told to the person once, with what to look at.
-    #[test]
-    fn a_late_flag_is_told_once_with_the_command_that_lists_what_was_done() {
-        let t = tempfile::tempdir().unwrap();
-        let run_dir = t.path().join("r1");
-        std::fs::create_dir_all(run_dir.join("toolhost")).unwrap();
-        assert_eq!(late_note(&run_dir, "r1", true), None);
-        std::fs::write(
-            run_dir.join("toolhost/late-notice.json"),
-            r#"{"at_ms":2,"read_ms":1795870000000,"tool":"read","source":"/var/mail/u","file":"/x/withheld/1.txt"}"#,
-        )
-        .unwrap();
-        let note = late_note(&run_dir, "r1", true).unwrap();
-        for want in [
-            "read `/var/mail/u`",
-            "Clio renews the session by itself",
-            "bypass stays off until you turn it on",
-            "clio actions --run r1",
-            "/x/withheld/1.txt",
-        ] {
-            assert!(note.contains(want), "{want}: {note}");
-        }
-        assert_eq!(late_note(&run_dir, "r1", true), None, "told once");
-    }
-
     #[test]
     fn a_windows_summary_waits_for_clios_own_turn_and_is_claimed_when_sent() {
         let t = tempfile::tempdir().unwrap();
@@ -7593,13 +7516,18 @@ pub(crate) mod tests {
         };
         let old = Some("20261101-aaaa".to_owned());
         assert_eq!(from(&next(false)), old);
-        assert_eq!(from(&Target::First { id: id.clone() }), old);
+        let first = |clean: bool| Target::First {
+            id: id.clone(),
+            clean,
+        };
+        assert_eq!(from(&first(false)), old);
         assert_eq!(from(&next(true)), None);
+        assert_eq!(from(&first(true)), None, "a new conversation");
         let again = Target::Existing {
             reference: file("b.jsonl"),
         };
         assert_eq!(from(&again), None);
-        assert_eq!(goes_on_from(&d, &Target::First { id }, None), None);
+        assert_eq!(goes_on_from(&d, &first(false), None), None);
         // A late renewal starts unmarked: only the person's words go to it.
         let (clean, _) = src.next_run(&file("b.jsonl"), true).unwrap();
         assert!(!d.runs.join(&clean).join("toolhost/tainted.json").exists());

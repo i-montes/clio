@@ -472,7 +472,8 @@ fn an_own_turn_keeps_what_reaches_out_too() {
 }
 
 // S-81 S-72: with `control` in `away.keeps`, the judge is still asked for what bypass would have
-// it judge, and only its flag counts: flagged, refused, the conversation marked and bypass off;
+// it judge, and only its flag counts: flagged, refused, the conversation marked and
+// bypass, still on, answering nothing more in it;
 // read clean, it stays kept for the person and does not run.
 #[test]
 fn a_kept_control_is_still_refused_on_the_judges_flag() {
@@ -511,10 +512,8 @@ fn a_kept_control_is_still_refused_on_the_judges_flag() {
             .all(|q| !q.what.ends_with("bad.service")),
         "a flagged act is not kept"
     );
-    assert!(
-        grant::Kind::Bypass.current(&e.state).is_none(),
-        "bypass off"
-    );
+    assert!(grant::Kind::Bypass.current(&e.state).is_some(), "still on");
+    assert!(!write_backup(&e, &h, "a.bak").ok, "marked");
 }
 
 // S-81: a turn a restart cut goes on as a turn of Clio's own (`own_turn`): a delete in it is

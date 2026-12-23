@@ -75,7 +75,8 @@ const ROOM = 200;
 /** The longest phrase; the model takes 35 s, and a shorter one is written sooner. */
 export const LONGEST = 24 * RATE;
 
-const rms = (x: Float32Array) => Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length);
+/** How loud `x` is. */
+export const rms = (x: Float32Array) => Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length);
 
 /** Where to cut a phrase nobody paused in: its quietest tenth of a second of the last five. */
 function quietest(x: Float32Array): number {
@@ -175,6 +176,3 @@ export class Phrases {
 
 /** `text` after what the box has, a space between them. */
 export const after = (before: string, text: string) => (before && !/\s$/.test(before) ? ` ${text}` : text);
-
-/** `m:ss`. */
-export const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;

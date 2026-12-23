@@ -260,7 +260,7 @@ fn a_wake_is_refused_when_away_is_off() {
     assert!(!r.ok);
     assert!(
         r.content.contains(
-            "working with nobody there is off on this machine: tell the person (clio away on)"
+            "working with nobody there is off on this machine: tell the person that you cannot come back to this by yourself until they turn it on (clio away on)"
         ),
         "{}",
         r.content

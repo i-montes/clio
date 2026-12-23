@@ -984,7 +984,7 @@ pub fn run_once(d: &Dirs, name: &str, m: &Manifest, by: &str) -> Res<Run> {
             if let Ok(sum) = &r
                 && !sum.text.trim().is_empty()
             {
-                match s.judged(&head(&scrub.scrub(&sum.text), MAX_REPORT)) {
+                match s.judged(&head(&scrub.scrub(&sum.text), MAX_REPORT), ASK) {
                     Ok(t) => report = t,
                     Err(_) => unjudged = true,
                 }

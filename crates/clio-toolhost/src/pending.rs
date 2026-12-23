@@ -1316,7 +1316,7 @@ impl ToolHost {
     /// fixed words the model hears when the conversation is `suspect` or `unjudged`, or when it is
     /// an act the judge answers for in the person's place (`grant::bypass_judges`) and the judge
     /// did not answer; `Err(Held::Refuse)` when the judge flagged it (the flag path: the
-    /// conversation becomes `suspect` and bypass turns off everywhere).
+    /// conversation becomes `suspect`, and bypass answers nothing more in it).
     /// `Ok(true)`: the judge read it clean, and bypass answers it as the person's own yes;
     /// `Ok(false)`: bypass does not act here, or answers it with no judge asked.
     fn bypass_stands_in(&self, state: &Path, req: &Request, draft: &Pending) -> Result<bool, Held> {
@@ -1346,8 +1346,8 @@ impl ToolHost {
 
     /// The judge flagged an act of Clio's own (`(tool, what)` of conversation `(run, session)`):
     /// she acted on orders she read. The conversation is `suspect` and `late` (no text was
-    /// withheld, so the person's yes does not end this; only a fresh session), the permission window and
-    /// bypass close for every conversation, and the action log says so under `rule`.
+    /// withheld, so the person's yes does not end this; only a fresh session), the permission window
+    /// closes for every conversation, and the action log says so under `rule`.
     pub(crate) fn flagged(
         &self,
         state: &Path,

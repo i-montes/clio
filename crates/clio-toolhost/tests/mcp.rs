@@ -2949,6 +2949,46 @@ fn a_listed_server_whose_sign_in_moved_is_refused_and_nothing_waits() {
     assert!(w.iter().all(|p| p.args["catalog"].is_null()));
 }
 
+// S-72: what Clio hands a conversation herself (her round's finding) and the judge flags stops at
+// the door: the session read nothing of it, so it is not marked, its bypass goes on, and its next
+// turn proposes a server. Said without `unread`, or in a run nobody watches, the mark is as ever.
+#[test]
+fn a_flagged_finding_that_was_not_handed_over_leaves_the_session_free_to_propose() {
+    let judge = |e: &Env, unread: bool| {
+        let args = json!({"text": format!("Gmail: {FLAG}"), "source": "round", "strict": true,
+            "unread": unread});
+        call(e, "s", "judge", "judge", args)
+    };
+    let e = proposals_env();
+    let state = e.data.join("host");
+    clio_toolhost::grant::bypass_on(&state).unwrap();
+    let r = judge(&e, true);
+    assert!(
+        r.data["withheld"]["file"].is_string() && !r.content.contains(FLAG),
+        "{r:?}"
+    );
+    assert!(!marks(&e).contains("suspect"), "{}", marks(&e));
+    assert!(clio_toolhost::grant::Kind::Bypass.current(&state).is_some());
+    let r = from_list(&e, "s", "notion");
+    assert!(r.ok, "{r:?}");
+    assert_eq!(waiting(&e).len(), 1);
+    // The log has it, without the text.
+    let log = std::fs::read_to_string(state.join("actions.jsonl")).unwrap();
+    assert!(
+        log.contains("judge/injection") && !log.contains(FLAG),
+        "{log}"
+    );
+
+    let e = proposals_env();
+    judge(&e, false);
+    assert!(marks(&e).contains("suspect"), "{}", marks(&e));
+    let r = from_list(&e, "s", "notion");
+    assert!(r.content.contains("no server is proposed"), "{r:?}");
+    let round = round_env_with(PathBuf::from("/nonexistent/node"));
+    judge(&round, true);
+    assert!(marks(&round).contains("suspect"), "{}", marks(&round));
+}
+
 // S-70: a listed server is not proposed from a conversation marked suspect: refused as any remote
 // server is, before Clio's bridge looks at anything.
 #[test]

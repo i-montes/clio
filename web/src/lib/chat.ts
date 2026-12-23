@@ -95,8 +95,17 @@ export function filesOf(text: string): { text: string; files: string[] } {
 export const lastSeq = (events: ChatEvent[], after: number) => events.reduce((m, e) => Math.max(m, e.seq), after);
 
 /** What is written in a channel's box. `failed`: the message that did not go and came back to it,
- * with its `client_id`: sent again as it was, it is the same message. */
-export type Draft = { text: string; failed?: { id: string; text: string; files: string[] } };
+ * with its `client_id`: sent again as it was, it is the same message. `idea`: the idea of Clio's it
+ * began as (S-85), started once it is sent. */
+export type Draft = { text: string; failed?: { id: string; text: string; files: string[] }; idea?: number };
+
+/** The box with the text of idea `id`, to read, change and send. `null` when something else is
+ * written there: nothing of the person's is thrown away. */
+export const withIdea = (d: Draft | undefined, id: number, text: string): Draft | null =>
+  !d?.text.trim() ? { text, idea: id } : d.idea === id ? d : null;
+
+/** The box as the person writes in it: emptied, it lets go of its idea. */
+export const typed = (d: Draft, text: string): Draft => ({ ...d, text, idea: text ? d.idea : undefined });
 
 /** The `client_id` a message goes with. */
 export const idOf = ({ failed }: Draft, text: string, files: string[]): string =>
@@ -106,9 +115,10 @@ export const idOf = ({ failed }: Draft, text: string, files: string[]): string =
 
 /** A message that did not go, back in the box: over what is being written, after one that came back
  * before it. */
-export const giveBack = (d: Draft, failed: NonNullable<Draft["failed"]>): Draft => ({
+export const giveBack = (d: Draft, failed: NonNullable<Draft["failed"]>, idea = d.idea): Draft => ({
   text: (d.failed ? [d.text, failed.text] : [failed.text, d.text]).filter((t) => t.trim()).join("\n\n"),
   failed,
+  idea,
 });
 
 /** The box once `events` say what came of its `failed` message. A turn has it (only the answer was

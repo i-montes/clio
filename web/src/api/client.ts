@@ -3,6 +3,7 @@ import type { z } from "zod";
 
 import { say } from "../i18n";
 import { ask } from "../lib/ask";
+import { outdated } from "../lib/renew";
 import { useSession } from "../store/ui";
 import { ConfigSchema, StateSchema } from "./schemas";
 
@@ -109,7 +110,9 @@ export async function api<S extends z.ZodType>(
   }
   const parsed = schema.safeParse(data);
   if (!parsed.success) {
-    throw new ApiError(-1, `${path}: ${parsed.error.issues.map((i) => i.message).join("; ")}`);
+    console.error(path, parsed.error.issues);
+    outdated();
+    throw new ApiError(-1, say().broken.body);
   }
   return parsed.data;
 }

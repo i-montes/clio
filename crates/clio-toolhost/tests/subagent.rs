@@ -423,11 +423,13 @@ fn take(h: &ToolHost, c: &str, token: &str) -> Response {
 // S-73 S-05: the call waits without the tool host's lock until the brain (with its token, never
 // anyone else) takes it and answers; the children's reports reach the model judged, wrapped as
 // subagent summaries and after the session is marked, in the same answer; one the judge flags is
-// withheld, the session becomes `suspect` and bypass turns off
+// withheld and the session becomes `suspect`: the window closes, and bypass stays on and does
+// nothing more in it
 #[test]
 fn the_reports_are_judged_and_wrapped_and_the_session_is_marked_before_they_go_back() {
     let e = env();
     let h = host(&e, None, JailMode::Off);
+    grant::open(&e.state, 4, &["x1".into()]).unwrap().unwrap();
     grant::bypass_on(&e.state).unwrap();
     let gone = AtomicBool::new(false);
     std::thread::scope(|s| {
@@ -475,10 +477,8 @@ fn the_reports_are_judged_and_wrapped_and_the_session_is_marked_before_they_go_b
     assert!(h.is_tainted("s"));
     let marks = std::fs::read_to_string(e.r.join("clio/data/runs/r1/toolhost/tainted.json"));
     assert!(marks.unwrap().contains("\"suspect\""));
-    assert!(
-        grant::Kind::Bypass.current(&e.state).is_none(),
-        "bypass is off"
-    );
+    assert!(grant::current(&e.state).is_none(), "the window closed");
+    assert!(grant::Kind::Bypass.current(&e.state).is_some(), "still on");
 }
 
 // S-73: a child the judge flagged flags the conversation (`suspect: true`): marked, and the
@@ -503,6 +503,7 @@ fn a_flagged_child_flags_the_conversation_and_a_refused_call_marks_nothing() {
     });
     assert!(!h.is_tainted("s"));
     grant::open(&e.state, 4, &["x1".into()]).unwrap().unwrap();
+    grant::bypass_on(&e.state).unwrap();
     std::thread::scope(|s| {
         let g = guard_call(s, &h, "c2", &gone);
         take(&h, "c2", TOKEN);
@@ -516,6 +517,7 @@ fn a_flagged_child_flags_the_conversation_and_a_refused_call_marks_nothing() {
         assert!(g.join().unwrap().tainted);
     });
     assert!(grant::current(&e.state).is_none(), "the window closed");
+    assert!(grant::Kind::Bypass.current(&e.state).is_some(), "still on");
 }
 
 // S-73: when the caller leaves (Esc, the turn ends) the call ends at once, saying so, and an answer

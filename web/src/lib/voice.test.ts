@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { after, clock, Phrases, RATE, Resampler } from "./voice.ts";
+import { after, Phrases, RATE, Resampler } from "./voice.ts";
 
 const tone = (seconds: number, hz: number, rate: number, loud = 0.2) =>
   Float32Array.from({ length: Math.round(seconds * rate) }, (_, i) => loud * Math.sin((2 * Math.PI * hz * i) / rate));
@@ -64,5 +64,4 @@ test("the text goes after what the box has", () => {
   assert.equal(after("", "Hola"), "Hola");
   assert.equal(after("Hola.", "Sí"), " Sí");
   assert.equal(after("Hola.\n", "Sí"), "Sí");
-  assert.equal(clock(65), "1:05");
 });

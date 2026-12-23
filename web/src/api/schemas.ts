@@ -308,9 +308,15 @@ export const TasksSchema = z.object({
       log: z.array(z.object({ at_ms: Ms, text: z.string() })),
     }),
   ),
+  /** Clio's open ideas (S-85): no task until the person sends one. */
+  suggestions: z.array(z.object({ id: z.number(), title: z.string(), why: z.string() })),
 });
 
+/** What an idea puts in the message box, and the channel of that box. */
+export const IdeaSchema = z.object({ text: z.string(), channel: z.string() });
+
 export type Task = z.infer<typeof TasksSchema>["tasks"][number];
+export type Idea = z.infer<typeof TasksSchema>["suggestions"][number];
 export type PendingItem = z.infer<typeof PendingItemSchema>;
 export type DoctorReport = z.infer<typeof DoctorReportSchema>;
 

@@ -69,6 +69,23 @@ const FIRST_DAY_FILES: [(&str, &str); 1] = [(
     "SKILL.md",
     include_str!("../../../../skills/first-day/SKILL.md"),
 )];
+/// The fifth: what Clio can do and what the person sees, for when they ask (`clio-host@36` points
+/// at it).
+pub const SELF_GUIDE: &str = "self-guide";
+const SELF_GUIDE_FILES: [(&str, &str); 3] = [
+    (
+        "SKILL.md",
+        include_str!("../../../../skills/self-guide/SKILL.md"),
+    ),
+    (
+        "page.md",
+        include_str!("../../../../skills/self-guide/page.md"),
+    ),
+    (
+        "terminal.md",
+        include_str!("../../../../skills/self-guide/terminal.md"),
+    ),
+];
 
 /// A skill Clio ships: a change to it always waits for the person.
 pub fn is_shipped(name: &str) -> bool {
@@ -343,6 +360,8 @@ fn shipped_files(name: &str) -> &'static [(&'static str, &'static str)] {
         &MCP_INSTALLER_FILES
     } else if name == FIRST_DAY {
         &FIRST_DAY_FILES
+    } else if name == SELF_GUIDE {
+        &SELF_GUIDE_FILES
     } else {
         &BUNDLED_FILES
     }
@@ -374,7 +393,13 @@ pub fn ensure(d: &Dirs) -> Res<()> {
 
 fn ensure_in(root: &Path) -> Res<()> {
     let _l = lock(root)?;
-    for name in [BUNDLED, SERVICE_CREATOR, MCP_INSTALLER, FIRST_DAY] {
+    for name in [
+        BUNDLED,
+        SERVICE_CREATOR,
+        MCP_INSTALLER,
+        FIRST_DAY,
+        SELF_GUIDE,
+    ] {
         let all = shipped_files(name);
         let Some(r) = record(root, name) else {
             if !was_removed(root, name) {
@@ -1920,6 +1945,14 @@ description: "The first conversation with a new person: who they are, connecting
 ---
 "#,
             ),
+            (
+                &SELF_GUIDE_FILES[..],
+                r#"---
+name: self-guide
+description: "What Clio can do and cannot do, what the person sees and can do on her page and in the terminal, and where each thing is changed. Read it before you answer what you can do, how something is done in Clio or where something is, and before you say that you cannot do something."
+---
+"#,
+            ),
         ] {
             assert!(files[0].1.starts_with(head), "{head}");
             for old in ["keeps coming back", "keeps being asked"] {
@@ -2087,6 +2120,158 @@ description: "The first conversation with a new person: who they are, connecting
         // `suggest` has no underscore: it is named as the tool step 4 calls.
         assert!(HOST_GUARD_TOOLS.contains(&"suggest"));
         assert!(text.contains("With suggest, leave three things"));
+    }
+
+    /// The strings in quotes of the list that starts at `from` in a source file, up to its `]`.
+    fn listed<'a>(source: &'a str, from: &str, each: &str) -> Vec<&'a str> {
+        let list = &source[source.find(from).unwrap() + from.len()..];
+        let list = &list[..list.find("\n]").unwrap()];
+        let all: Vec<&str> = list
+            .split(each)
+            .skip(1)
+            .map(|s| s.split('"').next().unwrap())
+            .collect();
+        assert!(all.len() > 2, "{from}: {all:?}");
+        all
+    }
+
+    #[test]
+    fn the_self_guide_is_installed_with_its_pages() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("data/skills");
+        ensure_in(&root).unwrap();
+        assert!(is_shipped(SELF_GUIDE) && record(&root, SELF_GUIDE).unwrap().enabled);
+        for (path, text) in SELF_GUIDE_FILES {
+            let live = fs::read_to_string(th::live(&root).join(SELF_GUIDE).join(path)).unwrap();
+            assert_eq!(live, text, "{path}");
+        }
+    }
+
+    // The guide Clio answers from follows the code: a page of the menu, a tab, a part of the
+    // settings, a command of the chat or a tool of hers that it does not name fails here, and so
+    // does a name it gives that the page, the chat or the tool host no longer has.
+    #[test]
+    fn the_self_guide_names_every_place_command_and_tool_there_is() {
+        use super::super::tui::commands::{COMMANDS, builtin};
+        use clio_brain::pi::session::{CHAT_GUARD_TOOLS, GUARD_TOOLS, HOST_GUARD_TOOLS};
+        let config = include_str!("web/config.rs");
+        let settings = include_str!("../../../../web/src/pages/settings.tsx");
+        let (es, en) = include_str!("../../../../web/src/i18n/index.ts")
+            .split_once("\nconst en: Words = {")
+            .unwrap();
+        let guide = SELF_GUIDE_FILES
+            .map(|(_, t)| t.split_whitespace().collect::<Vec<_>>().join(" "))
+            .join(" ");
+        // The word of `key` in the table `group.object` of a language, as the page shows it.
+        let shown = |table: &'static str, (group, object): (&str, &str), key: &str| {
+            let path = [
+                format!("\n  {group}: {{"),
+                format!("\n    {object}: {{"),
+                format!(" {key}: "),
+            ];
+            let at = path.iter().fold(table, |t, p| {
+                &t[t.find(p)
+                    .unwrap_or_else(|| panic!("{group}.{object}.{key}"))
+                    + p.len()..]
+            });
+            at.split('"').nth(1).unwrap()
+        };
+        let named = |of: (&str, &str), key: &str| {
+            let (es, en) = (shown(es, of, key), shown(en, of, key));
+            let name = if es == en {
+                format!("«{es}»")
+            } else {
+                format!("«{es} / {en}»")
+            };
+            assert!(
+                guide.contains(&name),
+                "skills/self-guide does not name {name}"
+            );
+        };
+        let key = "key: \"";
+        for (of, keys) in [
+            (
+                ("web", "tabs"),
+                listed(
+                    include_str!("../../../../web/src/components/shell.tsx"),
+                    "\nconst tabs",
+                    key,
+                ),
+            ),
+            (
+                ("piezas", "tabs"),
+                listed(
+                    include_str!("../../../../web/src/pages/parts/common.tsx"),
+                    "\nconst tabs",
+                    key,
+                ),
+            ),
+            (
+                ("estado", "tabs"),
+                listed(
+                    include_str!("../../../../web/src/pages/state/tabs.tsx"),
+                    "\nconst tabs",
+                    key,
+                ),
+            ),
+            (
+                ("settings", "sections"),
+                listed(config, "\nconst SECTIONS: &[&str] = &[", "\n    \""),
+            ),
+        ] {
+            for k in keys {
+                named(of, k);
+            }
+        }
+        let menu: Vec<&str> = settings.split("w.menu.").skip(1).collect();
+        assert!(menu.len() > 4);
+        for m in menu {
+            named(
+                ("settings", "menu"),
+                m.split(|c: char| !c.is_alphanumeric()).next().unwrap(),
+            );
+        }
+        // Each name it gives is one the page shows today, in both languages.
+        for name in guide.split('«').skip(1) {
+            let name = name.split('»').next().unwrap();
+            let (a, b) = name.split_once(" / ").unwrap_or((name, name));
+            assert!(
+                es.contains(&format!("\"{a}\"")) && en.contains(&format!("\"{b}\""))
+                    || config.contains(&format!("[\"{a}\", \"{b}\"]")),
+                "the page has no «{name}»"
+            );
+        }
+
+        for c in COMMANDS {
+            let c = format!("`/{}`", c.name);
+            assert!(guide.contains(&c), "skills/self-guide does not name {c}");
+        }
+        let tools = [&GUARD_TOOLS[..], &HOST_GUARD_TOOLS, &CHAT_GUARD_TOOLS].concat();
+        for t in &tools {
+            assert!(
+                guide.contains(&format!("`{t}`")),
+                "skills/self-guide does not name `{t}`"
+            );
+        }
+        for word in guide.split('`').skip(1).step_by(2) {
+            if let Some(c) = word.strip_prefix('/') {
+                assert!(builtin(c).is_some(), "the chat has no /{c}");
+            } else if word.contains('_') {
+                assert!(tools.contains(&word), "{word} is not a tool");
+            }
+        }
+
+        // And the hours it says a new install has.
+        let factory = super::super::home::Config::default_with(vec![]);
+        let quiet = factory.round.quiet.replace('-', " to ");
+        for said in [
+            format!("factory {}, Monday to Friday", factory.brief.at),
+            format!("factory every {} hours", factory.round.every_hours),
+            format!("from {quiet}"),
+            format!("factory {})", factory.approvals.grant_hours),
+        ] {
+            assert!(guide.contains(&said), "{said}");
+        }
     }
 
     fn tree(d: &Path) -> Vec<(PathBuf, Vec<u8>, u32)> {

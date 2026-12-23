@@ -580,7 +580,7 @@ impl<'a> Turn<'a> {
             .map(|t| t.contains("\"suspect\""));
         let e = self.run_child(cfg, day, t, n, &dir, marked, cancel);
         let _ = crate::cli::write_private(&report_file, text::data(&e.text).as_bytes());
-        // A flag in a child flags the conversation now: the window and bypass close.
+        // A flag in a child flags the conversation now, and the window closes.
         if e.flagged {
             jev::flag_session(c.socket, c.session);
         }

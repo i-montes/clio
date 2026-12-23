@@ -22,7 +22,7 @@ import {
   VaultSchema,
   WakesSchema,
 } from "../api/schemas.ts";
-import { apply, current, type Draft, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, type Page, retried, settled } from "./chat.ts";
+import { apply, current, type Draft, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, type Page, retried, settled, typed, withIdea } from "./chat.ts";
 
 // The browser's storage, before the store reads it.
 const disk = new Map<string, string>();
@@ -225,6 +225,20 @@ test("a message sent through the mock streams its turn and ends in the messages"
   assert.ok(msgs[msgs.length - 1]?.text?.startsWith(streamed));
 });
 
+test("a new conversation leaves a line under what was there, and keeps what waits", async () => {
+  const base = "/api/channels/informe";
+  await post(`${base}/new`, {});
+  await post(`${base}/new`, {});
+  const r = EventsSchema.parse(await get(`${base}/events?after=0`));
+  assert.equal(r.events.length, 1);
+  assert.deepEqual(shown(apply([mine("a")], r.events)), [["person", "hola", null, false]]);
+  const { items } = MessagesSchema.parse(await get(`${base}/messages`));
+  assert.deepEqual(
+    items.map((m) => m.role),
+    ["clio", "separator"],
+  );
+});
+
 test("older pages come by cursor, and the first page ends the history", async () => {
   const base = "/api/channels/principal/messages";
   const last = MessagesSchema.parse(await get(`${base}?limit=2`));
@@ -313,6 +327,22 @@ test("words drawn from their turn_start are their message: a turn that waits or 
     { seq: 3, kind: "turn_end", turn: 1, outcome: "not_run" },
   ]);
   assert.deepEqual(shown(failed)[0], ["person", "desde el celular", 1, true]);
+});
+
+test("an idea goes to an empty box alone, and stays its message's until it is sent or let go of", () => {
+  const idea = withIdea(undefined, 3, "Busca cajas");
+  assert.deepEqual(idea, { text: "Busca cajas", idea: 3 });
+  assert.deepEqual(withIdea({ text: " " }, 3, "Busca cajas"), idea);
+  // What the person has written is never replaced.
+  assert.equal(withIdea({ text: "a medias" }, 3, "Busca cajas"), null);
+  const mine = { text: "Busca cajas grandes", idea: 3 };
+  assert.equal(withIdea(mine, 3, "Busca cajas"), mine);
+  assert.equal(withIdea(mine, 4, "otra"), null);
+  assert.equal(typed(idea ?? { text: "" }, "Busca tres cajas").idea, 3);
+  assert.equal(typed(typed(idea ?? { text: "" }, ""), "otra cosa").idea, undefined);
+  // It did not go: it is still that idea's.
+  assert.equal(giveBack({ text: "" }, { id: "a", text: "Busca cajas", files: [] }, 3).idea, 3);
+  assert.equal(giveBack({ text: "x", idea: 4 }, { id: "a", text: "hola", files: [] }).idea, 4);
 });
 
 test("each channel keeps its draft, with the id of a message that did not go, in the browser", async () => {

@@ -2,7 +2,8 @@
 //! for the person, bypass or not, and none of them is a word of theirs.
 //!
 //! - **Start**: a channel with a purpose that nobody has opened gets its first turn, from the page
-//!   at once (`web::chat::tick`) or from `clio services run-due`. Once per channel.
+//!   at once (`web::chat::tick`) or from `clio services run-due`. Once per channel; one cut before
+//!   she said a word goes on in the same conversation, up to `MAX_TRIES` tries.
 //! - **Further**: a channel the person does not write in gets one turn a day, on the summary's days
 //!   and before it; after `MAX_SILENT` of hers in a row with no word of the person it is paused
 //!   until they write, and it waits while something of it needs their yes.
@@ -17,13 +18,13 @@
 use std::collections::{BTreeMap, HashMap};
 
 use clio_brain::control;
-use clio_brain::pi::preprompt::{BRIEF_ASK, FURTHER_ASK, START_ASK};
+use clio_brain::pi::preprompt::{AGAIN_ASK, BRIEF_AGAIN_ASK, BRIEF_ASK, FURTHER_ASK, START_ASK};
 use clio_toolhost::channels::{self, Channel, MAIN};
 use clio_toolhost::services::{at_minutes, local_offset_opt};
 use clio_toolhost::tasks::TaskState;
 
 use super::super::channels as person_channels;
-use super::super::chat::local::{channel_head, prepare_channel, starting};
+use super::super::chat::local::{channel_head, starting};
 use super::super::web::chat;
 use super::super::{pending, suggestions, tasks};
 use super::*;
@@ -57,6 +58,9 @@ struct Own {
     of: i64,
     /// Nobody begins it any more: it has a conversation, or its tries are over.
     begun: bool,
+    /// `begun` for good: somebody said a word in it, or its tries are over. One an earlier Clio left
+    /// `begun` with not a word said begins again (`begins`).
+    settled: bool,
     /// The local day of her last turn there, or of the tries at it, and whether that day's is over.
     day: i64,
     done: bool,
@@ -65,6 +69,9 @@ struct Own {
     tries: u8,
     tried_ms: i64,
     clean: bool,
+    /// One of those tries was cut from outside with nothing said, or died half way: the next ones
+    /// read nothing more from outside (`AGAIN_ASK`).
+    cut: bool,
     /// When her last turn there began, and how many in a row had no word of the person before them.
     last_ms: i64,
     silent: u8,
@@ -192,15 +199,20 @@ type May<'a> = &'a dyn Fn(Option<&str>) -> Result<(), String>;
 /// Whether she may take a turn in channel `key` now: nobody holds its conversation nor is opening
 /// it, no words of the person wait there, and no turn that a restart cut.
 fn free(d: &Dirs, key: &str, may: May<'_>) -> bool {
+    let head = channel_head(d, key);
     !chat::said_in(d, key).0
-        && match channel_head(d, key) {
+        && (head.as_ref()).is_none_or(|(run, _)| !chat::held(d, run))
+        && starting(d, key).is_none()
+        // One the person left for a new conversation, or whose marks nothing ends, holds nothing
+        // back: her turn goes in a clean one (`place`).
+        && match head.filter(|(run, _)| {
+            !chat::is_left(d, key, run) && !pending::marks_of(d, run).spent()
+        }) {
             Some((run, _)) => {
                 let cut = turn_mark::read(&d.runs.join(&run)).map(|m| turn_mark::cut(&m));
-                cut != Some(turn_mark::Cut::Restart)
-                    && !chat::held(d, &run)
-                    && may(Some(&run)).is_ok()
+                cut != Some(turn_mark::Cut::Restart) && may(Some(&run)).is_ok()
             }
-            None => starting(d, key).is_none() && may(None).is_ok(),
+            None => may(None).is_ok(),
         }
 }
 
@@ -272,19 +284,43 @@ fn last_turn(d: &Dirs, key: &str) -> std::time::SystemTime {
         .unwrap_or(std::time::UNIX_EPOCH)
 }
 
-/// Whether channel `c` begins now: nobody has opened it nor is opening it, no words of the person
-/// wait in it, and the day has room.
+/// Whether channel `key` has a conversation where nobody has said a word yet, neither Clio nor the
+/// person: a turn of hers was cut there, or failed.
+fn mute(d: &Dirs, key: &str) -> bool {
+    let all = person_channels::chain(d, key);
+    !all.is_empty()
+        && all.iter().all(|(_, file)| {
+            person_channels::said_in(file, 2 * usize::from(MAX_TRIES)).is_ok_and(|l| l.is_empty())
+        })
+}
+
+/// Whether channel `c` begins now: nobody has said a word in it nor is opening it, no words of the
+/// person wait there, and the day has room.
 fn begins(d: &Dirs, c: &Channel, now: Now, may: May<'_>) -> bool {
     let all = kept(d);
-    let o = own(&all, c);
-    if o.begun {
+    let mut o = own(&all, c);
+    if o.settled || (!o.begun && o.waits(now)) {
         return false;
     }
-    let hers = o.clean && chat::said_in(d, &c.key).1 <= o.tried_ms;
-    if channel_head(d, &c.key).is_some() && !hers {
-        // The person's, or one of before: Clio never begins it, even if its sessions go one day.
-        let _ = change(d, c, |o| o.begun = true);
-        return false;
+    let head = channel_head(d, &c.key);
+    if o.begun || head.is_some() {
+        let written = chat::said_in(d, &c.key).1 > o.tried_ms;
+        if written || o.tries >= MAX_TRIES || !(o.clean || mute(d, &c.key)) {
+            // The person's, or one of before: Clio never begins it, even if its sessions go one day.
+            let _ = change(d, c, |o| (o.begun, o.settled) = (true, true));
+            return false;
+        }
+        if o.begun {
+            let again = |o: &mut Own| (o.begun, o.done, o.silent) = (false, false, 0);
+            again(&mut o);
+            let _ = change(d, c, again);
+        }
+        // Her own turn, cut by a restart: its next try goes on with it, bypass or not.
+        if let Some(run) = head.map(|(run, _)| d.runs.join(run))
+            && turn_mark::read(&run).is_some_and(|m| turn_mark::cut(&m) == turn_mark::Cut::Restart)
+        {
+            turn_mark::clear(&run);
+        }
     }
     given(&all, &c.key, now) < MAX_A_DAY && !o.waits(now) && free(d, &c.key, may)
 }
@@ -328,7 +364,7 @@ fn tick_with(
     for c in with_purpose(d) {
         // Never a channel's key: the person's messages there are not held back by this look.
         let k = format!("{} start", c.key);
-        if own(&all, &c).begun
+        if own(&all, &c).settled
             || kicked
                 .get(&k)
                 .is_some_and(|t| t.elapsed() < chat::KICK_AGAIN)
@@ -404,7 +440,8 @@ fn warn(d: &Dirs, now: Now, may: May<'_>) {
     if !brief_time(d, now) {
         return;
     }
-    let (Some(c), Some((run, _))) = (principal(d), channel_head(d, MAIN)) else {
+    let head = channel_head(d, MAIN).filter(|(run, _)| !chat::is_left(d, MAIN, run));
+    let (Some(c), Some((run, _))) = (principal(d), head) else {
         return;
     };
     let o = own(&kept(d), &c);
@@ -426,24 +463,15 @@ fn warn(d: &Dirs, now: Now, may: May<'_>) {
 fn stuck(d: &Dirs, run: &str, may: May<'_>) -> Option<&'static str> {
     let cut = turn_mark::read(&d.runs.join(run)).map(|m| turn_mark::cut(&m));
     let half = match may(Some(run)) {
-        Err(e) if e == FLAGGED => false,
-        // The judge cannot end it: not every text was kept for it to read.
-        Err(e) if e == UNREAD && pending::marks_of(d, run).over => false,
-        Err(e) if e == HALTED => true,
+        Err(e) => e == HALTED,
         // Under bypass Clio goes on with it by herself (`resume_with`).
-        Ok(()) if cut == Some(turn_mark::Cut::Restart) && pending::bypass_now(d).is_none() => true,
-        _ => return None,
+        Ok(()) => cut == Some(turn_mark::Cut::Restart) && pending::bypass_now(d).is_none(),
     };
     // Whole: an alert is cut at 120 characters.
-    Some(if half {
+    half.then(|| {
         pick(
-            "Hoy no puede salir tu resumen: la conversación principal quedó a medias. Ábrela en la terminal para seguir",
-            "Today's summary cannot come: your main conversation was left half done. Open it in the terminal to go on",
-        )
-    } else {
-        pick(
-            "Hoy no puede salir tu resumen: el juez marcó la conversación principal. Empieza otra en la terminal con /new",
-            "Today's summary cannot come: the judge marked your main conversation. Start another in the terminal with /new",
+            "Hoy no puede salir tu resumen: la conversación principal quedó a medias. Escríbeme ahí y sigo",
+            "Today's summary cannot come: your main conversation was left half done. Write to me there and I go on",
         )
     })
 }
@@ -451,28 +479,27 @@ fn stuck(d: &Dirs, run: &str, may: May<'_>) -> Option<&'static str> {
 /// `clio away run <channel> start | further`, and `clio away run principal brief`.
 pub(super) fn run(d: &Dirs, key: &str, why: &AwayWhy) -> Res<Outcome> {
     let now = Now::at(now_ms()).ok_or("the machine does not say its local time")?;
-    one(d, key, why, now, &|r| may(d, r), &|data, chain| {
-        go(d, key, why, data, chain)
+    one(d, key, why, now, &|r| may(d, r), &|data, chain, ask| {
+        go(d, key, why, data, chain, ask)
     })
 }
 
-/// What a run came to: how it ended, the conversation it ran in, and whether Clio said anything.
+/// What a run came to: how it ended, and whether Clio said anything.
 struct Ran {
     outcome: Outcome,
-    run: String,
     spoke: bool,
 }
 
 /// One turn of Clio's own in channel `key`, if it is still due: claimed, its try counted, `go` (the
-/// run itself, given what it carries as data and its place in a chain of wakes) and what came of
-/// it.
+/// run itself, given what it carries as data, its place in a chain of wakes and its fixed request)
+/// and what came of it.
 fn one(
     d: &Dirs,
     key: &str,
     why: &AwayWhy,
     now: Now,
     may: May<'_>,
-    go: &dyn Fn(&str, u8) -> Res<Ran>,
+    go: &dyn Fn(&str, u8, &'static str) -> Res<Ran>,
 ) -> Res<Outcome> {
     mkdir_private(&root(d))?;
     let Some(_claim) = try_lock(&root(d).join(LOCK))? else {
@@ -501,9 +528,18 @@ fn one(
         before.tries
     };
     let tries = failed + 1;
+    let cut = failed > 0 && before.cut;
+    let ask = match why {
+        AwayWhy::Brief if cut => BRIEF_AGAIN_ASK,
+        AwayWhy::Brief => BRIEF_ASK,
+        AwayWhy::Further if !cut => FURTHER_ASK,
+        // With a session and not a word of hers, that one was cut too.
+        AwayWhy::Start if !cut && channel_head(d, key).is_none() => START_ASK,
+        _ => AGAIN_ASK,
+    };
     change(d, &c, |o| {
         (o.day, o.done, o.tries, o.tried_ms) = (now.day(), false, tries, now.ms);
-        o.clean = false;
+        (o.clean, o.cut) = (false, true);
     })?;
     // Clio's turns in a row are a chain too: they do not let her set wakes for ever.
     let silent = silent(d, key, &before);
@@ -512,9 +548,10 @@ fn one(
         AwayWhy::Further => (further_data(d, &c, silent), vec![]),
         _ => (start_data(&c), vec![]),
     };
-    let r = go(&data, silent.min(wakes::MAX_CHAIN));
+    let r = go(&data, silent.min(wakes::MAX_CHAIN), ask);
     // It may run another time: it did nothing (it did not start, its judge was silent, its model
-    // failed at once). What the judge flagged never does, nor what failed half way.
+    // failed at once). What the judge flagged of what it carried never does.
+    let first = brief || *why == AwayWhy::Start;
     let (again, flagged) = match &r {
         Err(_) => (true, false),
         Ok(r) => match &r.outcome {
@@ -524,22 +561,32 @@ fn one(
                 return Ok(Outcome::Busy);
             }
             Outcome::NotRun(_) | Outcome::Gone => (true, false),
-            Outcome::Withheld(_) => {
-                let flagged = pending::marks_of(d, &r.run).suspect;
-                (!flagged, flagged)
+            Outcome::Withheld(_) => (false, true),
+            // With nothing said it is still owed, and goes on where it was. What failed, or gave
+            // way to the person, for a summary or a channel that would stay empty; what was cut
+            // from outside, for any: the judge did not answer (it reads first, `due_with`) or
+            // flagged what she read (a clean session, `place`), her time was up, a restart. Not one
+            // the person stopped, nor a limit of theirs: the chat says so and waits for them.
+            Outcome::Yielded | Outcome::Failed(_) => (!r.spoke && first, false),
+            Outcome::Stopped(why) => {
+                let is = |all: &[&str]| all.iter().any(|r| why.starts_with(r));
+                let passes = is(&[READ_UNREAD, READ_FLAGGED, TIME_UP, SIGNAL]);
+                (!r.spoke && (passes || (first && is(&[BROKE]))), false)
             }
-            // A summary with nothing said is still owed: the person came as it began, or its model
-            // failed.
-            Outcome::Yielded | Outcome::Failed(_) => (brief && !r.spoke, false),
             _ => (false, false),
         },
     };
     change(d, &c, |o| {
         if again && tries < MAX_TRIES {
-            o.clean = true;
+            let stopped = |r: &Ran| matches!(r.outcome, Outcome::Stopped(_));
+            (o.clean, o.cut) = (true, cut || r.as_ref().is_ok_and(stopped));
+            if *why == AwayWhy::Start {
+                // A look in the meantime may have taken her words on the way for a first turn.
+                (o.begun, o.settled) = (false, false);
+            }
             return;
         }
-        (o.begun, o.done, o.tries) = (true, true, 0);
+        (o.begun, o.settled, o.done, o.tries) = (true, true, true, 0);
         if !again && !flagged {
             (o.last_ms, o.silent, o.told) = (now.ms, silent.saturating_add(1), false);
         }
@@ -684,7 +731,7 @@ fn facts(d: &Dirs, now: Now, since: i64) -> (String, Vec<Channel>) {
                 "{} · channel {} · {} · {}",
                 at(r.at_ms),
                 of(&r.run),
-                r.outcome,
+                shown(&r.outcome),
                 r.first_line
             )
         })
@@ -742,30 +789,34 @@ fn today(d: &Dirs, c: &Channel, o: &Own, now: Now, quiet: bool) -> String {
 }
 
 /// The run itself, in the channel's conversation or its first session, with its events for the page.
-fn go(d: &Dirs, key: &str, why: &AwayWhy, data: &str, chain: u8) -> Res<Ran> {
+fn go(d: &Dirs, key: &str, why: &AwayWhy, data: &str, chain: u8, ask: &'static str) -> Res<Ran> {
     use std::cell::RefCell;
     for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGHUP] {
         signal_hook::flag::register(sig, turn_mark::LEAVING_BY_SIGNAL.clone())
             .map_err(|e| format!("signals: {e}"))?;
     }
     let cfg = Config::load(d).map(|c| c.away).unwrap_or_default();
-    let (run, target) = match channel_head(d, key) {
-        Some((run, reference)) => (run, Target::Existing { reference }),
-        None => {
-            let id = prepare_channel(d, key)?;
-            (id.clone(), Target::First { id })
-        }
-    };
+    let head = channel_head(d, key);
+    let Place {
+        run,
+        target,
+        carried,
+    } = place(d, key, head.as_ref())?;
     let first = matches!(target, Target::First { .. });
     let open = || -> Result<Arc<dyn Session>, String> {
-        // The page's turn may have begun the channel while this one waited its turn.
-        if first && channel_head(d, key).is_some() {
+        // The page's turn may have begun the session while this one waited its turn.
+        if first && channel_head(d, key) != head {
             return Err(OPEN_ELSEWHERE.into());
         }
         LocalSource::new(Arc::new(d.clone()))
             .initiative()
             .open(&target)
-            .map(|o| o.session)
+            .map(|o| {
+                if let Some(lines) = &carried {
+                    o.session.carry(lines.clone(), true);
+                }
+                o.session
+            })
     };
     // The page's turn begins with its first event: a run that never starts shows nothing.
     let taken = RefCell::new(None::<chat::Taken>);
@@ -795,11 +846,7 @@ fn go(d: &Dirs, key: &str, why: &AwayWhy, data: &str, chain: u8) -> Res<Ran> {
         &run,
         why,
         Some(data),
-        match why {
-            AwayWhy::Brief => BRIEF_ASK,
-            AwayWhy::Further => FURTHER_ASK,
-            _ => START_ASK,
-        },
+        ask,
         &Ctx {
             ready: may(d, Some(&run)),
             open: &open,
@@ -828,6 +875,11 @@ fn go(d: &Dirs, key: &str, why: &AwayWhy, data: &str, chain: u8) -> Res<Ran> {
     }
     let outcome = r?;
     let spoke = spoke(d, &run, &outcome);
+    if carried.is_some()
+        && let Some((old, _)) = head.filter(|(old, _)| went_on(d, key, old))
+    {
+        renewed(d, &old);
+    }
     if *why == AwayWhy::Brief && spoke {
         let words = pick(
             "Buenos días: tu resumen está listo",
@@ -835,11 +887,7 @@ fn go(d: &Dirs, key: &str, why: &AwayWhy, data: &str, chain: u8) -> Res<Ran> {
         );
         tell(d, words, false);
     }
-    Ok(Ran {
-        outcome,
-        run,
-        spoke,
-    })
+    Ok(Ran { outcome, spoke })
 }
 
 /// The person is told `words`, fixed ones: on the page (its devices, when none is looked at)

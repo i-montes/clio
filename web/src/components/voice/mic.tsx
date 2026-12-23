@@ -1,19 +1,19 @@
-import { ChevronDown, CircleStop, LoaderCircle, Mic, X } from "lucide-react";
+import { LoaderCircle, Mic, Square, X } from "lucide-react";
+import { useEffect, useRef } from "react";
 
 import { fill, useT } from "../../i18n";
-import { clock, MAX_SECONDS } from "../../lib/voice";
 import { cn } from "../../lib/utils";
 import { btn, focus, press } from "../design";
 import { sheet } from "../options";
 import { Dialog } from "../ui/dialog";
-import { able, behind, type Dictation, type Trouble } from "./dictation";
+import { able, type Dictation, type Trouble } from "./dictation";
 
 /** The composer's microphone: press to talk, press to stop. */
 export function MicButton({ v }: { v: Dictation }) {
   const t = useT().web.voice;
   if (!able()) return null;
   const on = v.step.is === "opening" || v.step.is === "on";
-  const Icon = on ? CircleStop : v.step.is === "ending" ? LoaderCircle : Mic;
+  const Icon = on ? Square : v.step.is === "ending" ? LoaderCircle : Mic;
   return (
     <button
       type="button"
@@ -21,64 +21,94 @@ export function MicButton({ v }: { v: Dictation }) {
       title={on ? t.stop : t.start}
       aria-disabled={v.step.is === "ending"}
       onClick={v.press}
-      className={cn(
-        "grid size-9 shrink-0 place-items-center rounded-full",
-        on ? cn(focus, "bg-seal text-background transition hover:opacity-85") : cn(press, "text-ink2"),
-      )}
+      className={cn("grid size-9 shrink-0 place-items-center rounded-full", press, on ? "bg-soft" : "text-ink2")}
     >
-      <Icon className={cn("size-[18px]", v.step.is === "ending" && "motion-safe:animate-spin")} strokeWidth={1.7} />
+      <Icon
+        className={cn(on ? "size-3.5 fill-current" : "size-[18px]", v.step.is === "ending" && "motion-safe:animate-spin")}
+        strokeWidth={1.7}
+      />
     </button>
   );
 }
 
-/** Over the box: that it listens, what is being said and is not firm yet, or what went wrong. */
+/** Of the wave: a bar each `BEAT` ms, `WIDE` px, and `STEP` px from one to the next. */
+const BEAT = 100;
+const WIDE = 3;
+const STEP = 7;
+
+/** What the microphone hears, as it comes: a bar each tenth of a second, a dot when nobody talks.
+ * Drawn at each frame of the screen, sliding between one bar and the next. */
+export function MicWave({ v }: { v: Dictation }) {
+  const { loud } = v;
+  const canvas = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const el = canvas.current;
+    const g = el?.getContext("2d");
+    if (!el || !g) return;
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)");
+    // The newest first, from 0 to 1.
+    const bars: number[] = [];
+    let [w, h, last, frame] = [0, 0, performance.now(), 0];
+    const fit = new ResizeObserver(() => {
+      const dots = window.devicePixelRatio || 1;
+      [w, h] = [el.clientWidth, el.clientHeight];
+      [el.width, el.height] = [Math.round(w * dots), Math.round(h * dots)];
+      // Setting the size clears all of this.
+      g.scale(dots, dots);
+      g.lineWidth = WIDE;
+      g.lineCap = "round";
+      g.strokeStyle = getComputedStyle(el).color;
+    });
+    fit.observe(el);
+    const draw = (now: number) => {
+      frame = requestAnimationFrame(draw);
+      // Back from another tab: it goes on from now.
+      if (now - last > 10 * BEAT) last = now - BEAT;
+      if (now - last >= BEAT) {
+        const heard = Math.min(1, Math.sqrt(loud.current) * 2);
+        loud.current = 0;
+        bars.unshift(heard < 0.2 ? 0 : heard);
+        bars.length = Math.min(bars.length, Math.ceil(w / STEP) + 1);
+        last += BEAT;
+      }
+      const slide = still.matches ? 1 : (now - last) / BEAT;
+      g.clearRect(0, 0, w, h);
+      g.beginPath();
+      for (let i = 0; (i - 1) * STEP < w; i++) {
+        const x = w + WIDE - (i + slide) * STEP;
+        // It grows as it comes in. Never of no length, which draws nothing.
+        const half = 0.05 + (bars[i] ?? 0) * Math.min(1, (i + slide) / 2) * (h / 2 - WIDE);
+        g.moveTo(x, h / 2 - half);
+        g.lineTo(x, h / 2 + half);
+      }
+      g.stroke();
+    };
+    frame = requestAnimationFrame(draw);
+    return () => {
+      cancelAnimationFrame(frame);
+      fit.disconnect();
+    };
+  }, [loud]);
+  return <canvas ref={canvas} aria-hidden="true" className="h-9 w-0 min-w-0 flex-1 text-muted-foreground" />;
+}
+
+/** Over the box: that Clio's machine writes it, when it does, or what went wrong. */
 export function MicPanel({ v }: { v: Dictation }) {
   const t = useT().web.voice;
-  const n = (x: number) => x.toFixed(1);
   return (
     <>
       <p role="status" className="sr-only">
         {v.firm}
       </p>
-      {v.busy && (
-        <div className="flex flex-col gap-1 px-1 pt-1 pb-2 text-[13px] leading-snug">
-          {v.open && (
-            <p aria-hidden="true" className="max-h-24 overflow-y-auto text-muted-foreground italic">
-              {v.open.replace(/[.…]+$/, "")}…
-            </p>
+      {v.busy && v.place === "clio" && (
+        <p className="px-1 pt-1 text-xs text-muted-foreground">
+          {t.atClio}
+          {v.back && (
+            <button type="button" className={cn("ml-2 rounded underline", focus)} onClick={v.back}>
+              {t.back}
+            </button>
           )}
-          <div className="flex flex-wrap items-center gap-x-2">
-            <span aria-hidden="true" className="size-2 rounded-full bg-seal motion-safe:animate-pulse" />
-            <b className="font-medium">
-              {v.step.is === "opening" ? t.opening : v.step.is === "ending" ? t.ending : v.ready ? t.on : t.preparing}
-            </b>
-            <span className="text-muted-foreground tabular-nums">
-              {clock(v.seconds)} / {clock(MAX_SECONDS)}
-            </span>
-            <details className="group basis-full text-xs text-muted-foreground">
-              <summary className={cn("flex w-fit cursor-pointer list-none items-center gap-1 rounded", focus)}>
-                {v.place === "clio" ? t.atClio : v.pace && behind(v.pace) ? t.slow : t.here}
-                <ChevronDown aria-hidden="true" className="size-3 transition-transform group-open:rotate-180" />
-              </summary>
-              <span className="tabular-nums">
-                {v.pace && v.ready
-                  ? fill(v.place === "clio" ? t.paceClio : t.pace, {
-                      late: n(v.pace.late),
-                      worst: n(v.pace.worst),
-                      work: v.pace.work.toFixed(2),
-                      load: n(v.ready.seconds),
-                      gpu: v.ready.gpu || "?",
-                    })
-                  : t.noPace}
-              </span>
-              {v.place === "clio" && v.back && (
-                <button type="button" className={cn("block py-1 underline", focus)} onClick={v.back}>
-                  {t.back}
-                </button>
-              )}
-            </details>
-          </div>
-        </div>
+        </p>
       )}
       {v.trouble && !v.busy && <Why trouble={v.trouble} v={v} />}
     </>
@@ -94,9 +124,6 @@ function Why({ trouble, v }: { trouble: Trouble; v: Dictation }) {
         <p>{t.why[trouble.why]}</p>
         {trouble.lost && <p>{t.lost}</p>}
         {trouble.clio ? <p>{t.nowClio}</p> : trouble.why === "gpu" && <p>{t.retry}</p>}
-        {trouble.said && trouble.why !== "denied" && (
-          <p className="text-xs break-words text-muted-foreground">{trouble.said}</p>
-        )}
         {trouble.why === "died" && !trouble.clio && (
           <button
             type="button"
@@ -144,6 +171,18 @@ export function MicDialog({ v }: { v: Dictation }) {
               {fill(t.get, { n: mb })}
             </button>
           </div>
+          {s.at === "clio" && v.back && (
+            <button
+              type="button"
+              className={cn("block py-1 text-sm underline", focus)}
+              onClick={() => {
+                v.cancel();
+                v.back?.();
+              }}
+            >
+              {t.back}
+            </button>
+          )}
         </>
       ) : (
         open && (

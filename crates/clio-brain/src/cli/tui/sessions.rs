@@ -145,6 +145,26 @@ pub(super) fn open_new(app: &mut App) -> Vec<Cmd> {
     vec![Cmd::ChatClose]
 }
 
+/// The person began a new conversation of this channel on the page, leaving `run`: `/new` here too.
+/// Its session opens at once, so this chat still runs the channel and shows what the page sends
+/// next. The screen and what is typed stay as they are.
+pub(super) fn new_from_page(app: &mut App, run: &str) -> Vec<Cmd> {
+    // Something began since the look: the next one finds it again.
+    if app.chat.session_id != run || super::app::chat_waits(app) {
+        return vec![];
+    }
+    let (screen, c) = (app.screen, &mut app.chat);
+    let typed = std::mem::take(&mut c.input);
+    let (cursor, images) = (c.cursor, std::mem::take(&mut c.images));
+    let suggestion = c.suggestion.take();
+    let mut cmds = open_new(app);
+    app.screen = screen;
+    let c = &mut app.chat;
+    (c.input, c.cursor, c.images, c.suggestion) = (typed, cursor, images, suggestion);
+    cmds.push(super::chat::open_draft(app));
+    cmds
+}
+
 /// The person names a new channel herself: `/canal nuevo ` in the message line.
 fn ask_new_channel(app: &mut App) -> Vec<Cmd> {
     // As any change of conversation, it waits (`busy` says why).

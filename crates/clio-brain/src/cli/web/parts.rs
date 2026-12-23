@@ -18,7 +18,8 @@ use super::super::skills::{self, Kind};
 use super::super::tui::ask::Part;
 use super::super::tui::sanitize;
 use super::super::{
-    Res, away, mcp_login, mcp_servers, now_ms, pending, round, services, tasks, vault, wakes,
+    Res, away, mcp_login, mcp_servers, now_ms, pending, round, services, suggestions, tasks, vault,
+    wakes,
 };
 
 /// What runs on a worker while the page asks how it goes: a sign-in, a round, a service's run.
@@ -743,8 +744,10 @@ fn service_run(live: &Live, d: &Dirs, n: &str) -> Out {
 // ---- the board (S-89) --------------------------------------------------------------------------
 
 /// `GET /api/tasks` (the open ones; `?all=1` is not offered: the page shows the board) and
-/// `POST /api/tasks/:id/{done,cancel}`, which close a task as `clio tasks` does. `None`: not one
-/// of them.
+/// `POST /api/tasks/:id/{done,cancel}`, which close a task as `clio tasks` does; and Clio's ideas
+/// (S-85), `POST /api/tasks/ideas/:id/{start,started,hide}`, as the chat's `/start` and `/hide`:
+/// `start` gives the text for the message box of its channel and changes nothing, `started` is told
+/// once the person sent it. `None`: not one of them.
 pub(crate) fn tasks_route(d: &Dirs, method: &str, path: &str, query: &str) -> Option<Out> {
     let rest = path
         .strip_prefix("/api/tasks")
@@ -772,7 +775,7 @@ pub(crate) fn tasks_route(d: &Dirs, method: &str, path: &str, query: &str) -> Op
                     .map(tasks::json_of)
                     .collect::<Vec<_>>(),
                 // Clio's ideas (S-85): not tasks until the person starts one.
-                "suggestions": super::super::suggestions::open(d).iter().map(|s| json!({
+                "suggestions": suggestions::open(d).iter().map(|s| json!({
                     "id": s.id,
                     "title": sanitize::line(&s.title),
                     "why": sanitize::line(&s.why),
@@ -781,6 +784,21 @@ pub(crate) fn tasks_route(d: &Dirs, method: &str, path: &str, query: &str) -> Op
         ),
         ([id, "done"], "POST") => said(tasks::close(d, id, true)),
         ([id, "cancel"], "POST") => said(tasks::close(d, id, false)),
+        (["ideas", id, "start"], "POST") => match suggestions::start(d, id) {
+            Ok((n, text)) => (
+                200,
+                json!({ "text": text, "channel": suggestions::channel(d, n) }),
+            ),
+            Err(e) => said(Err(e)),
+        },
+        (["ideas", id, "started"], "POST") => match id.parse() {
+            Ok(n) => {
+                suggestions::started(d, n);
+                said(Ok(String::new()))
+            }
+            Err(_) => not_found(),
+        },
+        (["ideas", id, "hide"], "POST") => said(suggestions::hide(d, id)),
         _ => not_found(),
     })
 }
