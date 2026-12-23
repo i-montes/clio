@@ -1085,3 +1085,332 @@ fn a_page_message_survives_the_death_of_its_turn() {
     );
     assert_eq!(state()["queue"], json!([]));
 }
+
+/// What a test of Clio's own turns needs in `r`: a HOME with the fake model, a judge, Pi, an open
+/// vault and doubles of the notifier (`notified`) and `systemd-run` (`scopes`); `cfg` changes the
+/// configuration. What must live as long as the test, and what the judge was sent.
+#[allow(clippy::type_complexity)]
+fn by_herself(
+    r: &Path,
+    model: &Value,
+    cfg: impl FnOnce(&mut Value),
+) -> (
+    FakeProvider,
+    Killed,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    for d in ["home", "run", "proj"] {
+        std::fs::create_dir(r.join(d)).unwrap();
+    }
+    std::fs::set_permissions(
+        r.join("run"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let home = r.join("home");
+    let provider = FakeProvider::start_with(r, &model.to_string(), Some(&decoy()), &["--log-body"]);
+    for (double, log) in [("notify-send", "notified"), ("systemd-run", "scopes")] {
+        let log = r.join(log);
+        script(
+            &r.join(double),
+            &format!("#!/bin/sh\necho \"$@\" >> {}\n", log.display()),
+        );
+    }
+    clio_ok(r, &["init"]);
+    let cfg_path = home.join(".config/clio/config.json");
+    let mut c: Value = serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    c["model"]["provider"] = json!("opencode-go");
+    c["model"]["model"] = json!("fm");
+    c["model"]["base_url"] = json!(provider.base_url);
+    c["round"]["every_hours"] = json!(0);
+    c["mode"] = json!("host");
+    let (jev, judged) = judge_seen();
+    c["jev"] = json!({"enabled": true, "memory": false, "tool_hints": false, "base_url": jev});
+    cfg(&mut c);
+    std::fs::write(&cfg_path, c.to_string()).unwrap();
+    let pi = home.join(".local/share/clio/pi");
+    std::fs::create_dir_all(&pi).unwrap();
+    let version = clio_brain::pi::install::pinned_version().unwrap();
+    std::os::unix::fs::symlink(repo().join("adapters/pi"), pi.join(version)).unwrap();
+    let vault = vault(&home, &r.join("run"));
+    (provider, vault, judged)
+}
+
+/// `clio args` in `r` with the `systemd-run` double, which must end well: what it printed.
+fn clio_ok(r: &Path, args: &[&str]) -> String {
+    let o = clio_in(r, args)
+        .env("CLIO_SYSTEMD_RUN", r.join("systemd-run"))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "clio {args:?}: {}", printed(&o));
+    printed(&o)
+}
+
+/// What the double `log` was asked, `n` lines of it at least (it may be a moment late).
+fn asked_of(r: &Path, log: &str, n: usize) -> Vec<String> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let all: Vec<String> = std::fs::read_to_string(r.join(log))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        if all.len() >= n || std::time::Instant::now() > until {
+            return all;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// The last message of the person's side in each request the model got.
+fn asks(p: &FakeProvider) -> Vec<String> {
+    p.requests()
+        .iter()
+        .filter_map(|q| q["last_user"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Whether a test of Clio's own turns can run: Pi, and a debug build (a release one never reads
+/// `CLIO_SYSTEMD_RUN` and would start the machine's own).
+fn can(name: &str) -> bool {
+    if !cfg!(debug_assertions) {
+        eprintln!("SKIPPED {name}: the systemd-run double only exists in debug builds");
+        return false;
+    }
+    need(name, true).is_some()
+}
+
+// S-92: a channel with a purpose that nobody has written in begins by itself: `run-due` starts it
+// in a scope of its own, and of two runs at once one gives it ONE turn, in the channel's first
+// session, with Clio's fixed request and the channel's purpose as data the judge read. What it
+// sends or deletes is set aside with bypass on (`away.keeps` names no delete here), the page has its
+// events, and its spending is told apart. With `clio away off` nothing starts.
+#[test]
+fn a_new_channel_begins_by_itself_and_what_it_sends_waits() {
+    if !can("new_channel_begins") {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    let model = json!([
+        {"tool_calls": [
+            {"name": "bash", "arguments": {"reason": "contarlo", "command": "mail -s guion a@example.com"}},
+            {"name": "bash", "arguments": {"reason": "limpiar", "command": "rm -r notas"}},
+            {"name": "suggest", "arguments": {"reason": "proponer", "title": "Un guion sobre agentes",
+                "why": "es tu tema", "prompt": "Escribe el guion"}}
+        ]},
+        {"text": "Tres temas para esta semana.\nSigo con el primer guion."}
+    ]);
+    let (provider, _vault, judged) = by_herself(r, &model, |c| c["brief"] = json!({"at": ""}));
+    let clio = |args: &[&str]| clio_ok(r, args);
+    let data = r.join("home/.local/share/clio");
+    std::fs::create_dir(r.join("home/notas")).unwrap();
+    clio_toolhost::grant::bypass_on(&data.join("host")).unwrap();
+    clio(&[
+        "channels",
+        "new",
+        "Contenido",
+        "--purpose",
+        "guiones para YouTube",
+    ]);
+    clio(&["channels", "new", "Sin nada"]);
+
+    // Off, nothing starts; on, one run, the channel's.
+    clio(&["away", "off"]);
+    clio(&["services", "run-due"]);
+    let off = clio(&["away", "run", "contenido", "start"]);
+    assert!(off.contains("away: not run"), "{off}");
+    clio(&["away", "on"]);
+    assert!(!r.join("scopes").exists());
+    let said = clio(&["services", "run-due"]);
+    assert!(
+        said.contains("away: started the channel «Contenido»"),
+        "{said}"
+    );
+    let scopes = asked_of(r, "scopes", 1);
+    assert_eq!(scopes.len(), 1, "{scopes:?}");
+    assert!(
+        scopes[0].ends_with("away run contenido start"),
+        "{scopes:?}"
+    );
+
+    // Without the jail she has no commands: there what she sends and deletes is not looked at.
+    let jail = clio_node::Jail::detect().and_then(|j| j.probe().map(|_| ()));
+    if let Err(why) = &jail {
+        assert!(std::env::var_os("CLIO_REQUIRE_JAIL").is_none(), "{why}");
+        eprintln!("SKIPPED new_channel_begins, what it sends: {why}");
+    }
+    let spawn = || {
+        clio_in(r, &["away", "run", "contenido", "start"])
+            .env_remove("CLIO_JAIL")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let outs: Vec<String> = [spawn(), spawn()]
+        .into_iter()
+        .map(|c| printed(&c.wait_with_output().unwrap()))
+        .collect();
+    let done = if jail.is_ok() {
+        "away: done, 2 decisions"
+    } else {
+        "away: done"
+    };
+    let ran = outs.iter().filter(|o| o.contains(done)).count();
+    assert_eq!(ran, 1, "{outs:?}");
+    // A third, after, and `run-due` again: it never begins twice.
+    let third = clio(&["away", "run", "contenido", "start"]);
+    assert!(third.contains("away: not run"), "{third}");
+    let said = clio(&["services", "run-due"]);
+    assert!(!said.contains("away:"), "{said}");
+    let asked = asks(&provider);
+    let ask = clio_brain::pi::preprompt::START_ASK;
+    assert_eq!(asked.len(), 2, "one turn: its calls and its answer");
+    assert!(asked.iter().all(|a| a.contains(ask)), "{asked:#?}");
+    assert!(
+        asked[0].contains("purpose: guiones para YouTube"),
+        "{}",
+        asked[0]
+    );
+    let read = judged.lock().unwrap().join("\n");
+    assert!(read.contains("purpose: guiones para YouTube"), "{read}");
+    // Its session is the channel's, and nobody's mail went out: it waits, bypass on.
+    let v: Value = serde_json::from_str(&clio(&["pi", "sessions", "--json"])).unwrap();
+    assert_eq!(v["sessions"].as_array().unwrap().len(), 1, "{v:#}");
+    let id = v["sessions"][0]["id"].as_str().unwrap();
+    let meta = std::fs::read_to_string(data.join("runs").join(id).join("meta.json")).unwrap();
+    assert!(meta.contains("\"contenido\""), "{meta}");
+    let kept = clio_toolhost::pending::list(&data.join("host"));
+    use clio_toolhost::{ask::Class, grant::AWAY_KEPT, pending::State};
+    let mut set_aside: Vec<_> = kept
+        .iter()
+        .filter(|p| p.reason.as_deref() == Some(AWAY_KEPT) && p.state == State::Waiting)
+        .map(|p| p.class)
+        .collect();
+    set_aside.sort_by_key(|c| *c == Class::Send);
+    let both: &[Class] = if jail.is_ok() {
+        &[Class::Delete, Class::Send]
+    } else {
+        &[]
+    };
+    assert_eq!(set_aside, both, "{kept:#?}");
+    assert!(r.join("home/notas").exists());
+    let ideas = std::fs::read_to_string(data.join("suggestions.json")).unwrap();
+    assert!(ideas.contains("Un guion sobre agentes"), "{ideas}");
+    // The page saw it as it went, as no word of the person's.
+    let chat = data.join("web/chat");
+    let events = std::fs::read_to_string(chat.join("contenido.events.jsonl")).unwrap();
+    let kinds: Vec<Value> = events
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(kinds[0]["kind"], "turn_start", "{events}");
+    assert!(kinds[0].get("text").is_none(), "{events}");
+    assert_eq!(kinds.last().unwrap()["kind"], "turn_end", "{events}");
+    let state: Value =
+        serde_json::from_str(&std::fs::read_to_string(chat.join("contenido.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        (&state["page"], &state["word_ms"]),
+        (&json!(false), &json!(0))
+    );
+    let usage = clio(&["usage"]);
+    assert!(usage.contains("on her own"), "{usage}");
+}
+
+// S-92: a channel's first turn whose model failed before it did anything is taken again a while
+// later, in the session that try left: the channel is not taken for one the person opened.
+#[test]
+fn a_new_channel_whose_model_failed_begins_again() {
+    if !can("new_channel_model_failed") {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    let model = json!([{"status": 400, "body": "usage limit reached"}, {"text": "Tres temas."}]);
+    let (provider, _vault, _) = by_herself(r, &model, |c| c["brief"] = json!({"at": ""}));
+    let clio = |args: &[&str]| clio_ok(r, args);
+    let data = r.join("home/.local/share/clio");
+    let purpose = "guiones para YouTube";
+    clio(&["channels", "new", "Contenido", "--purpose", purpose]);
+    let begin = || clio(&["away", "run", "contenido", "start"]);
+    let failed = begin();
+    assert!(failed.contains("its model failed"), "{failed}");
+    assert!(begin().contains("nothing of hers is due"), "not at once");
+    // Its wait goes by.
+    let file = data.join("away/initiative.json");
+    let mut s: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    s["contenido"]["tried_ms"] = json!(1);
+    std::fs::write(&file, s.to_string()).unwrap();
+    let said = clio(&["services", "run-due"]);
+    assert!(said.contains("started the channel"), "{said}");
+    let done = begin();
+    assert!(done.contains("away: done"), "{done}");
+    let asked = asks(&provider);
+    assert_eq!(asked.len(), 2, "{asked:#?}");
+    assert!(asked[1].contains(&format!("purpose: {purpose}")));
+    let v: Value = serde_json::from_str(&clio(&["pi", "sessions", "--json"])).unwrap();
+    assert_eq!(v["sessions"].as_array().unwrap().len(), 1, "{v:#}");
+    assert!(begin().contains("nothing of hers is due"), "once");
+}
+
+// S-92: the summary of the day comes by itself at its time, once, in the person's main
+// conversation: Clio's fixed request, with what she already knows counted as data. The person is
+// told with fixed words on the page and, their last words being the terminal's, on the desktop.
+#[test]
+fn the_summary_of_the_day_comes_by_itself_and_is_told() {
+    if !can("summary_of_the_day") {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    let model = json!([{"text": "primera respuesta"}, {"text": "Buenos días.\nNada te espera."}]);
+    let o = Command::new("date").arg("+%H:%M").output().unwrap();
+    let now = String::from_utf8_lossy(&o.stdout).trim().to_owned();
+    let (provider, _vault, _judged) = by_herself(r, &model, |c| {
+        c["brief"] = json!({"at": now, "days": "mon-sun"});
+    });
+    let clio = |args: &[&str]| clio_ok(r, args);
+    clio(&["run", "--harness", "pi", "--host", "empieza la tarea"]);
+    let said = clio(&["services", "run-due"]);
+    assert!(
+        said.contains("away: started the summary of the day"),
+        "{said}"
+    );
+    let scopes = asked_of(r, "scopes", 1);
+    assert!(
+        scopes[0].ends_with("away run principal brief"),
+        "{scopes:?}"
+    );
+    let said = clio(&["away", "run", "principal", "brief"]);
+    assert!(said.contains("away: done"), "{said}");
+    let again = clio(&["away", "run", "principal", "brief"]);
+    assert!(again.contains("away: not run"), "{again}");
+    let said = clio(&["services", "run-due"]);
+    assert!(!said.contains("away:"), "{said}");
+    let asked = asks(&provider);
+    assert_eq!(asked.len(), 2, "{asked:#?}");
+    assert!(
+        asked[1].contains(clio_brain::pi::preprompt::BRIEF_ASK)
+            && asked[1].contains("waits for the person's yes: none"),
+        "{}",
+        asked[1]
+    );
+    let v: Value = serde_json::from_str(&clio(&["pi", "sessions", "--json"])).unwrap();
+    assert_eq!(v["sessions"].as_array().unwrap().len(), 1, "{v:#}");
+    let words = "Good morning: your summary is ready";
+    let left: Vec<String> = std::fs::read_dir(r.join("home/.local/share/clio/web/push/new"))
+        .unwrap()
+        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(
+        left[0].contains(words) && left[0].contains("\"principal\""),
+        "{left:?}"
+    );
+    assert_eq!(
+        asked_of(r, "notified", 1),
+        [format!("-a Clio -- Clio {words}")]
+    );
+}

@@ -679,7 +679,7 @@ fn near_edges_come_with_a_model() {
         tailnet: None,
         proc: super::super::tailnet::PROC,
         stop: Arc::default(),
-        turn: |_, _| Ok(()),
+        turn: |_, _, _| Ok(()),
         push: |_, _| Err("no push in tests".into()),
     };
     let dd = d.clone();

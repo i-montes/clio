@@ -277,6 +277,8 @@ pub struct LocalSource {
     /// The page's turn (`clio away web`): run as an away one, but the person is at the page, so
     /// its tool host is not `--away`.
     web: bool,
+    /// A turn Clio begins herself (S-92): `away`, what deletes waits too, its spending told apart.
+    initiative: bool,
     /// `clio close-session`: it opens a conversation only to save its summary, so it takes no
     /// notices, asks away for nothing and touches no turn mark.
     closing: bool,
@@ -301,6 +303,7 @@ impl LocalSource {
             agent: None,
             away: false,
             web: false,
+            initiative: false,
             closing: false,
         }
     }
@@ -335,6 +338,14 @@ impl LocalSource {
     pub fn web(self) -> Self {
         let mut s = self.away();
         s.web = true;
+        s
+    }
+
+    /// A turn Clio begins herself (S-92): `away`, what deletes waits too, its spending told apart.
+    #[must_use]
+    pub fn initiative(self) -> Self {
+        let mut s = self.away();
+        s.initiative = true;
         s
     }
 
@@ -424,6 +435,8 @@ impl LocalSource {
             "service"
         } else if self.round {
             "round"
+        } else if self.initiative {
+            "initiative"
         } else if self.nobody() {
             "away"
         } else if self.presentation || self.web {
@@ -696,6 +709,13 @@ impl SessionSource for LocalSource {
         };
         if let Some(m) = model {
             cfg.model.model = m;
+        }
+        // Nobody asked for this turn: what sends, spends or deletes waits, whatever else the
+        // person's `away.keeps` names (S-92).
+        if self.initiative {
+            cfg.away
+                .keeps
+                .extend(["send", "spend", "delete"].map(String::from));
         }
         // No memories in front of an agent service's message either.
         if self.agent.is_some() {

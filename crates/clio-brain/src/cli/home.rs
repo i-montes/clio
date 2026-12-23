@@ -322,6 +322,8 @@ pub struct Config {
     #[serde(default)]
     pub away: AwayCfg,
     #[serde(default)]
+    pub brief: BriefCfg,
+    #[serde(default)]
     pub subagent: SubagentCfg,
     #[serde(default)]
     pub skills: SkillsCfg,
@@ -448,6 +450,48 @@ impl Default for RoundCfg {
 /// turned it off). No config to read: no.
 pub fn connectors_read(d: &Dirs) -> bool {
     Config::load(d).is_ok_and(|c| c.round.connectors)
+}
+
+/// The good-morning summary (`away::initiative`, S-92).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BriefCfg {
+    /// Its local time (`HH:MM`); empty: no summary.
+    #[serde(default = "brief_at")]
+    pub at: String,
+    /// One of `BRIEF_DAYS`.
+    #[serde(default = "brief_days")]
+    pub days: String,
+}
+
+/// The days of the summary: Monday to Friday, or every day.
+pub const BRIEF_DAYS: &[&str] = &["mon-fri", "mon-sun"];
+
+fn brief_at() -> String {
+    "08:00".into()
+}
+fn brief_days() -> String {
+    BRIEF_DAYS[0].into()
+}
+
+impl BriefCfg {
+    /// As `RoundCfg::clamp`: a time or days that do not read are the default ones.
+    fn clamp(&mut self) {
+        if !self.at.trim().is_empty() && clio_toolhost::services::at_minutes(&self.at).is_none() {
+            self.at = brief_at();
+        }
+        if !BRIEF_DAYS.contains(&self.days.as_str()) {
+            self.days = brief_days();
+        }
+    }
+}
+
+impl Default for BriefCfg {
+    fn default() -> Self {
+        Self {
+            at: brief_at(),
+            days: brief_days(),
+        }
+    }
 }
 
 /// A conversation Clio carries on while nobody is at the chat (`away`, S-81).
@@ -804,6 +848,7 @@ impl Config {
             approvals: ApprovalsCfg::default(),
             round: RoundCfg::default(),
             away: AwayCfg::default(),
+            brief: BriefCfg::default(),
             subagent: SubagentCfg::default(),
             skills: SkillsCfg::default(),
             web: WebCfg::default(),
@@ -839,6 +884,7 @@ impl Config {
         self.review.clamp();
         self.round.clamp();
         self.away.clamp();
+        self.brief.clamp();
         self.subagent.clamp();
         self.web.clamp();
         Ok(self)

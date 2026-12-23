@@ -6,6 +6,7 @@ mod delicate;
 mod memory;
 mod open;
 mod tailnet;
+mod voice;
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -146,7 +147,7 @@ fn start_with(d: &Dirs, ttl: Duration) -> Running {
         tailnet: None,
         proc: super::tailnet::PROC,
         stop: Arc::default(),
-        turn: |_, _| Ok(()),
+        turn: |_, _, _| Ok(()),
         push: |_, _| Err("no push in tests".into()),
     };
     let d = d.clone();

@@ -76,7 +76,7 @@ fn find(home: &Path, name: &str) -> Option<PathBuf> {
 }
 
 /// Standard base64, padded, and nothing else.
-fn decode(text: &str) -> Option<Vec<u8>> {
+pub(super) fn decode(text: &str) -> Option<Vec<u8>> {
     let b = text.as_bytes();
     if !b.len().is_multiple_of(4) {
         return None;

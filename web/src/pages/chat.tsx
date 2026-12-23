@@ -11,6 +11,8 @@ import { AttachedRow, SentFiles, useAttached } from "../components/attach";
 import { colorClass, colorOf } from "../components/channel-style";
 import { focus, press } from "../components/design";
 import { OptionsSheet } from "../components/options";
+import { useDictation } from "../components/voice/dictation";
+import { MicButton, MicDialog, MicPanel } from "../components/voice/mic";
 import { toast } from "../components/ui/toast";
 import { useT } from "../i18n";
 import { apply, current, type Draft, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, type Page, retried, settled } from "../lib/chat";
@@ -134,9 +136,12 @@ function Conversation({ channel }: { channel: string }) {
   const { files, setFiles, add, remove } = useAttached(channel);
   const [over, setOver] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
+  const writing = useRef<HTMLTextAreaElement>(null);
+  const voice = useDictation(writing);
   const names = files.flatMap((f) => f.name ?? []);
-  // All of them up: one still going, or refused, holds the message until it ends or is taken out.
-  const can = names.length === files.length && (!!draft.text.trim() || names.length > 0);
+  // All of them up: one still going, or refused, holds the message until it ends or is taken out;
+  // so does a dictation.
+  const can = !voice.busy && names.length === files.length && (!!draft.text.trim() || names.length > 0);
   const box = useRef<HTMLDivElement>(null);
   // Whether the conversation follows its end, and where it was scrolled to.
   const stick = useRef(true);
@@ -423,6 +428,7 @@ function Conversation({ channel }: { channel: string }) {
           )}
         >
           <AttachedRow files={files} onRemove={remove} />
+          <MicPanel v={voice} />
           <div className="flex items-end gap-1">
             <button
               type="button"
@@ -434,6 +440,7 @@ function Conversation({ channel }: { channel: string }) {
               <Paperclip className="size-[18px]" strokeWidth={1.7} />
             </button>
             <textarea
+              ref={writing}
               aria-label={t.write}
               placeholder={over ? t.files.drop : t.write}
               rows={1}
@@ -462,6 +469,7 @@ function Conversation({ channel }: { channel: string }) {
             >
               <SlidersHorizontal className="size-[18px]" strokeWidth={1.7} />
             </button>
+            <MicButton v={voice} />
             {running ? (
               <button
                 type="button"
@@ -491,6 +499,7 @@ function Conversation({ channel }: { channel: string }) {
         </div>
       </form>
       <OptionsSheet open={options} onClose={() => setOptions(false)} />
+      <MicDialog v={voice} />
     </div>
   );
 }

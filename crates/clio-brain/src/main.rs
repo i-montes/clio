@@ -390,7 +390,7 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
         "away" => cli::away::cmd(&dirs, &args.rest()?)?,
         "wakes" => cli::wakes::cmd(&dirs, &args.rest()?)?,
         "tasks" => cli::tasks::cmd(&dirs, &args.rest()?)?,
-        "channels" => cli::channels::cmd(&dirs, &args.rest()?)?,
+        "channels" => cli::channels::cmd(&dirs, &args.into_raw())?,
         // Its own words (Claude Code's and Codex's options, `--` before a package's command).
         "mcp" => cli::mcp_servers::cmd(&dirs, &args.into_raw())?,
         "setup" => {

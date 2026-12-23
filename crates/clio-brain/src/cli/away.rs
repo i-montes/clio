@@ -20,6 +20,9 @@
 //! - **News** (S-84): under bypass, `clio away run <run> news` acts on the round's findings in the
 //!   conversation `clio` would reopen: taken after `ready`, given as outside text after `NEWS_ASK`,
 //!   and given back when no turn acted on them (a judge's no, at most `MAX_TRIES` times).
+//! - **Her own initiative** (S-92): `clio away run <channel> start` begins a channel nobody has
+//!   written in, `further` goes on in one she does not write in, and `clio away run principal brief`
+//!   gives the good-morning summary (`initiative`).
 //! - **Trace**: `<data>/away/log.json` (the last `KEPT` runs) and a notice in
 //!   `<data>/away/notices.json`, shown once when a chat opens.
 
@@ -45,6 +48,8 @@ use super::services::{self, Notice};
 use super::tui::{onward, sanitize, todo};
 use super::words::pick;
 use super::{Res, io_err, mkdir_private, now_ms, round, turn_mark, write_private};
+
+pub(crate) mod initiative;
 
 /// Runs kept in the record.
 const KEPT: usize = 50;
@@ -87,6 +92,12 @@ pub enum AwayWhy {
     Read,
     /// The person's messages from the page (`clio away web <channel>`): her words, not Clio's.
     Web,
+    /// The first turn of a channel nobody has written in (`initiative`, S-92).
+    Start,
+    /// The daily turn of a channel the person does not write in (`initiative`).
+    Further,
+    /// The good-morning summary, in `principal` (`initiative`).
+    Brief,
 }
 
 impl AwayWhy {
@@ -97,8 +108,11 @@ impl AwayWhy {
             ["resume"] => Ok(Self::Resume),
             ["news"] => Ok(Self::News),
             [READ] => Ok(Self::Read),
+            ["start"] => Ok(Self::Start),
+            ["further"] => Ok(Self::Further),
+            ["brief"] => Ok(Self::Brief),
             ["wake", id] if valid_id(id) => Ok(Self::Wake((*id).to_owned())),
-            _ => Err("usage: clio away run <run> resume | wake <id> | news | read".into()),
+            _ => Err("usage: clio away run <run> resume | wake <id> | news | read · clio away run <channel> start | further | brief".into()),
         }
     }
 
@@ -109,6 +123,9 @@ impl AwayWhy {
             Self::News => vec!["news"],
             Self::Read => vec![READ],
             Self::Web => vec!["web"],
+            Self::Start => vec!["start"],
+            Self::Further => vec!["further"],
+            Self::Brief => vec!["brief"],
         }
     }
 
@@ -343,6 +360,9 @@ pub fn wakes_dir(d: &Dirs) -> PathBuf {
     d.data.join("wakes")
 }
 
+/// Why Clio does not go on by herself in a conversation until the person does something there.
+const FLAGGED: &str = "the judge flagged this conversation";
+const HALTED: &str = "a limit stopped its last turn: it waits for you";
 /// Why Clio does not go on by herself in an `unjudged` conversation.
 const UNREAD: &str = "the judge did not answer for text this conversation read";
 
@@ -372,10 +392,10 @@ fn ready_for(d: &Dirs, run: &str, web: bool) -> Result<(), String> {
     // (S-72), not her conversation.
     let m = super::pending::marks_of(d, run);
     if !web && (m.late || m.suspect) {
-        return Err("the judge flagged this conversation".into());
+        return Err(FLAGGED.into());
     }
     if !web && dir.join(STOPPED).exists() {
-        return Err("a limit stopped its last turn: it waits for you".into());
+        return Err(HALTED.into());
     }
     let key = round::key_ready(d, &cfg);
     if !web && m.silent {
@@ -841,12 +861,15 @@ fn run_with(
     }
     if waiting > 0 {
         text.push_str(&format!(" · {waiting} decisions wait for you"));
-        notify(
-            d,
-            run,
-            c.notify.as_deref(),
-            super::words::pick("Clio: hay decisiones que te esperan", WAITS),
-        );
+        // The summary's own notice says it all at once.
+        if *why != AwayWhy::Brief {
+            notify(
+                d,
+                run,
+                c.notify.as_deref(),
+                super::words::pick("Clio: hay decisiones que te esperan", WAITS),
+            );
+        }
     }
     // The page's turn is on the page: no notice for the next chat.
     if !web {
@@ -991,7 +1014,14 @@ fn go(
         };
         if sum.text.trim().is_empty() && !sum.errors.is_empty() {
             let e = clio_brain::pi::round::cap(&sum.errors.join("; "), 300);
-            let carries = matches!(why, AwayWhy::Wake(_) | AwayWhy::News);
+            let carries = matches!(
+                why,
+                AwayWhy::Wake(_)
+                    | AwayWhy::News
+                    | AwayWhy::Start
+                    | AwayWhy::Further
+                    | AwayWhy::Brief
+            );
             break if turns == 1 && carries && unanswered(&sum) {
                 Outcome::NotRun(format!("its model failed: {e}"))
             } else {
@@ -1123,7 +1153,7 @@ fn read_log(d: &Dirs) -> Vec<AwayRun> {
 }
 
 /// What a person's chat tells once, the first time it opens after away became always on.
-pub const TOLD_LINE: &str = "Clio now goes on by herself in your conversation when you are not at the chat: with bypass and the judge on, she resumes a turn a restart cut, runs the wakes she set for herself and acts on what her round found. What sends something out or spends money always waits for you. clio away off turns it off.";
+pub const TOLD_LINE: &str = "Clio now goes on by herself in your conversation when you are not at the chat: with the judge on, she begins your new channels, goes on in them and says good morning with a summary, and with bypass too she resumes a turn a restart cut, runs the wakes she set for herself and acts on what her round found. What sends something out or spends money always waits for you. clio away off turns it off.";
 /// In `<data>/away/`: `TOLD_LINE` was shown.
 const TOLD: &str = "told";
 
@@ -1541,6 +1571,19 @@ fn read_due(
     if news_now(d, now_ms) > 0 && super::pending::bypass_now(d).is_some() {
         runs.extend(super::chat::local::last_run(d));
     }
+    read_first(d, systemd_run, exe, now_ms, runs, ready)
+}
+
+/// The run that only reads, started for the first of `runs` that waits for nothing else, has no chat
+/// at it and was last read `READ_EVERY_MS` ago.
+fn read_first(
+    d: &Dirs,
+    systemd_run: &Path,
+    exe: &Path,
+    now_ms: i64,
+    runs: Vec<String>,
+    ready: &dyn Fn(&str) -> Result<(), String>,
+) -> Vec<String> {
     let last = tries(d);
     let Some(run) = runs.into_iter().find(|r| {
         unread(d, r)
@@ -1801,9 +1844,15 @@ pub fn chat_news(
 }
 
 /// What `run-due` does about Clio going on by herself: the turns a restart cut, then the wakes
-/// that are due, then the round's news, never two runs in one pass.
+/// that are due, then the round's news, then the turns she begins herself, never two runs in one
+/// pass.
 pub fn due(d: &Dirs, systemd_run: Option<&Path>, exe: &Path, now_ms: i64) -> Vec<String> {
-    due_with(d, systemd_run, exe, now_ms, &|run| ready(d, run))
+    let mut out = due_with(d, systemd_run, exe, now_ms, &|run| ready(d, run));
+    // Each line so far is a run this pass started, or tried to: her own turns wait for the next.
+    if let Some(tool) = systemd_run.filter(|_| out.is_empty()) {
+        out = initiative::due(d, tool, exe, now_ms);
+    }
+    out
 }
 
 /// `clio away run <run> wake <id>`.
@@ -2215,8 +2264,9 @@ pub(crate) fn cut(d: &Dirs, run: &str) -> Res<()> {
     write_private(&d.runs.join(run).join(CUT), b"")
 }
 
-/// Starts `clio away web <key>` apart, as `start` starts a run (the page's server, `web::chat`).
-pub(crate) fn start_web(d: &Dirs, key: &str) -> Res<()> {
+/// Starts `clio away web <key>` apart, or a channel's own turn (`why`), as `start` starts a run (the
+/// page's server, `web::chat`).
+pub(crate) fn start_apart(d: &Dirs, key: &str, why: &AwayWhy) -> Res<()> {
     let tool = super::outside::tool().ok_or_else(|| {
         crate::tr!(
             "no hay gestor de servicios que corra el turno aparte ({})",
@@ -2224,11 +2274,14 @@ pub(crate) fn start_web(d: &Dirs, key: &str) -> Res<()> {
             super::outside::MISSING
         )
     })?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    if *why != AwayWhy::Web {
+        return start(d, &tool, &exe, key, why);
+    }
     let max = Config::load(d)
         .map(|c| c.away)
         .unwrap_or_default()
         .max_seconds;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     super::outside::start_detached(
         &tool,
         Some(max.saturating_add(300)),
@@ -2452,7 +2505,7 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
         Some("run") => {
             let id = args
                 .get(1)
-                .ok_or("usage: clio away run <run> resume | wake <id> | news | read")?;
+                .ok_or("usage: clio away run <run> resume | wake <id> | news | read · clio away run <channel> start | further | brief")?;
             let why = AwayWhy::parse(&args[2..])?;
             let o = match &why {
                 AwayWhy::Resume => run(d, id, &why, None, RESUME_ASK, None)?,
@@ -2461,6 +2514,7 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
                 AwayWhy::Read => read_run(d, id)?,
                 // `parse` never gives it: the page's turn is `clio away web <channel>`.
                 AwayWhy::Web => return Err("usage: clio away web <channel>".into()),
+                AwayWhy::Start | AwayWhy::Further | AwayWhy::Brief => initiative::run(d, id, &why)?,
             };
             println!("away: {}", o.said());
             Ok(())
@@ -2474,8 +2528,8 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
             _ => Err("usage: clio away web <channel>".into()),
         },
         Some(other) => Err(crate::tr!(
-            "clio away: {other:?} desconocido (stop, off, on, run <run> resume | wake <id> | news | read)",
-            "clio away: unknown {other:?} (stop, off, on, run <run> resume | wake <id> | news | read)"
+            "clio away: {other:?} desconocido (stop, off, on, run <run> resume | wake <id> | news | read, run <channel> start | further | brief)",
+            "clio away: unknown {other:?} (stop, off, on, run <run> resume | wake <id> | news | read, run <channel> start | further | brief)"
         )),
     }
 }

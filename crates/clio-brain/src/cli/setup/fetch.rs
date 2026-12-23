@@ -9,6 +9,9 @@
 //! - The memory's model: the files and the ONNX runtime clio-memory pins (`clio_memory::setup`).
 //! - The judge (Temis): its files as clio-memory pins them (`TEMIS`), on that same runtime, where
 //!   one is published.
+//! - The page's voice model ([`voice_pin`]), when the person asks for it on the page: its files,
+//!   their SHA-256 pinned here. For a device that cannot run it, the same model and its engine for
+//!   this machine ([`voice_here_pin`]), the same way.
 //! - Clio's Chromium (for the catalog's Playwright server): Playwright's archive of the revision
 //!   `mcp/catalog.json` names, its SHA-256 pinned there for each platform.
 //!
@@ -50,6 +53,50 @@ const NODE_SUMS: [(&str, &str); 4] = [
 pub const MEMORY_VERSION: &str = "0.24.0";
 /// The SHA-256 of that release's `SHA256SUMS`, which lists each binary's.
 const MEMORY_SUMS_SHA256: &str = "8c646e5b0b5e33c9e8f74a1ddb628f0a6add76708694c3c7939786055797ed26";
+/// The page's voice model: Cohere Transcribe 2.0 Nano (Apache-2.0) in the 4-bit pack its engine
+/// reads (`web/src/vendor/cohere-nano`), at one commit of its Hugging Face repository.
+const VOICE_BASE: &str = "https://huggingface.co/vpalmisano/cohere-nano-web/resolve/ef09966f91aba07f3c0e4c0bb5f5165fca77e5ce";
+const VOICE_FILES: [(&str, &str, u64); 6] = [
+    (
+        "manifest.json",
+        "ebb71c7e7eddba6cf1dd3835c9a2e06d3089be261eae334140bfa5f874a509e6",
+        128_177,
+    ),
+    (
+        "tokenizer.json",
+        "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5",
+        1_816_684,
+    ),
+    (
+        "weights-000.bin",
+        "ac1be5d8da4007e26d31d79c07f5eb25e8690b0017c47c8ce1f3850074ac558a",
+        67_108_864,
+    ),
+    (
+        "weights-001.bin",
+        "ef3eb92f45bfb12a2372ac591217afc2f2ce2b643940895660b63c50b0d569fd",
+        67_108_864,
+    ),
+    (
+        "weights-002.bin",
+        "d43eceff5d1e012b5b1610862bd16628f74671c34fb5d928b1502a8e9f3c292b",
+        67_108_864,
+    ),
+    (
+        "weights-003.bin",
+        "c1e923b9b9316d99736b10dba47254fc13011a64cf24be508c87031a7842a9c9",
+        42_420_992,
+    ),
+];
+/// The same model for Clio's own machine (GGUF, 8 bits), at one commit too.
+const VOICE_HERE_MODEL: (&str, &str, &str, u64) = (
+    "https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/e6ea048e799a67d0d41085ccb48d72f34a6aaecb",
+    "cohere-transcribe-2-nano-q8_0.gguf",
+    "190d17c4cc5eb57cea55d4b8dae41ec1c033c6f7e8a7bd1efcd526d0cc4e9037",
+    504_498_240,
+);
+/// Its engine: CrispASR (MIT, on ggml), run in the jail alone.
+const CRISPASR: &str = "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.61";
 
 /// What went wrong, in a form the installer says in the person's language.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,6 +185,12 @@ pub struct Pins {
     /// Temis, the judge: on the model's runtime.
     #[serde(default)]
     pub judge: Option<ModelPin>,
+    /// The page's voice model: never installed by `clio setup`, only from the page.
+    #[serde(default)]
+    pub voice: Option<ModelPin>,
+    /// It for this machine, with its engine; the same.
+    #[serde(default)]
+    pub voice_here: Option<ModelPin>,
     /// Chromium: `version` is its revision.
     #[serde(default)]
     pub browser: Option<Archive>,
@@ -187,6 +240,8 @@ impl Pins {
             memory,
             model: Some(model_pin()),
             judge: judge_pin(),
+            voice: Some(voice_pin()),
+            voice_here: voice_here_pin(),
             browser,
         }
     }
@@ -219,6 +274,56 @@ fn model_pin() -> ModelPin {
 pub fn judge_pin() -> Option<ModelPin> {
     use clio_memory::setup::{TEMIS, runtime_here};
     (!runtime_here().is_empty()).then(|| pin_of(&TEMIS, true))
+}
+
+/// The page's voice model: files only, its engine is part of the page.
+fn voice_pin() -> ModelPin {
+    ModelPin {
+        dir: ".cache/clio-models/cohere-transcribe-2-nano-g128".into(),
+        files: VOICE_FILES
+            .iter()
+            .map(|(name, sha256, size)| ModelFile {
+                url: format!("{VOICE_BASE}/{name}"),
+                name: (*name).into(),
+                sha256: (*sha256).into(),
+                size: *size,
+            })
+            .collect(),
+        runtime_dir: String::new(),
+        runtime: Vec::new(),
+    }
+}
+
+/// The page's voice model for this machine, with its engine. Linux only: its jail is the one it
+/// was tried in.
+fn voice_here_pin() -> Option<ModelPin> {
+    let (os, sha256) = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => (
+            "linux-x86_64",
+            "f1ada06d9b60820d5367df9b1b4f53aca3197000c2228821a9faa93cc8de474b",
+        ),
+        ("linux", "aarch64") => (
+            "linux-arm64",
+            "fb5bf3d8f1e7f31d6975a41fb6d03a27859d27018e195eee296d90b182ffa00c",
+        ),
+        _ => return None,
+    };
+    let (base, name, sum, size) = VOICE_HERE_MODEL;
+    Some(ModelPin {
+        dir: ".cache/clio-models/cohere-transcribe-2-nano-q8".into(),
+        files: vec![ModelFile {
+            url: format!("{base}/{name}"),
+            name: name.into(),
+            sha256: sum.into(),
+            size,
+        }],
+        runtime_dir: ".cache/clio-models/crispasr".into(),
+        runtime: vec![Runtime {
+            url: format!("{CRISPASR}/crispasr-{os}.tar.gz"),
+            sha256: sha256.into(),
+            into: "0.8.61".into(),
+        }],
+    })
 }
 
 /// A model clio-memory pins, with this system's runtime when it needs one.
