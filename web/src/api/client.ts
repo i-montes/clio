@@ -1,6 +1,7 @@
 import useSWR, { SWRConfig, type SWRConfiguration, type SWRResponse } from "swr";
 import type { z } from "zod";
 
+import { say } from "../i18n";
 import { ask } from "../lib/ask";
 import { useSession } from "../store/ui";
 import { ConfigSchema, StateSchema } from "./schemas";
@@ -41,7 +42,7 @@ export const reads: SWRConfiguration = {
   },
 };
 
-const silent = () => new ApiError(0, "clio web is not running");
+const silent = () => new ApiError(0, say().error.silent);
 
 function parse(text: string): unknown {
   try {

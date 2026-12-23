@@ -5,7 +5,7 @@ import useSWR from "swr";
 import { imageOf, upload } from "../api/channels";
 import { fill, useT } from "../i18n";
 import { cn } from "../lib/utils";
-import { focus } from "./design";
+import { focus, press } from "./design";
 import { toast } from "./ui/toast";
 
 /** What the server takes: files in a message, and each one's bytes. */
@@ -20,8 +20,16 @@ const SIDE = 2560;
 
 const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
 
-/** A file of the message being written: going up, kept (`name`), or refused (`error`). */
-export type Attached = { id: number; label: string; preview?: string; part: number; name?: string; error?: string };
+/** A file of the message being written: going up, kept (`name`), or not (`error`, and `retry` when it may go again). */
+export type Attached = {
+  id: number;
+  label: string;
+  preview?: string;
+  part: number;
+  name?: string;
+  error?: string;
+  retry?: () => void;
+};
 
 /** `file` as it goes up: a photo too heavy for the model, or in a type it does not see (an
  * iPhone's HEIC), as a JPEG. One this browser cannot read goes as it is. */
@@ -71,15 +79,25 @@ export function useAttached(channel: string) {
   const set = (id: number, more: Partial<Attached>) =>
     setFiles((fs) => fs.map((f) => (f.id === id ? { ...f, ...more } : f)));
 
+  function go(id: number, file: File) {
+    const c = new AbortController();
+    going.current.set(id, c);
+    void one(id, file, c.signal);
+  }
+
   const one = async (id: number, file: File, signal: AbortSignal) => {
     try {
       const { blob, name } = await fit(file);
       signal.throwIfAborted();
-      if (blob.size > MAX_FILE) throw new Error(fill(t.tooBig, { n: String(MAX_FILE >> 20) }));
+      if (blob.size > MAX_FILE) return set(id, { error: fill(t.tooBig, { n: String(MAX_FILE >> 20) }) });
       if (SEEN.includes(blob.type)) set(id, { preview: await dataUrl(blob) });
       set(id, { name: await upload(channel, blob, name, (part) => set(id, { part }), signal), part: 1 });
     } catch (e) {
-      if (!signal.aborted) set(id, { error: e instanceof Error ? e.message : String(e) });
+      const retry = () => {
+        set(id, { error: undefined, retry: undefined, part: 0 });
+        go(id, file);
+      };
+      if (!signal.aborted) set(id, { error: e instanceof Error ? e.message : String(e), retry });
     } finally {
       going.current.delete(id);
     }
@@ -91,11 +109,7 @@ export function useAttached(channel: string) {
     if (all.length > room) toast({ kind: "error", title: fill(t.tooMany, { n: String(MAX_FILES) }) });
     const fresh = all.slice(0, room).map((file) => ({ id: next.current++, file }));
     setFiles((fs) => [...fs, ...fresh.map(({ id, file }) => ({ id, label: file.name, part: 0 }))]);
-    for (const { id, file } of fresh) {
-      const c = new AbortController();
-      going.current.set(id, c);
-      void one(id, file, c.signal);
-    }
+    for (const { id, file } of fresh) go(id, file);
   };
 
   const remove = (id: number) => {
@@ -108,7 +122,8 @@ export function useAttached(channel: string) {
 
 /** The files of the message being written, over the box. */
 export function AttachedRow({ files, onRemove }: { files: Attached[]; onRemove: (id: number) => void }) {
-  const t = useT().web.files;
+  const words = useT();
+  const t = words.web.files;
   if (!files.length) return null;
   return (
     <ul className="mb-2 flex gap-2 overflow-x-auto pt-1.5 pr-1.5 [scrollbar-width:none]">
@@ -116,9 +131,9 @@ export function AttachedRow({ files, onRemove }: { files: Attached[]; onRemove: 
         <li
           key={f.id}
           className={cn(
-            "relative flex h-14 max-w-52 shrink-0 items-center gap-2 rounded-xl border bg-soft text-xs",
+            "relative flex h-14 shrink-0 items-center gap-2 rounded-xl border bg-soft text-xs",
             f.preview ? "pr-5" : "pr-5 pl-3",
-            f.error && "border-seal",
+            f.error ? "max-w-72 border-seal" : "max-w-52",
           )}
         >
           {f.preview ? (
@@ -136,6 +151,16 @@ export function AttachedRow({ files, onRemove }: { files: Attached[]; onRemove: 
               {f.error ?? (f.name === undefined ? fill(t.going, { n: String(Math.round(f.part * 100)) }) : t.ready)}
             </span>
           </span>
+          {f.retry && (
+            <button
+              type="button"
+              aria-label={`${words.closed.retry}: ${f.label}`}
+              onClick={f.retry}
+              className={cn("shrink-0 rounded-lg border bg-card px-2 py-1.5 font-medium", press)}
+            >
+              {words.closed.retry}
+            </button>
+          )}
           <button
             type="button"
             aria-label={fill(t.remove, { name: f.label })}

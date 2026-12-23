@@ -276,6 +276,7 @@ const es = {
       drop: "Suelta aquí los archivos",
       going: "Subiendo {n} %",
       ready: "Listo",
+      unreadable: "Este navegador no pudo leer el archivo",
       remove: "Quitar {name}",
       tooMany: "Un mensaje lleva hasta {n} archivos",
       tooBig: "Pasa de {n} MB",
@@ -389,7 +390,11 @@ const es = {
     entering: "Entrando…",
     refused: "Ese código ya no sirve: se usa una vez y durante 2 minutos. Vuelve a ejecutar clio web.",
   },
-  error: { title: "Algo no cuadra", body: "La respuesta de Clio no es la esperada:" },
+  error: {
+    title: "Algo no cuadra",
+    body: "La respuesta de Clio no es la esperada:",
+    silent: "Clio no respondió: se cortó la conexión o clio web no está corriendo.",
+  },
   broken: {
     title: "Esta parte de la página falló",
     body: "Puede que Clio se haya actualizado con la página abierta, o que se haya cortado la conexión. Al recargar llega la versión de ahora.",
@@ -1147,6 +1152,7 @@ const en: Words = {
       drop: "Drop the files here",
       going: "Uploading {n}%",
       ready: "Ready",
+      unreadable: "This browser could not read the file",
       remove: "Remove {name}",
       tooMany: "A message carries up to {n} files",
       tooBig: "Over {n} MB",
@@ -1260,7 +1266,11 @@ const en: Words = {
     entering: "Coming in…",
     refused: "That code no longer works: it is good once and for 2 minutes. Run clio web again.",
   },
-  error: { title: "Something does not fit", body: "Clio's answer is not what the page expects:" },
+  error: {
+    title: "Something does not fit",
+    body: "Clio's answer is not what the page expects:",
+    silent: "Clio did not answer: the connection was cut or clio web is not running.",
+  },
   broken: {
     title: "This part of the page failed",
     body: "Clio may have been updated with the page open, or the connection was cut. Reloading brings the current version.",
@@ -1745,6 +1755,9 @@ const words = { es, en };
 export function useT(): Words {
   return words[useUi((s) => s.lang)];
 }
+
+/** The same outside a component. */
+export const say = (): Words => words[useUi.getState().lang];
 
 /** `text` with `{name}` replaced by `values.name`. */
 export function fill(text: string, values: Record<string, string>): string {

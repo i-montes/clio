@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { say } from "../i18n";
 import { api, ApiError, useLive } from "./client";
 import {
   ChannelsSchema,
@@ -66,7 +67,7 @@ const base64 = (b: Blob) =>
   new Promise<string>((ok, no) => {
     const r = new FileReader();
     r.onload = () => ok(String(r.result).replace(/^[^,]*,?/, ""));
-    r.onerror = () => no(r.error ?? new Error("the file cannot be read"));
+    r.onerror = () => no(new Error(say().web.files.unreadable));
     r.readAsDataURL(b);
   });
 
