@@ -1645,9 +1645,9 @@ fn history_page(d: &Dirs, file: String, before: Option<usize>) -> app::Page {
 /// Renews the open session of chat `seq` (`Cmd::Rotate`): the same conversation goes on in a new
 /// session (`Target::Next`) that carries what `carry::carry` gives; the old one closes as when
 /// the person leaves it (its summary is handed to `clio close-session`) and keeps its marks, its
-/// run and what waits in it. Its waiting wakes go along, but after a late flag. Nothing changes
-/// while something of the old one waits for the person (`NOT_NOW`), but after a late flag, which
-/// leaves that in `clio pending`; nor if the chat moved on meanwhile.
+/// run and what waits in it. Its waiting wakes go along (`LocalSource::open`), but after a late
+/// flag. Nothing changes while something of the old one waits for the person (`NOT_NOW`), but
+/// after a late flag, which leaves that in `clio pending`; nor if the chat moved on meanwhile.
 fn rotate_session(
     d: &Dirs,
     sources: &[Box<dyn SessionSource>],
@@ -1707,19 +1707,6 @@ fn rotate_session(
     });
     info.notes
         .insert(0, app::rotated_note(why, connector, &model, &old_id));
-    if !late
-        && let Err(e) = clio_toolhost::wakes::rebind(
-            &super::away::wakes_dir(d),
-            &old_id,
-            &opened.id,
-            &opened.id,
-        )
-    {
-        info.notes.push(crate::tr!(
-            "los despertares se quedaron en la sesión anterior: {e}",
-            "the wakes stayed with the earlier session: {e}"
-        ));
-    }
     Ok(Box::new(info))
 }
 

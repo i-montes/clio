@@ -4,6 +4,8 @@
 
 use serde_json::Value;
 
+use crate::cli::tui::todo;
+
 /// Why Clio renews the session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Why {
@@ -58,7 +60,40 @@ pub fn carry(history: &[Value], why: Why, todo: &[String]) -> Vec<String> {
 /// Turns of the old session read for what a renewed one carries (`carry` keeps fewer).
 const READ_TURNS: usize = 12;
 
-/// `carry` of the session in Pi's `file`.
+/// The model's checklist, as its widget's lines, from its last `todo_write` in `history`: empty
+/// once every item is done.
+fn open_list(history: &[Value]) -> Vec<String> {
+    let last = history
+        .iter()
+        .rev()
+        .filter_map(|m| m["content"].as_array())
+        .flat_map(|c| c.iter().rev())
+        .find(|b| b["type"] == "toolCall" && b["name"] == "todo_write");
+    let items = last.and_then(|b| b["arguments"]["items"].as_array());
+    let lines: Vec<String> = items
+        .into_iter()
+        .flatten()
+        .map(|i| {
+            let mark = match i["status"].as_str() {
+                Some("done") => "[x]",
+                Some("in_progress") => "[>]",
+                _ => "[ ]",
+            };
+            format!("{mark} {}", i["text"].as_str().unwrap_or(""))
+        })
+        .collect();
+    if lines.iter().all(|l| l.starts_with("[x]")) {
+        return vec![];
+    }
+    // Cleaned and capped, as the widget's.
+    todo::plain(&todo::from_lines(&lines))
+        .iter()
+        .map(|l| l.trim().to_owned())
+        .collect()
+}
+
+/// `carry` of the session in Pi's `file`; with no `todo` on a screen (the page, a conversation
+/// just reopened), the open checklist is the file's.
 pub fn from_file(file: &str, why: Why, todo: &[String]) -> Result<Vec<String>, String> {
     let history: Vec<Value> =
         clio_brain::pi::sessions::read_history(std::path::Path::new(file), None, READ_TURNS)?
@@ -67,6 +102,9 @@ pub fn from_file(file: &str, why: Why, todo: &[String]) -> Result<Vec<String>, S
             .filter(|e| e["type"] == "message")
             .map(|mut e| e["message"].take())
             .collect();
+    if todo.is_empty() {
+        return Ok(carry(&history, why, &open_list(&history)));
+    }
     Ok(carry(&history, why, todo))
 }
 
@@ -155,6 +193,23 @@ mod tests {
                 .iter()
                 .any(|l| l.contains("checklist"))
         );
+    }
+
+    // With no list on a screen, the checklist carried is the last one written, while an item is open.
+    #[test]
+    fn the_open_list_is_the_last_one_written() {
+        let list = |items: Value| {
+            json!({"role": "assistant", "content": [{"type": "toolCall", "id": "c1",
+                "name": "todo_write", "arguments": {"items": items}}]})
+        };
+        let one = list(json!([{"text": "uno", "status": "in_progress"}]));
+        let two = list(json!([{"text": "uno", "status": "done"}, {"text": "d\nos"}]));
+        let done = list(json!([{"text": "uno", "status": "done"}]));
+        assert!(open_list(&[user("q"), clio("a")]).is_empty());
+        assert_eq!(open_list(&[one.clone(), clio("a")]), ["[>] uno"]);
+        assert_eq!(open_list(&[one.clone(), two]), ["[x] uno", "[ ] d os"]);
+        assert!(open_list(&[one.clone(), done]).is_empty());
+        assert!(open_list(&[one, list(json!([]))]).is_empty(), "closed");
     }
 
     // Each message is cut at 2 000 characters and the whole at 16 000, keeping the newest.
