@@ -51,6 +51,34 @@ impl MemoryPort for Judge {
     }
 }
 
+/// That judge, its flag an opinion (`jev.opinion`).
+struct Opinion(Arc<dyn MemoryPort>);
+
+impl MemoryPort for Opinion {
+    fn propose(&self, d: &ProposalDraft, s: &str, j: &Judging) -> Result<Proposed, String> {
+        self.0.propose(d, s, j)
+    }
+    fn search(&self, q: &str, n: usize) -> Result<Found, String> {
+        self.0.search(q, n)
+    }
+    fn get(&self, id: i64) -> Result<MemoryItem, String> {
+        self.0.get(id)
+    }
+    fn judge_on(&self) -> bool {
+        true
+    }
+    fn judge_opinion(&self) -> bool {
+        true
+    }
+    fn judge_text(&self, text: &str, source: &str) -> TextVerdict {
+        self.0.judge_text(text, source)
+    }
+}
+
+fn in_opinion(c: &mut Config) {
+    c.memory = c.memory.take().map(|m| Arc::new(Opinion(m)) as _);
+}
+
 struct Env {
     _t: TempDir,
     home: PathBuf,
@@ -1395,6 +1423,50 @@ fn under_bypass_the_judges_reading_adds_a_skill_or_refuses_it() {
         );
     }
     assert!(clio_toolhost::grant::Kind::Bypass.current(&st).is_some());
+}
+
+// S-68 S-72: with the judge's flag as an opinion a skill becomes no instructions of Clio's any
+// easier: one the judge flags is not stored nor added (one of the model's it does not answer for
+// is not stored either), under bypass too. What changes is that the conversation is not marked and
+// the window stays open.
+#[test]
+fn in_opinion_a_flagged_skill_is_still_refused_and_marks_nothing() {
+    let marks =
+        |e: &Env| std::fs::read_to_string(e.data.join("runs/r1/tainted.json")).unwrap_or_default();
+    let e = env_full(true, false, None, in_opinion);
+    let st = e.data.join("host");
+    clio_toolhost::grant::open(&st, 4, &["x1".into()]).unwrap();
+    clio_toolhost::grant::bypass_on(&st).unwrap();
+    let mut a = draft_args("hello");
+    a["files"][0]["content"] = Value::from(format!("echo hi # {FLAG}\n"));
+    let r = call(&e, "s", "skill_write", a);
+    assert!(!r.ok && r.content.contains("judge"), "{r:?}");
+    assert!(skills::drafts(&e.data.join("runs/r1")).is_empty());
+    let (repo, _) = publish(&source(&e));
+    let r = add(
+        &e,
+        "s",
+        json!({"source": repo, "reason": "the person asked"}),
+    );
+    assert!(
+        !r.ok && r.content.contains(clio_toolhost::grant::REFUSED_OPINION),
+        "{r:?}"
+    );
+    assert!(
+        clio_toolhost::pending::list(&st).is_empty(),
+        "none set aside"
+    );
+    assert!(!marks(&e).contains("suspect"), "{}", marks(&e));
+    assert!(clio_toolhost::grant::current(&st).is_some());
+    let silent = Judge {
+        flag: FLAG,
+        silent: true,
+        asked: Mutex::default(),
+    };
+    let e = env_full(true, false, Some(silent), in_opinion);
+    let r = call(&e, "s", "skill_write", draft_args("hello"));
+    assert!(!r.ok && r.content.contains("did not answer"), "{r:?}");
+    assert!(skills::drafts(&e.data.join("runs/r1")).is_empty());
 }
 
 // S-72 S-68: a skill every file of which the judge read clean, proposed in a conversation whose

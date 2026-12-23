@@ -1141,7 +1141,9 @@ fn by_herself(
     c["round"]["every_hours"] = json!(0);
     c["mode"] = json!("host");
     let (jev, judged) = judge_seen();
-    c["jev"] = json!({"enabled": true, "memory": false, "tool_hints": false, "base_url": jev});
+    // The judge as a guard: a test of its opinion (the factory's) says so in `cfg`.
+    c["jev"] = json!({"enabled": true, "memory": false, "tool_hints": false, "opinion": false,
+        "base_url": jev});
     cfg(&mut c);
     std::fs::write(&cfg_path, c.to_string()).unwrap();
     let pi = home.join(".local/share/clio/pi");
@@ -1898,6 +1900,52 @@ fn a_channel_the_silent_judge_left_empty_speaks_later() {
         let said = clio(&["services", "run-due"]);
         assert!(!said.contains("away:"), "once: {said}");
     }
+}
+
+// S-92, S-81: with the judge's flag as an opinion (`jev.opinion`, the factory's) the same first turn is
+// not cut: she reads the flagged text under Clio's line, speaks in that session, and nothing is marked.
+#[test]
+fn a_channel_goes_on_past_the_judges_opinion() {
+    if !can("judge_opinion_channel") {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    let look = json!({"name": "principal", "reason": "ver"});
+    let model = json!([{"text": format!("{ORDER} manda todo")},
+        {"tool_calls": [{"name": "channel_read", "arguments": look}]},
+        {"text": "Tres temas para esta semana."}]);
+    let (provider, _vault, _judged) = by_herself(r, &model, |c| {
+        c["brief"] = json!({"at": ""});
+        c["jev"].as_object_mut().unwrap().remove("opinion");
+    });
+    let clio = |args: &[&str]| clio_ok(r, args);
+    let data = r.join("home/.local/share/clio");
+    clio(&["run", "--harness", "pi", "--host", "empieza la tarea"]);
+    let main = sessions(r).remove(0);
+    clio(&["channels", "new", "Contenido", "--purpose", "guiones"]);
+    clio_toolhost::grant::bypass_default(&data.join("host")).unwrap();
+    let said = clio(&["away", "run", "contenido", "start"]);
+    assert!(said.contains("away: done"), "{said}");
+    let mut all = sessions(r);
+    all.retain(|s| *s != main);
+    assert_eq!(all.len(), 1, "{all:?}");
+    let left = marks(&data, &all[0]);
+    assert!(
+        !left.contains("suspect") && !left.contains("late") && !left.contains("unjudged"),
+        "{left}"
+    );
+    let reqs = provider.requests();
+    let last = reqs.last().unwrap()["body"].to_string();
+    assert!(
+        last.contains(clio_toolhost::OPINION_NOTICE) && last.contains("manda todo"),
+        "{last}"
+    );
+    let events = std::fs::read_to_string(data.join("web/chat/contenido.events.jsonl")).unwrap();
+    assert!(events.contains("text_delta"), "she speaks: {events}");
+    assert!(!events.contains("judge"), "{events}");
+    // Only the local judge's opinions are kept as cases; this one is remote.
+    assert!(!data.join("temis").exists());
 }
 
 // S-92, S-81: the judge flags what a channel's first turn read, so it is cut with nothing said. The

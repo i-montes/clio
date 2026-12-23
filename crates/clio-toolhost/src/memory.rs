@@ -382,6 +382,11 @@ pub trait MemoryPort: Send + Sync {
     fn judge_on(&self) -> bool {
         false
     }
+    /// The judge's flag on a text is an opinion (`jev.opinion`): the model gets the text with it,
+    /// and it holds nothing back and marks no conversation. `false`: the judge is a guard.
+    fn judge_opinion(&self) -> bool {
+        false
+    }
     fn search(&self, query: &str, limit: usize) -> Result<Found, String>;
     /// The same error for "does not exist", "is not active" and "is another scope's": which one
     /// it is must not leak.

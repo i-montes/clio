@@ -1336,7 +1336,7 @@ impl ToolHost {
                     (&req.tool, &draft.what),
                     "bypass/flagged",
                 );
-                Err(Held::Refuse(crate::grant::REFUSED_FLAGGED))
+                Err(Held::Refuse(self.refused_flagged()))
             }
             crate::TextVerdict::NoJudge | crate::TextVerdict::NoAnswer => {
                 Err(Held::Aside(crate::grant::HELD_SILENT))
@@ -1344,10 +1344,20 @@ impl ToolHost {
         }
     }
 
+    /// What the model is told of what the judge refused in the person's place.
+    pub(crate) fn refused_flagged(&self) -> &'static str {
+        if self.opinion() {
+            crate::grant::REFUSED_OPINION
+        } else {
+            crate::grant::REFUSED_FLAGGED
+        }
+    }
+
     /// The judge flagged an act of Clio's own (`(tool, what)` of conversation `(run, session)`):
     /// she acted on orders she read. The conversation is `suspect` and `late` (no text was
     /// withheld, so the person's yes does not end this; only a fresh session), the permission window
-    /// closes for every conversation, and the action log says so under `rule`.
+    /// closes for every conversation, and the action log says so under `rule`. As an opinion
+    /// (`opinion`) only the log says so.
     pub(crate) fn flagged(
         &self,
         state: &Path,
@@ -1355,9 +1365,11 @@ impl ToolHost {
         (tool, what): (&str, &str),
         rule: &str,
     ) {
-        self.mark(session, "suspect");
-        self.mark(session, crate::late::LATE);
-        self.close_window_flagged();
+        if !self.opinion() {
+            self.mark(session, "suspect");
+            self.mark(session, crate::late::LATE);
+            self.close_window_flagged();
+        }
         if let Err(e) = log_line(
             state, run, session, tool, what, false, "flagged", rule, None,
         ) {

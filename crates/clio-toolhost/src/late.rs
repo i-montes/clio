@@ -223,6 +223,14 @@ impl ToolHost {
     /// one, and is asked again after it; `None`: nothing is left to do until the bell rings.
     fn read_kept(&self) -> Option<Duration> {
         let port = self.memory.clone()?;
+        // An opinion holds nothing back: a mark left from when the judge was a guard ends unread.
+        if self.opinion() {
+            let _gate = lock(&self.late.gate);
+            if self.unjudged_anywhere() {
+                self.unmark(UNJUDGED);
+            }
+            return None;
+        }
         let dir = self.unjudged_dir();
         if !dir.is_dir() {
             return None;

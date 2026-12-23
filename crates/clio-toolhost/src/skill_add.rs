@@ -2105,9 +2105,11 @@ impl crate::ToolHost {
         // takes the flag path and none is set aside; one not judged waits for the person
         // (`UNCLEAN_KEPT`).
         if bypass && items.iter().any(|a| a["judge"] == "flagged") {
-            self.mark(&req.session, "suspect");
-            self.close_window_flagged();
-            return fail(crate::grant::REFUSED_FLAGGED);
+            if !self.opinion() {
+                self.mark(&req.session, "suspect");
+                self.close_window_flagged();
+            }
+            return fail(self.refused_flagged());
         }
         // Every file read clean: what bypass would add by itself were the conversation not marked.
         let all_clean = items.iter().all(|a| a["judge"] == "clean");

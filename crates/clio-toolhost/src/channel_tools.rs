@@ -324,14 +324,9 @@ impl ToolHost {
             }
         }
         // A conversation that read outside text may have been told what to write. With no judge
-        // to read it nothing is kept: `verdict_of` would say clean.
+        // to read it nothing is kept.
         if self.is_tainted(&req.session) {
-            let verdict = if self.memory.as_ref().is_some_and(|m| m.judge_on()) {
-                self.verdict_of(&texts.join("\n"), &req.tool)
-            } else {
-                TextVerdict::NoJudge
-            };
-            match verdict {
+            match self.verdict_own(&texts.join("\n"), &req.tool) {
                 TextVerdict::Clean => {}
                 TextVerdict::Injection => {
                     let what = format!("«{}»", one_line(&self.clean(name)));

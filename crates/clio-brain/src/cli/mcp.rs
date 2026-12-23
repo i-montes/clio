@@ -181,10 +181,11 @@ pub(super) fn judged(dirs: &Dirs, cfg: &Config, port: LinkPort) -> LinkPort {
     match (jev::client(dirs, &cfg.jev), vault_socket) {
         (Some(jev), Some(socket)) => {
             let vault = VaultClient::new(&socket).with_timeout(Duration::from_secs(2));
-            port.with_judge(Arc::new(MemoryJudge::new(
+            let judge = MemoryJudge::new(
                 jev,
                 Arc::new(move |t| vault.scrub(t).map_err(|e| e.to_string())),
-            )))
+            );
+            port.with_judge(Arc::new(jev::as_told(dirs, &cfg.jev, judge)))
         }
         _ => port,
     }

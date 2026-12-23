@@ -261,13 +261,8 @@ impl ToolHost {
         // A conversation that read outside text may have been told what to write.
         let mut why_fixed = None;
         if self.is_tainted(&req.session) {
-            // With no judge to read it the text cannot be let through: `verdict_of` would say clean.
-            let verdict = if self.memory.as_ref().is_some_and(|m| m.judge_on()) {
-                self.verdict_of(&text, "notify")
-            } else {
-                TextVerdict::NoJudge
-            };
-            match verdict {
+            // With no judge to read it the text cannot be let through.
+            match self.verdict_own(&text, "notify") {
                 TextVerdict::Clean => {}
                 TextVerdict::Injection => {
                     self.flagged(

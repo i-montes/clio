@@ -9,6 +9,7 @@
 //! cleaned by the vault (S-44). The text is the model's own words, maybe after reading something
 //! hostile: it is only ever the `state` of a closed question.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,10 @@ pub struct MemoryJudge {
     scrub: Scrub,
     /// The judge of this machine that `jev` asks, if it is one.
     local: Option<Arc<LocalJudge>>,
+    /// Its flag on a text is an opinion (`jev.opinion`).
+    opinion: bool,
+    /// Clio's data folder, to keep what it says of each text there as a case (`opinions`).
+    cases: Option<PathBuf>,
     /// When it last gave no answer about a text, and why.
     silent: Mutex<Option<(Instant, &'static str)>>,
 }
@@ -106,6 +111,8 @@ impl MemoryJudge {
             jev,
             scrub,
             local: None,
+            opinion: false,
+            cases: None,
             silent: Mutex::default(),
         }
     }
@@ -115,6 +122,19 @@ impl MemoryJudge {
     pub fn on(mut self, local: Option<Arc<LocalJudge>>) -> Self {
         self.local = local;
         self
+    }
+
+    /// Its flag on a text is an opinion: it holds nothing back (`MemoryPort::judge_opinion`).
+    /// `cases`: Clio's data folder, to keep there what this machine's judge says.
+    #[must_use]
+    pub fn in_opinion(mut self, cases: Option<PathBuf>) -> Self {
+        self.opinion = true;
+        self.cases = cases;
+        self
+    }
+
+    pub fn opinion(&self) -> bool {
+        self.opinion
     }
 
     fn silent(&self) -> std::sync::MutexGuard<'_, Option<(Instant, &'static str)>> {
@@ -248,10 +268,24 @@ impl MemoryJudge {
                 silent("the vault could not clean the text for it");
                 format!("the vault cannot clean the text: {e}")
             })?;
+        let asked = Instant::now();
         let a = match timeout {
             Some(t) => self.jev.ask_for(&state, &qs, t),
             None => self.jev.ask(&state, &qs),
         };
+        if let Some(data) = &self.cases {
+            let said = a.as_ref().ok();
+            crate::opinions::keep(
+                data,
+                &crate::opinions::Opinion {
+                    state: state.as_value(),
+                    questions: qs.to_json(),
+                    probability: said.and_then(|a| a.noul("injection")),
+                    model: said.map(|a| a.model.as_str()),
+                    ms: u64::try_from(asked.elapsed().as_millis()).unwrap_or(u64::MAX),
+                },
+            );
+        }
         a.map_err(|e| {
             silent(why(&e));
             e.to_string()
@@ -584,6 +618,50 @@ mod tests {
             MemoryJudge::new(jev, Arc::new(|s| Ok(s.replace("SECRET", "***")))),
             calls,
         )
+    }
+
+    // `jev.opinion`: every question about a text leaves its case, as it was sent (the vault's
+    // cleaner has passed: a secret is not in it, in the text or in where it came from), with the
+    // exact question. A text the vault cannot clean leaves none, and neither does a judge told of
+    // no folder. A folder that cannot be written changes no answer.
+    #[test]
+    fn an_opinion_is_kept_as_it_was_sent_and_never_with_a_secret() {
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("temis/opinions.jsonl");
+        let read = || std::fs::read_to_string(&file).unwrap_or_default();
+        let (j, calls) = injection_judge(Some(0.95));
+        assert!(!j.opinion());
+        assert_eq!(j.injection("orders with SECRET", "mail"), Some(true));
+        let j = j.in_opinion(None);
+        assert_eq!(j.injection("orders with SECRET", "mail"), Some(true));
+        assert!(j.opinion() && read().is_empty());
+        let j = j.in_opinion(Some(t.path().to_owned()));
+        assert_eq!(
+            j.injection("orders with SECRET", "a SECRET mail"),
+            Some(true)
+        );
+        assert!(!read().contains("SECRET"), "{}", read());
+        let case: Value = serde_json::from_str(read().trim()).unwrap();
+        let sent = calls.lock().unwrap().last().unwrap().clone();
+        assert_eq!(
+            case["state"],
+            json!({"text": "orders with ***", "source": "a *** mail"})
+        );
+        assert_eq!(case["state"], sent["state"]);
+        assert_eq!(case["questions"], sent["questions"]);
+        assert_eq!(
+            case["questions"]["injection"]["instructions"],
+            INJECTION_QUESTION
+        );
+        assert_eq!(case["temis"]["model"], "jev-t");
+        assert!(case["gold"].is_null());
+        let blind = MemoryJudge::new(j.jev.clone(), Arc::new(|_| Err("vault down".into())))
+            .in_opinion(Some(t.path().to_owned()));
+        assert_eq!(blind.injection("other orders", "mail"), None);
+        assert_eq!(read().lines().count(), 1);
+        std::fs::write(t.path().join("a-file"), "").unwrap();
+        let j = j.in_opinion(Some(t.path().join("a-file")));
+        assert_eq!(j.injection("new orders", "mail"), Some(true));
     }
 
     /// Fails every call with this error.
