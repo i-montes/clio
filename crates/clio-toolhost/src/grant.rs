@@ -721,7 +721,8 @@ impl Kind {
                 self.record(state, name.strip_suffix(".jsonl")?)
             })
             .collect();
-        all.sort_by_key(|(w, _)| std::cmp::Reverse(w.opened_ms));
+        // Two opened in one millisecond: the later one took the later id (`start`).
+        all.sort_by(|(a, _), (b, _)| (b.opened_ms, &b.id).cmp(&(a.opened_ms, &a.id)));
         all
     }
 
@@ -1626,6 +1627,24 @@ mod tests {
             assert!(ids.insert(b.id.clone()), "{} turned on twice", b.id);
         }
         assert_eq!(Kind::Bypass.all(st).len(), 200);
+    }
+
+    // The newest bypass says whether the person chose off (`opted_out`): of two opened in one
+    // millisecond it is the later one, whatever order the folder lists them in.
+    #[test]
+    fn of_two_bypasses_in_one_millisecond_the_later_is_the_newest() {
+        for _ in 0..20 {
+            let t = tempfile::tempdir().unwrap();
+            let st = t.path();
+            let first = bypass_on(st).unwrap();
+            Kind::Bypass.close(st, BY_PERSON).unwrap().unwrap();
+            assert!(opted_out(st));
+            let mut second = first.clone();
+            Kind::Bypass.start(st, &mut second).unwrap();
+            assert_eq!(second.opened_ms, first.opened_ms);
+            assert_eq!(Kind::Bypass.all(st)[0].0.id, second.id);
+            assert!(!opted_out(st), "{} is on", second.id);
+        }
     }
 
     #[test]
