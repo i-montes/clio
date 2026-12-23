@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use clio_brain::connector::{self, CONNECTORS};
 use clio_brain::pi::launch::Secret;
+use clio_toolhost::tasks::TaskState;
 use clio_vault::{Scrubber, SecretValue};
 use serde_json::{Value, json};
 
@@ -14,7 +15,7 @@ use super::super::home::{Config, Dirs};
 use super::super::setup::text::Lang;
 use super::super::tui::{self, sanitize};
 use super::super::ui::Level;
-use super::super::{connect, now_ms, pending, vault, vault_seal, words};
+use super::super::{connect, now_ms, pending, tasks, vault, vault_seal, words};
 use super::status;
 
 /// How long the doctor's summary is shown before it is made again: it reads Clio's files and
@@ -114,6 +115,14 @@ pub(crate) fn state(dirs: &Dirs, doctor: Option<Value>) -> Value {
         vault::State::Locked => "locked",
         vault::State::Open => "open",
     };
+    // What waits for the person: the items set aside, and the tasks Clio left ready. The task an
+    // item made or joined is that item, not one more.
+    let items = pending::waiting(dirs);
+    let ready = tasks::open(dirs)
+        .iter()
+        .filter(|t| t.state == TaskState::ListoParaTi && !t.aside())
+        .filter(|t| !t.pending.iter().any(|id| items.iter().any(|p| p.id == *id)))
+        .count();
     json!({
         "version": env!("CARGO_PKG_VERSION"),
         "language": language.code(),
@@ -125,7 +134,7 @@ pub(crate) fn state(dirs: &Dirs, doctor: Option<Value>) -> Value {
         "vault_outdated": vault::outdated(dirs),
         "bypass": pending::bypass_now(dirs).map(|w| json!({"since_ms": w.opened_ms})),
         "window": pending::window_now(dirs).map(|w| json!({"ends_ms": w.ends_ms})),
-        "waiting": pending::waiting(dirs).len(),
+        "waiting": items.len() + ready,
         "doctor": doctor,
     })
 }

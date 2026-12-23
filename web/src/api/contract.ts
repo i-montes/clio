@@ -32,9 +32,11 @@ export const ChannelsSchema = z.object({ channels: z.array(ChannelSchema) });
 
 export const MsgSchema = z.object({
   id: z.string(),
-  role: z.enum(["person", "clio", "separator", "card"]),
-  /** Clio's is Markdown: drawn by `lib/markdown`, never as HTML. */
+  role: z.enum(["person", "clio", "separator", "card", "tool"]),
+  /** Clio's is Markdown: drawn by `lib/markdown`, never as HTML. A tool's is its name alone. */
   text: z.string().nullish(),
+  /** A tool that ended with an error. */
+  failed: z.boolean().optional(),
   ts: z.number().nullish(),
   /** An approval card: its item, whole and with its digest, comes from `/api/pending`. */
   card: z.object({ pending_id: z.string() }).nullish(),

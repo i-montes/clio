@@ -162,8 +162,8 @@ test("a message sent through the mock streams its turn and ends in the messages"
   assert.match(streamed, /^Entendido\. /);
   const msgs = MessagesSchema.parse(await get(`${base}/messages`)).items;
   assert.deepEqual(
-    msgs.slice(-2).map((m) => m.role),
-    ["person", "clio"],
+    msgs.slice(-3).map((m) => m.role),
+    ["person", "tool", "clio"],
   );
   assert.equal(msgs.filter((m) => m.text === "¿qué hay?").length, 1);
   assert.match(msgs[msgs.length - 1]?.text ?? "", /^Entendido\. .*de verdad$/s);

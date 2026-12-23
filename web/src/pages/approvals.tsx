@@ -4,7 +4,7 @@ import { useNavigate } from "react-router";
 import { useSWRConfig } from "swr";
 import type { z } from "zod";
 
-import { useChannels } from "../api/channels";
+import { send, useChannels } from "../api/channels";
 import { api, ApiError, useClioState, useLive } from "../api/client";
 import {
   ApprovedSchema,
@@ -403,6 +403,46 @@ const ringOf: Record<Task["state"], Parameters<typeof Ring>[0]["kind"]> = {
   cerrada: "ok",
 };
 
+/** What a task asks, and a button per option: it goes to the task's channel as the person's message. */
+function Question({ task, ask }: { task: Task; ask: NonNullable<Task["ask"]> }) {
+  const t = useT().web;
+  // This question, and its answer's `client_id`: however often it is tapped, it goes once.
+  const id = `ask-${task.id}-${task.updated_ms}`;
+  const [sent, setSent] = useState("");
+  const answer = async (o: string, n: number) => {
+    setSent(id);
+    try {
+      await send(task.channel, `${task.title}: ${o}`, `${id}-${n}`);
+      toast({ kind: "ok", title: t.ap.answered, body: o });
+    } catch (e) {
+      setSent("");
+      toast({ kind: "error", title: t.notSent, body: message(e) });
+    }
+  };
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="font-medium">{ask.question}</p>
+      {/* What waits for the person's yes is answered on its item alone, shown whole (S-36). */}
+      {!task.pending.length && (
+        <div className="flex flex-wrap gap-2">
+          {ask.options.map((o, n) => (
+            <button
+              key={o}
+              type="button"
+              className={btn(o === ask.recommended ? "p" : undefined)}
+              disabled={sent === id}
+              onClick={() => void answer(o, n)}
+            >
+              {o}
+              {o === ask.recommended && <span className="font-normal opacity-75">· {t.ap.recommended}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function TaskRow({ task, name }: { task: Task; name: (k: string) => string }) {
   const w = useT().web.ap;
   const { busy, run } = useAct();
@@ -418,19 +458,7 @@ function TaskRow({ task, name }: { task: Task; name: (k: string) => string }) {
     <Fold ring={ringOf[task.state]} title={task.title} sub={sub}>
       <div className="flex flex-col gap-3 text-[13.5px]">
         {task.note && <p className="break-words whitespace-pre-wrap text-ink2">{task.note}</p>}
-        {task.ask && (
-          <div className="flex flex-col gap-1">
-            <p className="font-medium">{task.ask.question}</p>
-            <ul className="list-disc pl-5 text-ink2">
-              {task.ask.options.map((o) => (
-                <li key={o}>
-                  {o}
-                  {o === task.ask?.recommended && <span className="text-muted-foreground"> · {w.recommended}</span>}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
+        {task.ask && <Question task={task} ask={task.ask} />}
         <ul className="flex flex-col gap-0.5 text-[13px]">
           {task.log.slice(-3).map((e, n) => (
             <li key={n} className="flex gap-3">
@@ -554,7 +582,8 @@ export function Approvals() {
   const ready = of("listo_para_ti");
   const items = p.items.filter((i) => !only || i.channel === only);
   const askable = items.filter((i) => !i.secret);
-  const waiting = items.length + ready.length;
+  // An item and its task are one thing that waits, as the server counts them.
+  const waiting = items.length + ready.filter((x) => !x.pending.some((id) => items.some((i) => i.id === id))).length;
   const used = [...new Set([...p.items.map((i) => i.channel), ...tasks.map((x) => x.channel)])].filter(
     (k): k is string => !!k,
   );

@@ -97,7 +97,7 @@ function step(key: string, l: Live) {
     .filter((e) => e.kind === "text_delta" && e.seq > (l.events.findLast((x) => x.kind === "turn_start")?.seq ?? 0))
     .map((e) => e.text)
     .join("");
-  messages[key]?.push(msg(`c${l.seq}`, "clio", text, 0));
+  messages[key]?.push(msg(`t${l.seq}`, "tool", "memory_search", 0), msg(`c${l.seq}`, "clio", text, 0));
   push(l, { kind: "turn_end", turn: l.turn, outcome: "done" });
 }
 
@@ -195,7 +195,7 @@ const fixed: Record<string, unknown> = {
     vault_outdated: false,
     bypass: null,
     window: { ends_ms: now + 38 * min },
-    waiting: 1,
+    waiting: 2,
     doctor: { ok: 20, warn: 1, fail: 0, issues: [{ level: "warn", msg: "Un aviso de prueba", hint: null }] },
     tailnet: "https://vps.tail1234.ts.net:8443",
   },

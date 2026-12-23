@@ -162,6 +162,11 @@ impl Task {
         }
     }
 
+    /// Whether Clio made it only for an item set aside (`pending_saved`): that item is what waits.
+    pub fn aside(&self) -> bool {
+        self.by == By::Clio && self.title.starts_with(ASIDE_TITLE)
+    }
+
     /// A line of history, cut to `MAX_LOG_LINE`: the platform's own words.
     pub fn say(&mut self, at_ms: i64, text: &str) {
         self.log.push(Entry {
@@ -479,7 +484,7 @@ pub fn pending_saved(
             let said = if ok { "approved" } else { "not done" };
             t.say(now_ms, &format!("{id} {said}"));
             if t.pending.is_empty() && t.state == TaskState::ListoParaTi {
-                t.state = if t.by == By::Clio && t.title.starts_with(ASIDE_TITLE) {
+                t.state = if t.aside() {
                     TaskState::Resuelta
                 } else if ok {
                     TaskState::Trabajando

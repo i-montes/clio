@@ -48,6 +48,44 @@ fn read(d: &Dirs, path: &str) -> (String, Value) {
     (got.body, v)
 }
 
+// The Approvals badge counts what its tab lists as waiting: the items set aside and the tasks Clio
+// left ready for the person. The task of an item that waits is that item, not one more.
+#[test]
+fn the_badge_counts_the_tasks_ready_for_the_person() {
+    use clio_toolhost::tasks::{By, Task, TaskState, add};
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    let waiting = || super::api::state(&d, None)["waiting"].clone();
+    let board = super::super::tasks::dir(&d);
+    let task = |title: &str, run: &str, state| {
+        add(&board, Task::new(title, run, state, By::Clio), 1).unwrap()
+    };
+    task("en marcha", "r3", TaskState::Trabajando);
+    assert_eq!(waiting(), 0);
+    task("elige el título", "r2", TaskState::ListoParaTi);
+    assert_eq!(waiting(), 1);
+    let args = json!({"name": "x", "content": "y"});
+    clio_toolhost::pending::set_aside_skill(&pending::state(&d), "r1", "s1", args, "a skill")
+        .unwrap();
+    let ready = |aside: bool| {
+        let all = super::super::tasks::open(&d);
+        let ready = all.iter().filter(|t| t.state == TaskState::ListoParaTi);
+        ready.filter(|t| t.aside() == aside).count()
+    };
+    assert_eq!(
+        (ready(true), ready(false)),
+        (1, 1),
+        "the item made a task of its own"
+    );
+    assert_eq!(waiting(), 2);
+    // One set aside in a conversation with a task joins it (it waits for the person now too).
+    let args = json!({"name": "z", "content": "y"});
+    clio_toolhost::pending::set_aside_skill(&pending::state(&d), "r3", "s3", args, "a skill")
+        .unwrap();
+    assert_eq!((ready(true), ready(false)), (1, 2), "no task of its own");
+    assert_eq!(waiting(), 3);
+}
+
 // S-36: what waits comes with its whole detail, however long, as the chat's box shows it; a
 // key-looking value in its arguments, a command's or a skill's file's, never comes out.
 #[test]

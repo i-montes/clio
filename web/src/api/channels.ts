@@ -58,7 +58,7 @@ export const orderChannels = (keys: string[]) =>
 
 /** The person's message; `client_id` keeps a retry from sending it twice. 429: 8 already wait. */
 export const send = (key: string, text: string, client_id: string, files: string[] = []) =>
-  api(at(key, "send"), SentSchema, { method: "POST", body: { text, client_id, files } });
+  api(at(key, "send"), SentSchema, { method: "POST", body: { text, client_id, files }, quick: true });
 
 /** Bytes a piece of a file holds: in base64, under the 1 MiB the server takes in a request. */
 const PIECE = 600 * 1024;

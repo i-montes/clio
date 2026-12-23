@@ -183,7 +183,10 @@ function Conversation({ channel }: { channel: string }) {
         const first = l.after === null;
         // A turn ended, or old events were cut: the history has it. With that not read (a passing
         // error) the turn's lines stay, and the next tick asks for both again.
-        if (r.gap || (!first && r.events.some((e) => e.kind === "turn_end"))) {
+        const end = r.events.at(-1);
+        // Ended just before a first read, maybe after the history was read, which left it out while it ran.
+        const late = end?.kind === "turn_end" && Date.now() - (end.at_ms ?? 0) < 10_000;
+        if (r.gap || (first ? late : r.events.some((e) => e.kind === "turn_end"))) {
           const had = new Set(drawn.current.map((m) => m.id));
           const page = await mutate(read(), { revalidate: false });
           const fresh = page?.items.filter((m) => m.role === "clio" && !had.has(m.id)) ?? [];
@@ -308,7 +311,8 @@ function Conversation({ channel }: { channel: string }) {
 
   const halt = async () => {
     try {
-      await stop(channel);
+      const r = await stop(channel);
+      if (!r.stopped && !r.dropped) toast({ kind: "note", title: t.stopLate });
       // What waited is dropped: its messages will not go.
       setExtra((x) => x.filter((m) => !(m.role === "person" && m.turn === undefined)));
     } catch (e) {

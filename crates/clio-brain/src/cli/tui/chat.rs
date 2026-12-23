@@ -1181,10 +1181,7 @@ fn key_composer(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
     let w = usize::from(app.chat.input_w.get());
     let c = &mut app.chat;
     if act == Act::Cancel && !c.aborting {
-        c.aborting = true;
-        c.items.push(Item::Note(
-            crate::cli::words::pick("deteniendo el turno…", "aborting the turn…").into(),
-        ));
+        stopping(c);
         return vec![Cmd::ChatAbort];
     }
     let (s, at) = (&mut c.input, &mut c.cursor);
@@ -1219,6 +1216,14 @@ fn key_composer(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
         return earlier(app);
     }
     vec![]
+}
+
+/// The person stops the turn, here or from the page: said, and Clio starts none after it.
+pub fn stopping(c: &mut Chat) {
+    c.aborting = true;
+    c.items.push(Item::Note(
+        crate::cli::words::pick("deteniendo el turno…", "aborting the turn…").into(),
+    ));
 }
 
 fn send(app: &mut App) -> Vec<Cmd> {

@@ -268,6 +268,7 @@ const es = {
     write: "Escribe a Clio…",
     send: "Enviar",
     stop: "Detener",
+    stopLate: "No hay nada que detener: el turno ya terminó",
     options: "Opciones",
     jump: "Ir al final",
     older: "Ver anteriores",
@@ -330,6 +331,7 @@ const es = {
       updated: "Actualizada",
       due: "Para {time}",
       recommended: "recomendada",
+      answered: "Respuesta enviada",
     },
     make: {
       sub: "Pídele a Clio un documento, una tabla o una página.",
@@ -1151,6 +1153,7 @@ const en: Words = {
     write: "Write to Clio…",
     send: "Send",
     stop: "Stop",
+    stopLate: "Nothing to stop: the turn already ended",
     options: "Options",
     jump: "Go to the end",
     older: "See earlier",
@@ -1213,6 +1216,7 @@ const en: Words = {
       updated: "Updated",
       due: "For {time}",
       recommended: "recommended",
+      answered: "Answer sent",
     },
     make: {
       sub: "Ask Clio for a document, a table or a page.",
