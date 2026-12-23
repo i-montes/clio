@@ -187,6 +187,8 @@ pub struct MessageInfo {
     /// The text blocks joined.
     pub text: String,
     pub usage: Option<Usage>,
+    /// The model that answered, as Pi names it.
+    pub model: Option<String>,
     pub stop_reason: Option<String>,
     pub error_message: Option<String>,
     /// For a `system` message: the tools it declares (`toolsAdded`).
@@ -208,6 +210,7 @@ fn message_info(m: &Value) -> MessageInfo {
         role: m["role"].as_str().unwrap_or("").to_owned(),
         text,
         usage: Usage::from_value(&m["usage"]),
+        model: m["model"].as_str().map(str::to_owned),
         stop_reason: m["stopReason"].as_str().map(str::to_owned),
         error_message: m["errorMessage"].as_str().map(str::to_owned),
         tools_added: m["toolsAdded"]

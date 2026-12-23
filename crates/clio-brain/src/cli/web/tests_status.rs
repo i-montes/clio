@@ -169,6 +169,8 @@ fn the_estado_reads_what_the_command_line_reads() {
     let (_, v) = read(&d, "/api/usage");
     assert_eq!(v["caps"]["steps"], 400);
     assert_eq!(v["today"], json!({"cost_micro_usd": 0, "steps": 0}));
+    assert_eq!(v["spend"]["month"]["value_micro_usd"], 0);
+    assert_eq!(v["spend"]["by_model"], json!({}));
     let (_, v) = read(&d, "/api/grant");
     assert_eq!(v["line"], pending::grant_line(&d));
     let (_, v) = read(&d, "/api/bypass");

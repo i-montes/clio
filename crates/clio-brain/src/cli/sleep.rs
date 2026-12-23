@@ -13,7 +13,7 @@ use clio_memory::{Clock, SystemClock};
 use clio_vault::VaultClient;
 
 use super::home::{Config, Dirs};
-use super::{debug, jev, vault};
+use super::{debug, jev, usage, vault};
 
 /// The model step, when it can be had: a configured model and the vault to clean what it is sent.
 fn merger(dirs: &Dirs) -> Option<ModelMerger> {
@@ -38,6 +38,7 @@ fn merger(dirs: &Dirs) -> Option<ModelMerger> {
     ModelMerger::from_command(
         &command,
         &cfg.model.model,
+        Some(usage::ledger(&dirs.data, &cfg.model, "sleep", "sleep")),
         secret,
         judge,
         scrub,

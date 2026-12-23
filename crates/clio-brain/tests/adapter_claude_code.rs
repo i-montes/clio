@@ -67,7 +67,7 @@ fn envelope(messages: &str) -> String {
     )
 }
 
-const OK: &str = r#"{"type":"result","subtype":"success","is_error":false,"result":"hola","usage":{"input_tokens":17,"output_tokens":3}}"#;
+const OK: &str = r#"{"type":"result","subtype":"success","is_error":false,"result":"hola","usage":{"input_tokens":17,"output_tokens":3,"cache_read_input_tokens":40,"cache_creation_input_tokens":900}}"#;
 
 #[test]
 fn runs_claude_code_with_the_token_only_in_its_env() {
@@ -92,7 +92,8 @@ fn runs_claude_code_with_the_token_only_in_its_env() {
     let out: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(
         out,
-        serde_json::json!({"content":"hola","input_tokens":17,"output_tokens":3})
+        serde_json::json!({"content":"hola","input_tokens":17,"output_tokens":3,
+            "cache_read_tokens":40,"cache_write_tokens":900})
     );
 
     let s = seen(t.path());

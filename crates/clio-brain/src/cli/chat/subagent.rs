@@ -626,7 +626,9 @@ impl<'a> Turn<'a> {
                 return e;
             }
         };
-        let mut guard = RunGuard::new(Arc::new(SystemClock), &id, budget(cfg), day.clone());
+        let ledger = usage::ledger(&c.dirs.data, &cc.model, "subagent", &id);
+        let mut guard = RunGuard::new(Arc::new(SystemClock), &id, budget(cfg), day.clone())
+            .with_ledger(Arc::new(ledger));
         let ask = format!(
             "Your task, as the {} subagent «{}»:\n\n{}",
             if t.mode == Child::Write {

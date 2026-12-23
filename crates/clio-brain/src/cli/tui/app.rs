@@ -2446,7 +2446,10 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             if let (Some(m), Some(l)) = (app.modal.as_mut(), line)
                 && m.title == crate::cli::words::pick("Uso", "Usage")
             {
-                m.lines.push(l);
+                // Before the register's part (after a blank line), whichever came first.
+                let at = m.lines.iter().position(String::is_empty);
+                let at = at.unwrap_or(m.lines.len());
+                m.lines.splice(at..at, l.lines().map(str::to_owned));
             }
             vec![]
         }

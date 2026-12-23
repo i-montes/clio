@@ -1146,15 +1146,20 @@ fn header(dirs: &Dirs) -> Header {
     }
 }
 
-/// `/usage`: the day's count against its caps, read now.
+/// `/usage`: the day's count against its caps, and what the register holds, read now.
 fn day_usage(dirs: &Dirs) -> String {
     let caps = Config::load(dirs).map_or((0, 0), |c| {
         (c.limits.day_cost_micro_usd, c.limits.day_steps)
     });
-    meter::day_line(
+    let day = meter::day_line(
         clio_brain::control::today(&dirs.day_file(), crate::cli::now_ms()),
         caps,
-    )
+    );
+    let spent = usage::spend_lines(&usage::spent(dirs, None), None);
+    if spent.is_empty() {
+        return day;
+    }
+    format!("{day}\n\n{}", spent.join("\n"))
 }
 
 /// The picker's footer when a list is the catalog's: Pi was never asked for it.

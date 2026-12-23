@@ -12,6 +12,7 @@ pub mod models;
 pub mod pi;
 pub mod primordial;
 pub mod sleep_merger;
+pub mod spend;
 /// Which project a folder is: the memory library's own detection (one for Clio and clio-memory).
 pub use clio_memory::agent::project;
 pub mod vault_link;

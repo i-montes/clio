@@ -39,6 +39,8 @@ const USAGE: &str = "clio: a personal agent that works on your machine (or on a 
   clio bypass [off]                           bypass: whether it is on and what Clio approved by herself
                                               under it; off turns it off (only the chat's /bypass on turns it on)
   clio actions [--run <id>] [--json]          the log of what Clio ran and changed on the machine
+  clio usage [--days N] [--json]              what Clio spent today, in 7 days and this month, by source and by model;
+                                              --days N: those of the last N days, and each day
   clio skills [off|on|undo|remove <name>]     Clio's skills: list them, turn one off or on, undo a change, remove one
   clio skills add <source> [name…] [--show]   add skills from a folder or owner/repo[@branch-or-tag] on GitHub,
                                               each on your yes at a terminal; --show prints their files, adds nothing
@@ -180,6 +182,7 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
             | "grant"
             | "bypass"
             | "actions"
+            | "usage"
             | "skills"
             | "services"
             | "round"
@@ -356,6 +359,7 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
             args.rest()?;
             pending::actions(&dirs, run.as_deref(), json)?;
         }
+        "usage" => cli::usage::cmd(&dirs, args)?,
         "skills" => {
             let yes = args.flag("--yes");
             let show = args.flag("--show");
@@ -505,7 +509,7 @@ mod tests {
         // Decided at the second level, below.
         let split = ["skills", "pi", "sessions"];
         let free = [
-            "diff", "runs", "show", "pending", "grant", "actions", "doctor",
+            "diff", "runs", "show", "pending", "grant", "actions", "usage", "doctor",
         ];
         for c in &commands {
             let line = format!("clio {c} x");

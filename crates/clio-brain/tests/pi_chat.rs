@@ -977,6 +977,14 @@ fn clio_run_with_pi_prints_the_answer_and_the_change_shows_in_diff() {
     );
     // 100 tokens in at $1/Mtok and 5 out at $2/Mtok, plus the first call's.
     assert!(out.contains("usage:") && out.contains('$'), "{out}");
+    // Both messages are in the register, as Pi names the model; a plan pays for neither.
+    let u = w.clio(&["usage", "--json"]).output().unwrap();
+    let u: Value = serde_json::from_slice(&u.stdout).unwrap();
+    let run = &u["by_source"]["run"];
+    assert_eq!(run["messages"], json!(2), "{u:#}");
+    assert_eq!(run["paid_micro_usd"], json!(0), "{u:#}");
+    assert!(run["value_micro_usd"].as_u64().unwrap() >= 110, "{u:#}");
+    assert!(u["by_model"].as_object().unwrap().len() == 1, "{u:#}");
     let id = out
         .lines()
         .find_map(|l| l.strip_prefix("run: "))

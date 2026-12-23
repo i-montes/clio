@@ -721,6 +721,16 @@ When it opens, `clio` is the chat alone, no lists beside it, **reopened where yo
 
 **Spending is counted and stops nothing by default** (S-47): `limits.max_cost_micro_usd`, `limits.day_cost_micro_usd` and `limits.day_steps` are 0 in the factory, and 0 is no cap. `/usage` shows what the day has counted (`today (host mode): $1.25 · 37 steps · no limit`, or `today (host mode): $1.25 of $3.00 · 37 of 100 steps` when you set a cap), read when it opens; only host mode keeps the day, so a copy-mode chat adds nothing to it. A cap you set in `config.json` (`limits.*`, in micro-USD for money) is hard: it stops the turn as below. `clio update` turns the old factory values stored in your `config.json` (100,000, 3,000,000 and 1,000) to 0, once, and says `spending caps are off now`; a value you chose is left as it is. The round's, the reviewer's, the subagents' and the agent services' own caps do not change.
 
+**What Clio spends** is written message by message (chat, page, round, services, away, reviews, subagents, the sleep and `clio run`), and `/usage`, `clio usage` and the page's `/api/usage` (`spend`) add it up: today, the last 7 days and this month, in your local days, and this month by source and by model. There are two figures. The **value** is the tokens at the provider's API price, from the price list that comes with Pi (it is renewed when Clio moves to a newer Pi); your own `model.price_in_micro_per_mtok` and `model.price_out_micro_per_mtok`, if you set them, win over it for input and output, and the cache keeps the list's price. What was **paid** is what the message really cost you: the whole value with an API key (`anthropic-api`), nothing with a plan (`claude`, `opencode`), where the value only says what the same work would have cost; it is shown only when it is more than 0. **The caps of money count what was paid**, so with a plan none of them stops anything (only the `builtin` harness still counts your own price); with a key, a message with no known price counts as one cent. A model with no known price is never shown as `$0`: its tokens count, and the line says how many messages have no price.
+
+```sh
+clio usage                # today, 7 days, this month, and this month by source and by model
+clio usage --days 7       # by source and by model over the last 7 days, and each of those days
+clio usage --json         # the same as data: *_micro_usd are millionths of a dollar; `days` has the last 30
+```
+
+The register is `~/.local/share/clio/host/spend/<year>-<month>.jsonl` (the UTC month, only yours to read), one line per message: when, who, the run, the connector, the model, the tokens (`in`, `out`, `cr` and `cw` for cache read and written), `value` and `paid` in micro-USD, `null` when the price is not known. It starts with the version that brought it: what was spent before is not in it. A compaction's own call to the model and the one-word test of `clio connect` are not counted.
+
 **When a cap stops a turn** (S-47), the chat says `the task was stopped:` and which cap, with what you can say:
 
 | Cap | What the chat says after `the task was stopped:` |
@@ -791,7 +801,7 @@ A `/` as the first letter of an empty message opens, over the box you type in, t
 | `/name <title>` |  | title the session (waits for the agent) |
 | `/compact [instructions \| N]` | `/compress` | summarise the conversation now; N: compact past N % of the model's window (waits for the agent, except N) |
 | `/context` |  | how much context the session holds |
-| `/usage` | `/cost` | tokens, cost, steps and time of the session |
+| `/usage` | `/cost` | tokens, cost, steps and time of the session, and what Clio spent today, in 7 days and this month |
 | `/pending` |  | what waits for your approval |
 | `/grant [off]` |  | the permission window: how long is left, or close it |
 | `/bypass [on \| off]` |  | bypass: whether it is on and what Clio approved by herself; `on` asks you in a box, `off` turns it off |
@@ -886,6 +896,7 @@ clio reject <id>               # drops it
 clio grant [off]               # the permission window and the last ones, with what each approved; off closes it
 clio bypass [off]              # bypass: on by default or by you, or why off, and everything it approved; off turns it off for good (only the chat's /bypass on turns it on again)
 clio actions [--run <id>] [--json]   # the log: every command and write, before and after
+clio usage [--days N] [--json]       # what Clio spent ("What Clio spends", above)
 clio undo <id>                 # in a host session: undoes the files it changed
 ```
 

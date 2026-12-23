@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use clio_contract as contract;
-use clio_core::{Clock, Effect, Level};
+use clio_core::{Clock, Effect, Level, SystemClock};
 use clio_gateway::{
     ActionRequest, ArgKind, ArgSpec, Budget as GwBudget, Decision, Egress, Gateway, Outcome, Rules,
     SessionInfo, Source, ToolDecl, wrap_untrusted,
@@ -26,6 +26,7 @@ use sha2::{Digest, Sha256};
 
 use crate::control::{Budget, Controller, DayBudget, OutputFilter, Stop};
 use crate::pi::launch::Secret;
+use crate::pi::rpc::Usage;
 use crate::verify::{Checklist, Criterion, ExternalSignal, Scope, Signal};
 
 /// One chat message. Same JSON as the bench's `Request` messages.
@@ -86,6 +87,11 @@ struct WireResponse {
     input_tokens: u32,
     #[serde(default)]
     output_tokens: u32,
+    /// Not in `input_tokens`; only the Claude adapter says them.
+    #[serde(default)]
+    cache_read_tokens: u64,
+    #[serde(default)]
+    cache_write_tokens: u64,
 }
 
 /// A real model reached through a program that reads a `Request` as JSON on stdin and writes a
@@ -105,6 +111,8 @@ pub struct CommandModel {
     pub timeout: std::time::Duration,
     /// Retries done by the last `complete`.
     pub last_retries: u32,
+    /// The register each answer is written in.
+    pub ledger: Option<crate::spend::Ledger>,
     /// The model key, for the adapter inside Clio: it travels in an envelope on stdin, never in
     /// the arguments or the environment.
     key: Option<Secret>,
@@ -124,6 +132,7 @@ impl CommandModel {
             backoff_ms: vec![5_000, 20_000, 60_000],
             timeout: std::time::Duration::from_secs(180),
             last_retries: 0,
+            ledger: None,
             key: None,
         }
     }
@@ -209,6 +218,16 @@ impl CommandModel {
         }
         let r: WireResponse =
             serde_json::from_slice(&stdout).map_err(|e| fail(format!("bad answer: {e}")))?;
+        if let Some(l) = &self.ledger {
+            let usage = Usage {
+                input: r.input_tokens.into(),
+                output: r.output_tokens.into(),
+                cache_read: r.cache_read_tokens,
+                cache_write: r.cache_write_tokens,
+                ..Usage::default()
+            };
+            l.record(SystemClock.now_ms(), None, Some(&usage));
+        }
         Ok(Reply {
             text: r.content,
             input_tokens: r.input_tokens,

@@ -1132,6 +1132,16 @@ fn usage_gets_the_agent_services_line() {
     let (a, _) = run(open(), "/context");
     let (a, _) = feed(a, vec![Input::Bg(Bg::AgentUsage(Some(line.into())))]);
     assert!(!a.modal.unwrap().lines.iter().any(|l| l == line));
+    // The day's part came first: the line still goes over the register's, after its blank line.
+    let (a, _) = run(open(), "/usage");
+    let day = "today: 37 steps\n\ntoday         $1.25";
+    let (a, _) = feed(a, vec![Input::Bg(Bg::DayUsage(Some(day.into())))]);
+    let (a, _) = feed(a, vec![Input::Bg(Bg::AgentUsage(Some(line.into())))]);
+    let lines = a.modal.unwrap().lines;
+    assert_eq!(
+        lines[lines.len() - 4..],
+        ["today: 37 steps", line, "", "today         $1.25"]
+    );
 }
 
 // The mouse is the chat's unless the person leaves it to the terminal: `/mouse on|off` applies at
