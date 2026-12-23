@@ -707,6 +707,8 @@ fn the_page_installs_and_its_service_worker_never_keeps_the_api() {
         let u = u.trim_start_matches('/');
         assert!(!u.starts_with("api") && !u.starts_with("login"), "{u}");
         assert_eq!(w.get(&format!("/{u}")).status, 200, "{u}");
+        // The memory's map is big: it comes when it is opened, not on the first visit.
+        assert!(!u.contains("memory-") && !u.contains("worker-"), "{u}");
     }
     // An update takes over at once: else a reload gives the page of before, whose map is gone.
     assert!(js.contains("self.skipWaiting()"), "{js}");

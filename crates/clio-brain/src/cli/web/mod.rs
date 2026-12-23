@@ -497,6 +497,9 @@ struct Reply {
     cache: &'static str,
     body: Vec<u8>,
     cookie: Option<String>,
+    /// A file of the page: whether this is its Brotli copy. `None` is the API, never compressed:
+    /// a secret and others' words together in one answer would show in its size.
+    br: Option<bool>,
 }
 
 impl Reply {
@@ -507,6 +510,7 @@ impl Reply {
             cache: "no-store",
             body: v.to_string().into_bytes(),
             cookie: None,
+            br: None,
         }
     }
 
@@ -522,13 +526,15 @@ impl Reply {
         Self::json(status, &json!({ "error": why }))
     }
 
-    fn file(path: &str, body: &[u8]) -> Self {
+    /// `body` is the file `path`, or with `br` its Brotli copy.
+    fn file(path: &str, body: &[u8], br: bool) -> Self {
         Self {
             status: 200,
             ctype: assets::mime(path),
             cache: assets::cache(path),
             body: body.to_vec(),
             cookie: None,
+            br: Some(br),
         }
     }
 
@@ -539,6 +545,10 @@ impl Reply {
         ];
         headers.extend(SECURITY.iter().map(|(k, v)| (*k, (*v).to_owned())));
         headers.extend(self.cookie.map(|c| ("Set-Cookie", c)));
+        headers.extend(self.br.map(|_| ("Vary", "Accept-Encoding".to_owned())));
+        if self.br == Some(true) {
+            headers.push(("Content-Encoding", "br".to_owned()));
+        }
         headers.into_iter().fold(
             Response::from_data(self.body).with_status_code(self.status),
             |r, (k, v)| match Header::from_bytes(k.as_bytes(), v.as_bytes()) {
@@ -834,7 +844,9 @@ impl Server {
                     None,
                 );
             }
-            return (static_file(path), None);
+            let br = header(rq, "Accept-Encoding")
+                .is_some_and(|v| v.split(',').any(|e| e.trim() == "br"));
+            return (static_file(path, br), None);
         }
         let mut body = Vec::new();
         if !read {
@@ -1011,20 +1023,20 @@ impl Server {
 }
 
 /// A file of the page; any other address is one of the page's own routes (`index.html`), but
-/// under `assets/`, where a missing file is missing.
-fn static_file(path: &str) -> Reply {
+/// under `assets/`, where a missing file is missing. With `br` (the browser takes Brotli) its
+/// compressed copy, when `npm run build` left one.
+fn static_file(path: &str, br: bool) -> Reply {
     let rel = match path.trim_start_matches('/') {
         "" => "index.html",
-        r => r,
+        r if assets::find(r).is_some() => r,
+        r if r.starts_with("assets/") => {
+            return Reply::error(404, words::pick("no existe", "not found"));
+        }
+        _ => "index.html",
     };
-    if let Some(b) = assets::find(rel) {
-        return Reply::file(rel, b);
+    if br && let Some(b) = assets::find(&format!("{rel}.br")) {
+        return Reply::file(rel, b, true);
     }
-    if rel.starts_with("assets/") {
-        return Reply::error(404, words::pick("no existe", "not found"));
-    }
-    match assets::find("index.html") {
-        Some(b) => Reply::file("index.html", b),
-        None => Reply::file("index.html", assets::NOT_BUILT.as_bytes()),
-    }
+    let whole = assets::find(rel).unwrap_or(assets::NOT_BUILT.as_bytes());
+    Reply::file(rel, whole, false)
 }
