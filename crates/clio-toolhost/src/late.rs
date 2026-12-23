@@ -213,6 +213,12 @@ impl ToolHost {
         });
     }
 
+    /// One pass of the reader's over the kept texts of a conversation with no chat at it (nobody
+    /// reads there): `run-due`'s. `stop` ends it at the text it reads.
+    pub fn read_unjudged(&self) {
+        let _ = self.read_kept();
+    }
+
     /// One pass over the kept texts, oldest first. `Some(pause)`: the judge did not answer for
     /// one, and is asked again after it; `None`: nothing is left to do until the bell rings.
     fn read_kept(&self) -> Option<Duration> {
@@ -296,15 +302,16 @@ impl ToolHost {
         // Under the gate: the person's yes must not end `suspect` between the two marks.
         let _gate = lock(&self.late.gate);
         let session = head["session"].as_str().unwrap_or_default();
+        // The window and bypass close first: once `late` shows, nothing of either is left.
+        self.close_window_flagged();
+        self.mark(session, "suspect");
+        // After the mark: a renewal that copies the texts and then the marks has one or the other.
         let dir = self.run_dir.join("withheld");
         let to = dir.join(file.file_name().unwrap_or_default());
         if let Err(e) = private_dir(&dir).and_then(|()| fs::rename(file, &to)) {
             eprintln!("clio-toolhost: a text flagged late could not be moved: {e}");
             let _ = fs::remove_file(file);
         }
-        // The window and bypass close first: once `late` shows, nothing of either is left.
-        self.close_window_flagged();
-        self.mark(session, "suspect");
         let what = format!(
             "{} {}",
             head["tool"].as_str().unwrap_or("?"),

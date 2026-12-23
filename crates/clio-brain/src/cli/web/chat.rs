@@ -431,6 +431,16 @@ fn held(d: &Dirs, run: &str) -> bool {
     fs::File::open(d.runs.join(run).join("session.lock")).is_ok_and(|f| !super::super::lock_now(&f))
 }
 
+/// Whether a message of the page waits for its turn.
+pub(crate) fn waits(d: &Dirs) -> bool {
+    fs::read_dir(dir(d)).is_ok_and(|all| {
+        all.flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter_map(|n| n.strip_suffix(".json").map(str::to_owned))
+            .any(|k| with_state(d, &k, |s| !s.queue.is_empty()).unwrap_or(false))
+    })
+}
+
 /// The page's turns: for each channel whose messages wait, its turn started apart when nothing
 /// else holds its conversation (another away run, the terminal) and it was not started just now.
 /// One at a time, as away runs are. A start that fails says why and drops what waited.
@@ -544,7 +554,9 @@ fn where_is(d: &Dirs, key: &str) -> (Option<(String, String)>, bool) {
     let head = channel_head(d, key);
     let away = head
         .as_ref()
-        .is_some_and(|(run, _)| away::working_in(d, run).is_some());
+        .and_then(|(run, _)| away::working_in(d, run))
+        // The judge reading what it left unread is no turn.
+        .is_some_and(|why| why != away::READ);
     let running = away
         || (with_state(d, key, |s| s.open != 0).unwrap_or(false)
             && match &head {

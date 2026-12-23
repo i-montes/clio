@@ -535,6 +535,14 @@ pub fn closing_to_host(socket: &Path, session: &str, token: &str) -> bool {
     ask_host(socket, &req).is_some_and(|r| r["ok"] == json!(true))
 }
 
+/// The judge of outside text for a tool host in this process (`pending::reader`), or `None` when it
+/// is off or cannot be set up.
+pub fn port(dirs: &Dirs, cfg: &JevCfg) -> Option<Arc<dyn clio_toolhost::MemoryPort>> {
+    let judge = MemoryJudge::new(client(dirs, cfg)?, scrubber(dirs));
+    let port = clio_brain::memory_port::LinkPort::new(&dirs.data, &[]);
+    Some(Arc::new(port.with_judge(Arc::new(judge))))
+}
+
 /// The vault's scrubber or nothing, for what goes to Jev (S-44) and for what the model is shown:
 /// a value only the vault knows cannot be struck out without it.
 fn scrubber(dirs: &Dirs) -> Scrub {

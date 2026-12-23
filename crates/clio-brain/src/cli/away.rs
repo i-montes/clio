@@ -71,6 +71,9 @@ const CUT: &str = "away.cut";
 /// conversation.
 const WAITS: &str = "Clio: decisions wait for you";
 
+/// `AwayWhy::Read`, as `running.json` names it.
+pub(crate) const READ: &str = "read";
+
 /// Why Clio goes on with nobody there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AwayWhy {
@@ -80,19 +83,22 @@ pub enum AwayWhy {
     Wake(String),
     /// What the round found.
     News,
+    /// No turn: the judge reads what it did not answer for in the conversation (S-72).
+    Read,
     /// The person's messages from the page (`clio away web <channel>`): her words, not Clio's.
     Web,
 }
 
 impl AwayWhy {
-    /// `resume`, `wake <id>` or `news`, as `clio away run <run> …` takes them.
+    /// `resume`, `wake <id>`, `news` or `read`, as `clio away run <run> …` takes them.
     pub fn parse(args: &[String]) -> Res<AwayWhy> {
         let a: Vec<&str> = args.iter().map(String::as_str).collect();
         match a.as_slice() {
             ["resume"] => Ok(Self::Resume),
             ["news"] => Ok(Self::News),
+            [READ] => Ok(Self::Read),
             ["wake", id] if valid_id(id) => Ok(Self::Wake((*id).to_owned())),
-            _ => Err("usage: clio away run <run> resume | wake <id> | news".into()),
+            _ => Err("usage: clio away run <run> resume | wake <id> | news | read".into()),
         }
     }
 
@@ -101,6 +107,7 @@ impl AwayWhy {
             Self::Resume => vec!["resume"],
             Self::Wake(id) => vec!["wake", id],
             Self::News => vec!["news"],
+            Self::Read => vec![READ],
             Self::Web => vec!["web"],
         }
     }
@@ -269,6 +276,9 @@ pub fn wakes_dir(d: &Dirs) -> PathBuf {
     d.data.join("wakes")
 }
 
+/// Why Clio does not go on by herself in an `unjudged` conversation.
+const UNREAD: &str = "the judge did not answer for text this conversation read";
+
 /// Whether Clio may go on by herself in conversation `run` now, or why not.
 pub fn ready(d: &Dirs, run: &str) -> Result<(), String> {
     ready_for(d, run, false)
@@ -297,13 +307,15 @@ fn ready_for(d: &Dirs, run: &str, web: bool) -> Result<(), String> {
     if !web && (m.late || m.suspect) {
         return Err("the judge flagged this conversation".into());
     }
-    if !web && m.silent {
-        return Err("the judge did not answer for text this conversation read".into());
-    }
     if !web && dir.join(STOPPED).exists() {
         return Err("a limit stopped its last turn: it waits for you".into());
     }
-    round::key_ready(d, &cfg)
+    let key = round::key_ready(d, &cfg);
+    if !web && m.silent {
+        // `UNREAD` alone: nothing else holds it back, so the judge can be asked again (`read_due`).
+        return Err(key.map_or_else(|e| format!("{UNREAD}; {e}"), |()| UNREAD.into()));
+    }
+    key
 }
 
 /// The conversation's title, as the drawer shows it, or its id.
@@ -542,6 +554,34 @@ pub fn run(
     )
 }
 
+/// Leaves in `running.json` that this process works in conversation `run`.
+fn works(root: &Path, run: &str, why: &AwayWhy, at_ms: i64) -> Res<()> {
+    let pid = std::process::id();
+    let running = Running {
+        run: run.to_owned(),
+        why: why.label(),
+        pid,
+        pid_start: turn_mark::pid_start(pid).unwrap_or(0),
+        started_ms: at_ms,
+    };
+    write_private(
+        &root.join(RUNNING),
+        &serde_json::to_vec(&running).map_err(|e| e.to_string())?,
+    )
+}
+
+/// Takes away `running.json` and what was asked of the run in `dir`.
+fn clean(root: &Path, dir: &Path) {
+    for f in [
+        root.join(RUNNING),
+        dir.join(PERSON_WANTS),
+        dir.join(AWAY_STOP),
+        dir.join(CUT),
+    ] {
+        let _ = fs::remove_file(f);
+    }
+}
+
 fn run_with(
     d: &Dirs,
     run: &str,
@@ -564,31 +604,11 @@ fn run_with(
     if !free {
         return Ok(Outcome::Busy);
     }
-    let clean = || {
-        for f in [
-            root.join(RUNNING),
-            dir.join(PERSON_WANTS),
-            dir.join(AWAY_STOP),
-            dir.join(CUT),
-        ] {
-            let _ = fs::remove_file(f);
-        }
-    };
+    let clean = || clean(&root, &dir);
     // What a run that a crash or `RuntimeMaxSec` ended left behind asks nothing of this one.
     clean();
     let (at_ms, began) = (now_ms(), Instant::now());
-    let pid = std::process::id();
-    let running = Running {
-        run: run.to_owned(),
-        why: why.label(),
-        pid,
-        pid_start: turn_mark::pid_start(pid).unwrap_or(0),
-        started_ms: at_ms,
-    };
-    write_private(
-        &root.join(RUNNING),
-        &serde_json::to_vec(&running).map_err(|e| e.to_string())?,
-    )?;
+    works(&root, run, why, at_ms)?;
     let s = match (c.open)() {
         Ok(s) => s,
         Err(e) => {
@@ -1105,8 +1125,9 @@ pub const PI_GONE: &str = "its Pi session is gone";
 
 /// What to do with a wake that is due in `w.run`, decided in one place (the run, the `run-due` look
 /// and, in a chat, the chat's own look): drop it for good (its conversation is gone, its time
-/// passed, the judge marked the conversation), wait (it cannot run now: the vault, away off, a try
-/// that failed just now), or run it. `ready` says whether Clio may go on by herself in a conversation now.
+/// passed, the judge marked the conversation), wait (it cannot run now: the vault, away off, a text
+/// the judge has yet to read, a try that failed just now), or run it. `ready` says whether Clio may
+/// go on by herself in a conversation now.
 pub fn wake_gate(
     d: &Dirs,
     w: &Wake,
@@ -1119,10 +1140,14 @@ pub fn wake_gate(
     if w.until_ms.is_some_and(|u| u < now_ms) {
         return Gate::Drop(PAST.into());
     }
-    // Marked, the conversation waits for the person, not for a minute: its wake is dropped.
+    // Marked, the conversation waits for the person, not for a minute: its wake is dropped. One whose
+    // texts the judge has yet to read waits for that (`read_due`): its mark may end.
     let m = super::pending::marks_of(d, &w.run);
-    if m.late || m.suspect || m.silent {
+    if m.late || m.suspect || m.over {
         return Gate::Drop(MARKED.into());
+    }
+    if m.silent {
+        return Gate::Wait(UNREAD.into());
     }
     // A turn a restart cut waits for the chat's or the resume's go: a wake's turn would rewrite its
     // mark and lose it.
@@ -1356,7 +1381,126 @@ fn due_with(
     // Each line so far is a run this pass started, or tried to: the news wait for the next one.
     let started = !out.is_empty();
     out.extend(news_due(d, systemd_run, exe, now_ms, started, ready));
+    let started = !out.is_empty();
+    out.extend(read_due(d, systemd_run, exe, now_ms, started, ready));
     out
+}
+
+/// In the tries (`TRIES`): the last reading of a conversation's unread texts, before its id.
+const READ_TRY: &str = "read ";
+/// How long after one such reading the next may start.
+const READ_EVERY_MS: i64 = 600_000;
+/// How long one may take: a judge that does not answer for a text of a few windows says so before.
+const READ_MAX: Duration = Duration::from_secs(120);
+
+/// Whether the only mark of conversation `run` is of texts the judge has yet to read, all kept: it
+/// may still end it.
+fn unread(d: &Dirs, run: &str) -> bool {
+    let m = super::pending::marks_of(d, run);
+    m.silent && !(m.over || m.late || m.suspect)
+}
+
+/// What `run-due` does about a conversation that a due wake, or the round's news, waits for because
+/// the judge did not answer for what it read (S-72): with no chat at it nobody reads that later, so
+/// a run that only reads is started, when nothing else did, `READ_EVERY_MS` after the last one.
+fn read_due(
+    d: &Dirs,
+    systemd_run: Option<&Path>,
+    exe: &Path,
+    now_ms: i64,
+    started: bool,
+    ready: &dyn Fn(&str) -> Result<(), String>,
+) -> Vec<String> {
+    let Some(systemd_run) = systemd_run else {
+        return vec![];
+    };
+    if started || working(&root(d)).is_some() {
+        return vec![];
+    }
+    let mut runs: Vec<String> = wakes::due(&wakes_dir(d), now_ms)
+        .into_iter()
+        .map(|w| w.run)
+        .collect();
+    if news_now(d, now_ms) > 0 && super::pending::bypass_now(d).is_some() {
+        runs.extend(super::chat::local::last_run(d));
+    }
+    let last = tries(d);
+    let Some(run) = runs.into_iter().find(|r| {
+        unread(d, r)
+            && ready(r).is_err_and(|why| why == UNREAD)
+            && last
+                .get(&format!("{READ_TRY}{r}"))
+                .is_none_or(|f| f.next_ms <= now_ms)
+            // Looked at, not held: a chat at it reads by itself.
+            && matches!(try_lock(&d.runs.join(r).join("session.lock")), Ok(Some(_)))
+    }) else {
+        return vec![];
+    };
+    let _ = with_json::<BTreeMap<String, Failed>, _>(&root(d), TRIES, |m| {
+        m.retain(|k, f| !k.starts_with(READ_TRY) || f.next_ms > now_ms);
+        let next_ms = now_ms.saturating_add(READ_EVERY_MS);
+        m.insert(format!("{READ_TRY}{run}"), Failed { n: 0, next_ms });
+    });
+    vec![match start(d, systemd_run, exe, &run, &AwayWhy::Read) {
+        Ok(()) => format!(
+            "away: the judge reads what «{}» left unread",
+            title(d, &run)
+        ),
+        Err(e) => format!("away: the judge's reading did not start: {e}"),
+    }]
+}
+
+/// `clio away run <run> read`: the judge reads what it did not answer for in conversation `run`,
+/// with nobody at it and no turn. As a chat's reader: the mark ends once every text was read clean,
+/// a flag comes late, and a judge still silent leaves all as it was.
+fn read_run(d: &Dirs, run: &str) -> Res<Outcome> {
+    super::vault::open_now(d)?;
+    let port = super::jev::port(d, &Config::load(d)?.jev).ok_or("the judge is off")?;
+    read_with(d, run, port, READ_MAX)
+}
+
+fn read_with(
+    d: &Dirs,
+    run: &str,
+    port: Arc<dyn clio_toolhost::MemoryPort>,
+    max: Duration,
+) -> Res<Outcome> {
+    if !unread(d, run) {
+        return Ok(Outcome::Done);
+    }
+    let (root, dir) = (root(d), d.runs.join(run));
+    mkdir_private(&root)?;
+    let Some(_machine) = try_lock(&root.join(MACHINE_LOCK))? else {
+        return Ok(Outcome::Busy);
+    };
+    // Held all along: a chat's own host never keeps a text while this one ends the mark.
+    let Some(_held) = try_lock(&dir.join("session.lock"))? else {
+        return Ok(Outcome::Busy);
+    };
+    let host = super::pending::reader(d, run, port)?;
+    clean(&root, &dir);
+    works(&root, run, &AwayWhy::Read, now_ms())?;
+    let (began, done) = (Instant::now(), AtomicBool::new(false));
+    std::thread::scope(|sc| {
+        let looker = sc.spawn(|| {
+            // The person's chat, or a message of the page, does not wait for the judge.
+            while !done.load(Ordering::SeqCst) {
+                if yield_wanted(&dir) || super::web::chat::waits(d) || began.elapsed() >= max {
+                    return host.stop(Duration::ZERO);
+                }
+                std::thread::park_timeout(LOOK);
+            }
+        });
+        host.read_unjudged();
+        done.store(true, Ordering::SeqCst);
+        looker.thread().unpark();
+    });
+    clean(&root, &dir);
+    Ok(if super::pending::marks_of(d, run).silent {
+        Outcome::NotRun(UNREAD.into())
+    } else {
+        Outcome::Done
+    })
 }
 
 /// In the tries (`TRIES`): the round's news, beside the wakes' ids (never one of them).
@@ -2130,12 +2274,13 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
         Some("run") => {
             let id = args
                 .get(1)
-                .ok_or("usage: clio away run <run> resume | wake <id> | news")?;
+                .ok_or("usage: clio away run <run> resume | wake <id> | news | read")?;
             let why = AwayWhy::parse(&args[2..])?;
             let o = match &why {
                 AwayWhy::Resume => run(d, id, &why, None, RESUME_ASK, None)?,
                 AwayWhy::Wake(w) => wake_run(d, id, w)?,
                 AwayWhy::News => news_run(d, id)?,
+                AwayWhy::Read => read_run(d, id)?,
                 // `parse` never gives it: the page's turn is `clio away web <channel>`.
                 AwayWhy::Web => return Err("usage: clio away web <channel>".into()),
             };
@@ -2151,8 +2296,8 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
             _ => Err("usage: clio away web <channel>".into()),
         },
         Some(other) => Err(crate::tr!(
-            "clio away: {other:?} desconocido (stop, off, on, run <run> resume | wake <id> | news)",
-            "clio away: unknown {other:?} (stop, off, on, run <run> resume | wake <id> | news)"
+            "clio away: {other:?} desconocido (stop, off, on, run <run> resume | wake <id> | news | read)",
+            "clio away: unknown {other:?} (stop, off, on, run <run> resume | wake <id> | news | read)"
         )),
     }
 }
