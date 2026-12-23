@@ -122,6 +122,7 @@ pub(crate) fn state(dirs: &Dirs, doctor: Option<Value>) -> Value {
         "provider": cfg.as_ref().ok().map(|c| &c.model.provider),
         "model": cfg.as_ref().ok().map(|c| &c.model.model),
         "vault": vault,
+        "vault_outdated": vault::outdated(dirs),
         "bypass": pending::bypass_now(dirs).map(|w| json!({"since_ms": w.opened_ms})),
         "window": pending::window_now(dirs).map(|w| json!({"ends_ms": w.ends_ms})),
         "waiting": pending::waiting(dirs).len(),
@@ -471,8 +472,8 @@ fn set_model(d: &Dirs, s: &Scrubber, name: &str, model: &str, key: Option<Secret
     out
 }
 
-/// `GET /api/vault`: whether it is there, open, sealed to this machine, and its secrets by name
-/// and where each may go: never a value.
+/// `GET /api/vault`: whether it is there, open, sealed to this machine, run by an earlier program
+/// than the installed one, and its secrets by name and where each may go: never a value.
 fn vault_state(d: &Dirs, s: &Scrubber) -> Value {
     let state = match vault::state(d) {
         vault::State::Missing => "missing",
@@ -492,15 +493,16 @@ fn vault_state(d: &Dirs, s: &Scrubber) -> Value {
         "state": state,
         "sealed": vault_seal::sealed(d),
         "can_seal": vault_seal::available(),
+        "outdated": vault::outdated(d),
         "secrets": secrets,
     })
 }
 
-/// `POST /api/vault/<verb>`: open (made first when missing) or seal with the passphrase, put a
-/// secret for one destination, forget one. Each through `clio vault`'s own functions.
+/// `POST /api/vault/<verb>`: open (made first when missing), restart or seal with the passphrase,
+/// put a secret for one destination, forget one. Each through `clio vault`'s own functions.
 fn vault_act(d: &Dirs, s: &Scrubber, verb: &str, v: &mut Value) -> Out {
     match verb {
-        "open" | "seal" => {
+        "open" | "restart" | "seal" => {
             let Some(pass) = take_secret(v, "passphrase").filter(|p| !p.expose().is_empty()) else {
                 return err(
                     400,
@@ -513,6 +515,19 @@ fn vault_act(d: &Dirs, s: &Scrubber, verb: &str, v: &mut Value) -> Out {
                     vault::start_with(d, &pass)
                         .map_err(vault::start_said)
                         .map(|_| crate::tr!("el baúl está abierto", "the vault is open")),
+                );
+            }
+            if verb == "restart" {
+                return said(
+                    s,
+                    vault::restart_with(d, &pass)
+                        .map_err(vault::start_said)
+                        .map(|_| {
+                            crate::tr!(
+                                "el baúl se reinició y está abierto",
+                                "the vault restarted and is open"
+                            )
+                        }),
                 );
             }
             if !vault_seal::available() {

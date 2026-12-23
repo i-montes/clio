@@ -192,6 +192,7 @@ const fixed: Record<string, unknown> = {
     provider: "mock",
     model: "modelo-de-prueba",
     vault: "open",
+    vault_outdated: false,
     bypass: null,
     window: { ends_ms: now + 38 * min },
     waiting: 1,

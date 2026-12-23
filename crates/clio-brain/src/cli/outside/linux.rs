@@ -12,6 +12,32 @@ pub(super) fn tool() -> Option<PathBuf> {
     clio_node::host::systemd_run()
 }
 
+/// `exe` in a scope of its own, for a process of a service: a service that stops or restarts
+/// (`KillMode=control-group`) kills all it started, in whatever session. `systemd-run` becomes
+/// `exe`, with the same pid. `None` out of a service (a terminal) or with no `systemd-run`.
+pub(crate) fn out_of_service(exe: &Path) -> Option<clio_core::child::Command> {
+    if !in_a_service(&std::fs::read_to_string("/proc/self/cgroup").ok()?) {
+        return None;
+    }
+    let mut c = clio_core::child::command(super::tool()?);
+    c.args(["--user", "--scope", "--quiet", "--collect", "--"])
+        .arg(exe);
+    Some(c)
+}
+
+/// Whether the innermost unit of a `/proc/<pid>/cgroup` is a service: every user unit, scopes
+/// too, is somewhere under `user@<uid>.service`.
+fn in_a_service(cgroup: &str) -> bool {
+    cgroup
+        .lines()
+        .find_map(|l| l.strip_prefix("0::"))
+        .and_then(|path| {
+            path.rsplit('/')
+                .find(|u| u.ends_with(".service") || u.ends_with(".scope"))
+        })
+        .is_some_and(|unit| unit.ends_with(".service"))
+}
+
 /// Starts `<exe> <args>` (`services run-timer <name>`, `round run-timer`) in a transient user
 /// scope of its own and does not wait for it: `Ok` once it is in its scope (out of the timer's
 /// unit, which may then end without stopping it) or already ended well; `stop_after`: seconds
@@ -59,5 +85,28 @@ pub(crate) fn start_detached(
             return Err("its scope did not start in 10 s".into());
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_process_whose_own_unit_is_a_service_is_in_one() {
+        let user = "0::/user.slice/user-1001.slice/user@1001.service";
+        for (cgroup, is) in [
+            (format!("{user}/app.slice/clio-web.service\n"), true),
+            (format!("{user}/app.slice/clio-web.service/sub\n"), true),
+            (format!("{user}/app.slice/run-r1.scope\n"), false),
+            (
+                "0::/user.slice/user-1001.slice/session-2.scope\n".into(),
+                false,
+            ),
+            ("1:name=systemd:/x.service\n0::/\n".into(), false),
+            (String::new(), false),
+        ] {
+            assert_eq!(in_a_service(&cgroup), is, "{cgroup}");
+        }
     }
 }

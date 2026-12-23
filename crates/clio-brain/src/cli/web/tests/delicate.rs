@@ -21,7 +21,7 @@ use super::{LOG, call, get, json_post};
 
 const READS: [&str; 2] = ["/api/keys", "/api/vault"];
 
-const WRITES: [&str; 12] = [
+const WRITES: [&str; 13] = [
     "/api/pending/approve",
     "/api/pending/p1/approve",
     "/api/pending/p1/reject",
@@ -30,6 +30,7 @@ const WRITES: [&str; 12] = [
     "/api/grant/off",
     "/api/keys",
     "/api/vault/open",
+    "/api/vault/restart",
     "/api/vault/seal",
     "/api/vault/put",
     "/api/vault/forget",

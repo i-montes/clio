@@ -34,6 +34,7 @@ export const StateSchema = z.object({
   provider: z.string().nullable(),
   model: z.string().nullable(),
   vault: z.enum(["missing", "stopped", "locked", "open"]),
+  vault_outdated: z.boolean(),
   bypass: z.object({ since_ms: z.number() }).nullable(),
   window: z.object({ ends_ms: z.number() }).nullable(),
   waiting: z.number().int().nonnegative(),
@@ -600,6 +601,8 @@ export const VaultSchema = z.object({
   state: z.enum(["missing", "stopped", "locked", "open"]),
   sealed: z.boolean(),
   can_seal: z.boolean(),
+  /** Its server runs an earlier program than the one installed: a restart changes it. */
+  outdated: z.boolean(),
   secrets: z
     .array(
       z.object({

@@ -1,4 +1,4 @@
-import { KeyRound, Lock, LockOpen, Plus, ShieldCheck, Trash2, Vault as VaultIcon } from "lucide-react";
+import { KeyRound, Lock, LockOpen, Plus, RotateCw, ShieldCheck, Trash2, Vault as VaultIcon } from "lucide-react";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { useSWRConfig } from "swr";
 
@@ -157,13 +157,8 @@ function VaultCard({ vault }: { vault: Vault }) {
   const [put, setPut] = useState({ name: "", dest: "", value: "" });
   const [forget, setForget] = useState<string | null>(null);
   const open = vault.state === "open";
-  const unlock = async (e: FormEvent) => {
-    e.preventDefault();
-    await post("/api/vault/open", { passphrase: pass });
-    setPass("");
-  };
-  const seal = async () => {
-    await post("/api/vault/seal", { passphrase: pass });
+  const send = async (verb: "open" | "restart" | "seal") => {
+    await post(`/api/vault/${verb}`, { passphrase: pass });
     setPass("");
   };
   const store = async (e: FormEvent) => {
@@ -187,7 +182,14 @@ function VaultCard({ vault }: { vault: Vault }) {
           </Badge>
           <Badge variant="outline">{vault.sealed ? w.sealed : w.notSealed}</Badge>
         </div>
-        <form onSubmit={(e) => void unlock(e)} className="flex flex-col gap-2">
+        {open && vault.outdated && <p className="text-sm text-warning">{w.outdated}</p>}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void send("open");
+          }}
+          className="flex flex-col gap-2"
+        >
           <SecretInput id="vault-pass" label={w.passphrase} value={pass} onChange={setPass} />
           <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
             {vault.state !== "missing" && (
@@ -195,17 +197,22 @@ function VaultCard({ vault }: { vault: Vault }) {
                 type="button"
                 variant="outline"
                 disabled={busy || !pass || !vault.can_seal}
-                onClick={() => void seal()}
+                onClick={() => void send("seal")}
               >
                 <ShieldCheck /> {w.seal}
               </Button>
             )}
-            {!open && (
+            {open ? (
+              <Button type="button" disabled={busy || !pass} onClick={() => void send("restart")}>
+                <RotateCw /> {w.restart}
+              </Button>
+            ) : (
               <Button type="submit" disabled={busy || !pass}>
                 <LockOpen /> {vault.state === "missing" ? w.create : w.open}
               </Button>
             )}
           </div>
+          {open && <p className="text-xs text-muted-foreground">{w.restartHelp}</p>}
           <p className="text-xs text-muted-foreground">{vault.can_seal ? w.sealHelp : w.cannotSeal}</p>
         </form>
         <div className="flex flex-col gap-2">

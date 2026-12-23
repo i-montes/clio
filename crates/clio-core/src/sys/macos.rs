@@ -53,6 +53,11 @@ fn fnv(s: &str) -> u64 {
     })
 }
 
+/// macOS gives a program's path, not the replaced file a process still runs.
+pub(super) fn process_program(_pid: u32) -> Option<std::fs::File> {
+    None
+}
+
 pub(super) fn process_alive(pid: u32) -> bool {
     process_start(pid).is_some()
 }

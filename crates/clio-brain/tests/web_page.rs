@@ -175,6 +175,7 @@ struct Web {
 
 impl Drop for Web {
     fn drop(&mut self) {
+        let _ = self.command(CLIO).args(["vault", "stop"]).output();
         if let Some(pid) = self.pid() {
             let _ = Command::new("kill").args(["-KILL", &pid]).status();
         }
@@ -268,6 +269,7 @@ impl Web {
         let mut c = Command::new(program);
         env(&mut c, &self.home(), &self.tmp.path().join("run"));
         c.env("CLIO_TEST_SYSTEM", &self.sys)
+            .env("CLIO_VAULT_BIN", self.tmp.path().join("clio-vault"))
             .current_dir(self.tmp.path());
         if let Some(dir) = &self.tailscale {
             let path = std::env::var("PATH").unwrap_or_default();
@@ -958,4 +960,148 @@ fn on_the_tailnet_the_page_is_taken_off_however_it_ends() {
         w.out()
     );
     assert_eq!(calls().matches(&to_tcp).count(), 2, "{}", calls());
+}
+
+/// The `clio-vault` binary (another package): next to this test's executable, built if missing.
+fn vault_bin() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let profile = exe.parent().unwrap().parent().unwrap();
+    let mut c = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    c.args(["build", "-q", "-p", "clio-vault", "--bin", "clio-vault"]);
+    if profile.file_name().is_some_and(|n| n == "release") {
+        c.arg("--release");
+    }
+    assert!(c.status().unwrap().success(), "cannot build clio-vault");
+    profile.join("clio-vault")
+}
+
+// S-88: the vault, a real one, restarted from the page. No vault: none is made. A wrong
+// passphrase leaves the server as it was, open and with its pid; the right one changes it for the
+// installed program with every secret kept. The page and the doctor say when the server runs an
+// earlier program (Linux tells). One that dies is said to be stopped, though the page, which
+// started it, lives on; and a server another process just started is opened, never stopped.
+#[test]
+fn the_vault_restarts_from_the_page_only_with_its_passphrase() {
+    const PASS: &str = "correct horse battery staple";
+    let linux = cfg!(target_os = "linux");
+    let (w, code) = Web::start();
+    let built = std::fs::read(vault_bin()).unwrap();
+    // Two builds of the same size. macOS, which tells no build apart, runs no edited binary.
+    let install = |build: &[u8; 1]| {
+        let new = w.tmp.path().join("clio-vault.new");
+        let mut bytes = built.clone();
+        bytes.extend_from_slice(if linux { build } else { &[] });
+        std::fs::write(&new, bytes).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&new, w.tmp.path().join("clio-vault")).unwrap();
+    };
+    install(b"1");
+    let ok = login(&w, &code);
+    let cookie = ok.header("Set-Cookie").unwrap().split(';').next().unwrap();
+    let s = Session {
+        cookie: cookie.to_owned(),
+        csrf: ok.json()["csrf"].as_str().unwrap().to_owned(),
+    };
+    let post = |verb: &str, body: Value| s.send(&w, "POST", &format!("/api/vault/{verb}"), &body);
+    let restart = |pass: &str| post("restart", json!({ "passphrase": pass }));
+    let vault = || s.get(&w, "/api/vault").json();
+    let run = w.tmp.path().join("run/clio");
+    let pid = || std::fs::read_to_string(run.join("vault.pid")).unwrap_or_default();
+
+    let none = restart(PASS);
+    assert_eq!(none.status, 422, "{}", none.text());
+    assert!(!w.data().join("vault.bin").exists(), "none was made");
+
+    let r = post("open", json!({ "passphrase": PASS }));
+    assert_eq!(r.status, 200, "{}", r.text());
+    let secret = json!({"name": "github", "dest": "http_fetch:api.github.com",
+        "value": "ghp_ValueOfTheSecret0123456789"});
+    assert_eq!(post("put", secret).status, 200);
+    let (first, was) = (pid(), vault());
+    assert_eq!(was["state"], "open");
+    assert_eq!(was["outdated"], false);
+
+    install(b"2");
+    assert_eq!(vault()["outdated"], linux);
+    assert_eq!(s.get(&w, "/api/state").json()["vault_outdated"], linux);
+    let doctor = w.command(CLIO).arg("doctor").output().unwrap();
+    let doctor = String::from_utf8_lossy(&doctor.stdout).into_owned();
+    assert_eq!(
+        doctor.contains("runs an earlier program"),
+        linux,
+        "{doctor}"
+    );
+
+    let wrong = restart("not the one at all");
+    assert_eq!(wrong.status, 422, "{}", wrong.text());
+    assert!(
+        wrong.text().contains("wrong passphrase"),
+        "{}",
+        wrong.text()
+    );
+    assert_eq!(pid(), first, "the same server");
+    assert_eq!(vault()["secrets"], was["secrets"], "still open");
+
+    let r = restart(PASS);
+    assert_eq!(r.status, 200, "{}", r.text());
+    let kill = |sig: &str, pid: &str| {
+        let o = Command::new("kill").args([sig, pid]).output().unwrap();
+        o.status.success()
+    };
+    let second = pid();
+    assert!(!kill("-0", &first) && kill("-0", &second));
+    let now = vault();
+    assert_eq!(now["state"], "open");
+    assert_eq!(now["secrets"], was["secrets"], "every secret kept");
+    assert_eq!(now["outdated"], false);
+
+    assert!(kill("-KILL", &second));
+    let stopped = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        vault()["state"] == "stopped"
+    });
+    assert!(stopped, "{}", vault());
+    assert_eq!(restart(PASS).status, 200, "a stopped one is opened");
+    let third = pid();
+
+    // While a restart waits its turn, another process (this one) changes the server.
+    let lock = std::fs::File::create(run.join("vault-start.lock")).unwrap();
+    assert!(clio_toolhost::locks::try_lock(
+        &lock,
+        false,
+        Duration::from_secs(5)
+    ));
+    let mut other = std::thread::scope(|t| {
+        let waits = t.spawn(|| restart(PASS));
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(kill("-KILL", &third));
+        let person = run.join("vault-person.sock");
+        let other = Command::new(w.tmp.path().join("clio-vault"))
+            .arg("serve")
+            .arg("--vault")
+            .arg(w.data().join("vault.bin"))
+            .arg("--gateway-sock")
+            .arg(run.join("vault-gateway.sock"))
+            .arg("--person-sock")
+            .arg(&person)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        while std::os::unix::net::UnixStream::connect(&person).is_err() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::fs::write(run.join("vault.pid"), other.id().to_string()).unwrap();
+        drop(lock);
+        let r = waits.join().unwrap();
+        assert_eq!(r.status, 200, "{}", r.text());
+        other
+    });
+    assert_eq!(pid(), other.id().to_string());
+    assert!(other.try_wait().unwrap().is_none(), "left alone");
+    assert_eq!(vault()["secrets"], was["secrets"], "and opened");
+    let _ = other.kill();
+    let _ = other.wait();
+    assert!(!w.out().contains(PASS) && !w.out().contains("not the one at all"));
 }

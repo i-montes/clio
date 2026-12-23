@@ -48,6 +48,12 @@ pub fn process_start(pid: u32) -> Option<u64> {
     os::process_start(pid)
 }
 
+/// The program process `pid` runs, open to read: the one it started with, even when its file was
+/// replaced or deleted since. `None` where the system does not give it.
+pub fn process_program(pid: u32) -> Option<std::fs::File> {
+    os::process_program(pid)
+}
+
 /// Whether process `pid` is there.
 pub fn process_alive(pid: u32) -> bool {
     os::process_alive(pid)

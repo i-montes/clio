@@ -46,6 +46,10 @@ fn start_of(stat: &str) -> Option<u64> {
         .ok()
 }
 
+pub(super) fn process_program(pid: u32) -> Option<fs::File> {
+    fs::File::open(format!("/proc/{pid}/exe")).ok()
+}
+
 pub(super) fn process_alive(pid: u32) -> bool {
     Path::new(&format!("/proc/{pid}")).exists()
 }
