@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use clio_brain::connector::{Connector, by_name, by_provider};
+use clio_memory::setup::TEMIS_BEFORE_DIR;
 use clio_vault::SecretValue;
 
 use super::fetch::{self, FRes, Fail, Pins, Release};
@@ -1160,6 +1161,9 @@ impl Run<'_> {
             });
             if res.is_err() {
                 later.push(self.t(note));
+            } else if note == M::NoteJudgeLater && model.dir != TEMIS_BEFORE_DIR {
+                // The judge before this one goes only once this one is verified in place.
+                let _ = std::fs::remove_dir_all(self.dirs.home.join(TEMIS_BEFORE_DIR));
             }
         }
         let have = fetch::memory_installed(&bin).unwrap_or_else(|| m.version.clone());

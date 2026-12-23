@@ -2785,7 +2785,7 @@ mod tests {
         );
         assert_eq!(
             say(cfg(true, true), true, true),
-            Some((Level::Pass, "Jev: on, local (Temis 0.2.0)".into()))
+            Some((Level::Pass, "Jev: on, local (Temis 0.3.0)".into()))
         );
         // Local with the address the setup leaves behind: still local, no vault check.
         let kept = super::super::home::JevCfg {
@@ -2794,7 +2794,7 @@ mod tests {
         };
         assert_eq!(
             say(kept, true, true),
-            Some((Level::Pass, "Jev: on, local (Temis 0.2.0)".into()))
+            Some((Level::Pass, "Jev: on, local (Temis 0.3.0)".into()))
         );
         assert_eq!(
             say(cfg(false, false), true, true),
@@ -2868,7 +2868,7 @@ mod tests {
         std::fs::write(&lib, "x").unwrap();
         assert_eq!(
             msg(home),
-            (Level::Pass, "Jev: on, local (Temis 0.2.0)".into())
+            (Level::Pass, "Jev: on, local (Temis 0.3.0)".into())
         );
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(

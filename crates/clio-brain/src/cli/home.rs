@@ -259,7 +259,7 @@ pub struct JevCfg {
     /// `local` on (a Clio 0.12 still running reads it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
-    /// Temis 0.2.0 judges on this machine (clio-memory's daemon, else this process), on the model
+    /// Temis 0.3.0 judges on this machine (clio-memory's daemon, else this process), on the model
     /// the setup installed: no key, no budget, nothing leaves.
     #[serde(default)]
     pub local: bool,

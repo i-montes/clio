@@ -1021,7 +1021,7 @@ mod tests {
         let own: Ask = Box::new(move |b| {
             s.lock().unwrap().push(b.clone());
             Ok(
-                json!({"model": "temis-0.2.0", "answers": {"x": {"type": "noul", "noul": 0.1}},
+                json!({"model": "temis-0.3.0", "answers": {"x": {"type": "noul", "noul": 0.1}},
                 "usage": {"input_tokens": 1_000_000, "output_tokens": 0}}),
             )
         });
@@ -1045,7 +1045,7 @@ mod tests {
         use clio_jev::{Clean, Questions};
         let own: Ask = Box::new(|_| {
             std::thread::sleep(Duration::from_secs(4));
-            Ok(json!({"model": "temis-0.2.0", "answers": {"x": {"type": "noul", "noul": 0.1}}}))
+            Ok(json!({"model": "temis-0.3.0", "answers": {"x": {"type": "noul", "noul": 0.1}}}))
         });
         let jev = build_local(Arc::new(LocalJudge::new(None, own)));
         let state = Clean::new(json!({"text": "hola"}), &|t| t.to_owned());
