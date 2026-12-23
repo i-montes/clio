@@ -789,10 +789,20 @@ fn send(d: &Dirs, key: &str, body: &Value) -> Out {
     }
 }
 
-/// `GET /api/channels/<key>/events?after=<seq>`.
+/// `GET /api/channels/<key>/events?after=<seq>`. After 0 (a page that has read none yet), from the
+/// start of the turn running now, whole however long (the next reads bring the rest), or the last
+/// `MAX_EVENTS` when none runs: never the oldest, which the page would draw as coming now.
 fn events(d: &Dirs, key: &str, after: u64) -> Out {
-    let (list, gap) = events_after(d, key, after);
     let (_, running) = where_is(d, key);
+    let from = match after {
+        0 => with_state(d, key, |s| match s.open {
+            open if running && open > 0 => open - 1,
+            _ => s.seq.saturating_sub(MAX_EVENTS as u64),
+        })
+        .unwrap_or(0),
+        n => n,
+    };
+    let (list, gap) = events_after(d, key, from);
     let queued = with_state(d, key, |s| s.queue.len()).unwrap_or(0);
     (
         200,

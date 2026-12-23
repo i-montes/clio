@@ -607,6 +607,58 @@ fn a_turns_events_come_after_their_seq() {
     assert_eq!(ev[2]["outcome"], "stopped", "{last}");
 }
 
+// A page that opens the channel starts at the last events, not at the oldest ones (drawn as if they
+// came now); with a turn running, at that turn's start, however many events it has: the next reads
+// bring the rest of it.
+#[test]
+fn a_first_read_starts_at_the_latest() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    session(&d, "20261201-aaaa", None, None, &[("user", "hola")]);
+    let lock = d.runs.join("20261201-aaaa/session.lock");
+    std::fs::write(&lock, "").unwrap();
+    let held = std::fs::File::open(&lock).unwrap();
+    assert!(lock_now(&held));
+    let events = |after: u64| {
+        let q = format!("after={after}");
+        let path = "/api/channels/principal/events";
+        chat::route(&d, "GET", path, &q, &Value::Null).unwrap().1
+    };
+    let seqs = |v: &Value| -> Vec<u64> {
+        let all = v["events"].as_array().unwrap();
+        all.iter().map(|e| e["seq"].as_u64().unwrap()).collect()
+    };
+    let long = |words: &str| {
+        let turn = chat::begin(&d, "principal", words).unwrap();
+        for _ in 0..1100 {
+            chat::push(&d, "principal", json!({"kind": "text_delta", "text": "a"}));
+        }
+        turn
+    };
+    let old = long("vieja");
+    chat::ended(&d, "principal", old, &super::super::away::Outcome::Done);
+    let first = events(0);
+    assert_eq!(first["running"], false);
+    assert_eq!(seqs(&first), (103..=1102).collect::<Vec<_>>());
+    assert_eq!(first["events"][999]["kind"], "turn_end");
+    assert_eq!(first["gap"], false);
+    // The turn running now, whole from its start.
+    let _now = long("nueva");
+    let first = events(0);
+    assert_eq!(
+        (&first["running"], &first["gap"]),
+        (&json!(true), &json!(false))
+    );
+    assert_eq!(
+        first["events"][0]["text"], "nueva",
+        "{}",
+        first["events"][0]
+    );
+    assert_eq!(seqs(&first), (1103..=2102).collect::<Vec<_>>());
+    assert_eq!(seqs(&events(2102)), (2103..=2203).collect::<Vec<_>>());
+}
+
 // A turn of the terminal's own in a channel's conversation (the person typed, or Clio goes on)
 // writes the page's events as the page's turn does: its words in `turn_start`, Clio's text scrubbed,
 // its end; the page sees it run while the terminal holds the conversation. A run that is not the
