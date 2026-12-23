@@ -10,6 +10,7 @@ import { Card, CardContent } from "../../components/ui/card";
 import { Switch } from "../../components/ui/switch";
 import { toast } from "../../components/ui/toast";
 import { useT } from "../../i18n";
+import { Rounds } from "../state/round";
 import { Confirm, PartsPage, useAct } from "./common";
 
 const NOW = "/api/parts/round";
@@ -88,6 +89,7 @@ function Connectors() {
   );
 }
 
+/** The round: one now, whether it looks at the connectors, and the last ones. */
 export function PartsRoundPage() {
   const t = useT().piezas;
   const w = t.round;
@@ -97,7 +99,7 @@ export function PartsRoundPage() {
     refreshInterval: (d) => (d?.running ? 2000 : 0),
   });
   const running = data?.running ?? false;
-  // When the round the page started ends, the Estado's list of rounds is read again.
+  // When the round the page started ends, the list of rounds below is read again.
   const was = useRef(false);
   useEffect(() => {
     if (was.current && !running) {
@@ -134,18 +136,14 @@ export function PartsRoundPage() {
             </Button>
           </div>
           <Connectors />
-          <div className="flex flex-wrap gap-2">
-            <Button variant="outline" size="sm" asChild>
-              <Link to="/state/round">{w.see}</Link>
-            </Button>
-            <Button variant="outline" size="sm" asChild>
-              <Link to="/settings/round">
-                <Settings2 /> {w.settings}
-              </Link>
-            </Button>
-          </div>
+          <Button variant="outline" size="sm" className="self-start" asChild>
+            <Link to="/settings/round">
+              <Settings2 /> {w.settings}
+            </Link>
+          </Button>
         </CardContent>
       </Card>
+      <Rounds />
     </PartsPage>
   );
 }

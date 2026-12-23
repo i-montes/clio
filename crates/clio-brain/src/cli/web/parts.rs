@@ -6,14 +6,18 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use clio_toolhost::mcp::Mode;
+use clio_toolhost::catalog::Entry;
+use clio_toolhost::mcp::{self as m, Manifest, Mode, remote};
+use clio_toolhost::pending::{Pending, request_server_secret, request_token};
 use serde_json::{Value, json};
 
 use super::super::home::Dirs;
 use super::super::skills::{self, Kind};
 use super::super::tui::ask::Part;
 use super::super::tui::sanitize;
-use super::super::{Res, away, mcp_login, mcp_servers, now_ms, round, services, tasks, wakes};
+use super::super::{
+    Res, away, mcp_login, mcp_servers, now_ms, pending, round, services, tasks, vault, wakes,
+};
 
 /// What runs on a worker while the page asks how it goes: a sign-in, a round, a service's run.
 #[derive(Default)]
@@ -173,8 +177,78 @@ pub(crate) fn route(live: &Live, d: &Dirs, method: &str, path: &str, body: &Valu
 
 // ---- MCP ---------------------------------------------------------------------------------------
 
+/// The catalog entry installed server `mf` is, as `catalog_line` tells it: under the entry's name
+/// or one it had (or a second account's, `gmail-trabajo`), from the same package or address, in
+/// whatever version.
+fn entry_of<'a>(all: &'a [Entry], mf: &Manifest) -> Option<&'a Entry> {
+    let base = clio_toolhost::catalog::base_name(mf);
+    all.iter().find(|e| {
+        (e.name == base || e.was.iter().any(|w| w == base))
+            && e.remote.as_ref().map_or(&e.package, |r| &r.url) == mf.identity()
+    })
+}
+
+/// The first token of entry `e` the vault lacks; one that cannot answer does not say it lacks it.
+fn missing<'a>(d: &Dirs, e: &'a Entry) -> Option<&'a clio_toolhost::catalog::Secret> {
+    e.secrets
+        .iter()
+        .find(|s| matches!(vault::lets(d, &s.name, "mcp", &s.host), Ok(false)))
+}
+
+/// Whether `e` is one of Google's, which registers no client for Clio: she makes the person's own
+/// with them in the chat (S-79).
+fn google(e: &Entry) -> bool {
+    e.remote
+        .as_ref()
+        .and_then(|r| r.family.as_ref())
+        .is_some_and(|f| f.name == "google")
+}
+
+/// Whether installed Google server `n` has no client to sign in with: none in its manifest, nor
+/// its own or the family's in the vault; one that is not running does not say it lacks it. By the
+/// vault's list, not `vault::lets`: the page asks every 5 s, and each no would be audited.
+fn lacks_client(d: &Dirs, n: &str) -> bool {
+    let kept = [
+        remote::vault_name(n, "client"),
+        remote::family_client_name("google"),
+    ];
+    m::current_manifest(&mcp_servers::root(d), n)
+        .and_then(|mf| mf.remote?.client_id)
+        .is_none()
+        && vault::names(d)
+            .is_ok_and(|l| !l.iter().any(|(s, _, active)| *active && kept.contains(s)))
+}
+
+/// What installed server `n` (of entry `e`) waits for from the person: `sign_in`, `key`, or `chat`
+/// (no sign-in can start until Clio makes their client there).
+fn needs(d: &Dirs, n: &str, e: Option<&Entry>) -> Option<&'static str> {
+    let off = skills::record(&mcp_servers::root(d), n).and_then(|r| r.off);
+    match off.as_deref().and_then(remote::waits) {
+        Some(remote::NEEDS_SIGN_IN) if e.is_some_and(google) && lacks_client(d, n) => Some("chat"),
+        Some(remote::NEEDS_SIGN_IN) => Some("sign_in"),
+        Some(_) => Some("key"),
+        None => e.and_then(|e| missing(d, e)).map(|_| "key"),
+    }
+}
+
+/// The proposals waiting for the person that are exactly a catalog entry (`catalog::proposed`),
+/// whoever asked for them, each with the entry's name: never a look-alike, nor a second account's.
+fn proposed(d: &Dirs) -> Vec<(String, Pending)> {
+    let root = mcp_servers::root(d);
+    pending::waiting(d)
+        .into_iter()
+        .filter_map(|p| {
+            let e = clio_toolhost::catalog::proposed(&p, &root)?;
+            (p.args["name"] == e.name.as_str()).then_some((e.name, p))
+        })
+        .collect()
+}
+
 fn mcp_list(d: &Dirs) -> Value {
     let root = mcp_servers::root(d);
+    let entries = clio_toolhost::catalog::catalog().servers;
+    // The entries installed, by their name and by the one they were installed under.
+    let mut have: Vec<String> = Vec::new();
     let servers: Vec<Value> = mcp_servers::servers(d)
         .into_iter()
         .map(|l| {
@@ -192,8 +266,28 @@ fn mcp_list(d: &Dirs) -> Value {
                     })
                 })
                 .collect();
+            let mf = m::current_manifest(&root, &l.name);
+            let entry = mf.as_ref().and_then(|mf| entry_of(&entries, mf));
+            let account = mf
+                .as_ref()
+                .and_then(|mf| mf.remote.as_ref()?.family.as_ref()?.profile.as_deref());
+            if let (Some(e), None) = (entry, account) {
+                have.extend([e.name.clone(), l.name.clone()]);
+            }
+            let title = match (entry.map(|e| mcp_servers::said(&e.title)), account) {
+                (Some(t), Some(a)) => format!("{t} ({a})"),
+                (Some(t), None) => t.to_owned(),
+                (None, _) => l.name.clone(),
+            };
             json!({
                 "name": l.name,
+                "title": sanitize::line(&title),
+                "catalog": entry.map(|e| &e.name),
+                "needs": needs(d, &l.name, entry),
+                // The catalog has it in another version or words: adding it again updates it.
+                "update": entry.is_some() && account.is_none()
+                    && !mcp_servers::installed_package(d, &l.name)
+                        .is_some_and(|e| mcp_servers::installed_as_catalog(d, &e)),
                 "state": sanitize::line(&l.state),
                 "on": l.on,
                 "confirmed": l.confirmed,
@@ -201,27 +295,40 @@ fn mcp_list(d: &Dirs) -> Value {
                 "signs_in": l.signs_in,
                 "source": sanitize::line(&l.source),
                 "hosts": sanitize::line(&l.hosts),
-                "description": sanitize::line(&l.description),
+                "description": sanitize::line(
+                    entry.map_or(l.description.as_str(), |e| mcp_servers::said(&e.description)),
+                ),
                 "tools": tools,
                 "last_error": l.last_error.as_deref().map(sanitize::line),
             })
         })
         .collect();
-    let catalog: Vec<Value> = clio_toolhost::catalog::catalog()
-        .servers
+    let waiting = proposed(d);
+    let catalog: Vec<Value> = entries
         .iter()
         .map(|e| {
+            // Where its key or token comes from; `None`: it needs none, or signs in in the browser.
+            let key = e
+                .remote
+                .as_ref()
+                .and_then(|r| r.where_.as_ref())
+                .or(e.secrets.first().map(|s| &s.where_));
             json!({
                 "name": e.name,
+                "title": sanitize::line(mcp_servers::said(&e.title)),
+                "description": sanitize::line(mcp_servers::said(&e.description)),
+                "needs": match key {
+                    Some(_) => Some("key"),
+                    None if google(e) => Some("chat"),
+                    None => e.remote.as_ref().map(|_| "sign_in"),
+                },
+                "where": key.map(|w| sanitize::line(mcp_servers::said(w))),
+                "waiting": waiting.iter().find(|(n, _)| *n == e.name).map(|(_, p)| &p.id),
                 "lines": mcp_servers::catalog_line(e, &root)
                     .iter()
                     .map(|l| sanitize::line(l.trim()))
                     .collect::<Vec<_>>(),
-                // As `clio mcp add` reads it: one installed under a name its entry had counts.
-                "installed": mcp_servers::installed_as_catalog(
-                    d,
-                    &mcp_servers::installed_package(d, &e.name).unwrap_or_else(|| e.clone()),
-                ),
+                "installed": have.contains(&e.name),
             })
         })
         .collect();
@@ -285,13 +392,45 @@ fn mcp_act(live: &Live, d: &Dirs, n: &str, verb: &str, body: &Value) -> Out {
             said(mcp_servers::remove(d, n))
         }
         "logout" => said(mcp_login::logout(d, n)),
-        "login" => login_start(live, d, n),
+        "login" => ask_key(d, n).unwrap_or_else(|| login_start(live, d, n)),
         _ => not_found(),
     }
 }
 
-/// `clio mcp add <name>` of Clio's catalog: set aside as the person's ask, for their yes in
-/// Approvals (or `clio approve`); one already installed as the catalog has it is said so.
+/// Leaves the request for the key or token installed server `n` waits for, as its install in a
+/// chat does: the page shows that item and its box. `None`: it waits for no key.
+fn ask_key(d: &Dirs, n: &str) -> Option<Out> {
+    let mf = m::current_manifest(&mcp_servers::root(d), n)?;
+    let entry = mcp_servers::installed_package(d, n);
+    if needs(d, n, entry.as_ref()) != Some("key") {
+        return None;
+    }
+    let (state, by) = (
+        pending::state(d),
+        (mcp_servers::PERSON, mcp_servers::PERSON),
+    );
+    let asked = match (remote::credential(&mf), &entry) {
+        (Some(c), _) => {
+            let at = entry
+                .as_ref()
+                .and_then(|e| e.remote.as_ref()?.where_.as_ref());
+            let why = clio_toolhost::catalog::key_why(n, &c.host, at);
+            // Its answer turns on only a server off for exactly this (`mcp_look::key_waiting`).
+            mcp_servers::set_on_by(d, n, false, remote::NEEDS_KEY)
+                .and_then(|_| request_server_secret(&state, by, n, (&c.name, &c.host), &why))
+        }
+        (None, Some(e)) => request_token(&state, by, e, missing(d, e)?),
+        (None, None) => return None,
+    };
+    Some(match asked {
+        Ok(p) => (200, json!({ "said": sanitize::line(&p.what), "id": p.id })),
+        Err(e) => said(Err(e)),
+    })
+}
+
+/// `clio mcp add <name>` of Clio's catalog: set aside as the person's ask, for their yes on the
+/// page (or `clio approve`); one that waits already is that same item, and one installed as the
+/// catalog has it is said so.
 fn mcp_add(d: &Dirs, body: &Value) -> Out {
     let Some(name) = body["name"].as_str() else {
         return bad(crate::cli::words::pick(
@@ -313,13 +452,14 @@ fn mcp_add(d: &Dirs, body: &Value) -> Out {
             e.name
         )));
     }
-    match mcp_servers::propose_catalog(d, &e) {
+    let waiting = proposed(d).into_iter().find(|(n, _)| *n == e.name);
+    match waiting.map_or_else(|| mcp_servers::propose_catalog(d, &e), |(_, p)| Ok(p)) {
         Ok(p) => (
             200,
             json!({
                 "said": crate::tr!(
-                    "apartado {}: espera tu visto bueno en Aprobaciones (o clio approve {})",
-                    "set aside {}: it waits for your yes in Approvals (or clio approve {})",
+                    "apartado {}: espera tu visto bueno en Tareas (o clio approve {})",
+                    "set aside {}: it waits for your yes in Tasks (or clio approve {})",
                     p.id,
                     p.id
                 ),

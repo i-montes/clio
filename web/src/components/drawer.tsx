@@ -1,6 +1,6 @@
 import { Check, ChevronDown, ChevronUp, Plus, SlidersHorizontal } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Link, useLocation, useNavigate } from "react-router";
+import { NavLink, useLocation, useNavigate } from "react-router";
 import { useSWRConfig } from "swr";
 
 import { CHANNELS, editChannel, orderChannels, useChannels } from "../api/channels";
@@ -37,7 +37,7 @@ const row = "flex w-full items-center gap-3 rounded-xl px-2.5 py-2.5 text-left m
 /** Its icon: on its tile on a phone, alone in its colour on a wide screen. */
 const mark = "md:size-6 md:bg-transparent";
 
-/** One of the bar's own pages (Aprobaciones, Crear…), as the shell lists them. */
+/** One of the bar's own pages (Tareas, Herramientas…), as the shell lists them. */
 export const barRow = (on: boolean) =>
   cn(row, "text-[14.5px] text-ink2", press, on && "bg-chosen font-medium text-foreground hover:bg-chosen");
 
@@ -118,9 +118,9 @@ function Row({
   );
 }
 
-/** «Canales»: the main chat, the channels with their purpose, a new one and the settings. On a wide
- * screen it stays at the left, with the shell's own pages (`children`) over the channels. */
-export function Drawer({ open, onClose, children }: { open: boolean; onClose: () => void; children?: ReactNode }) {
+/** The bar: the shell's own pages (`children`), the main chat, the channels with their purpose, a
+ * new one and the settings. On a wide screen it stays at the left. */
+export function Drawer({ open, onClose, children }: { open: boolean; onClose: () => void; children: ReactNode }) {
   const t = useT();
   const w = t.web;
   const isWide = useWide();
@@ -186,14 +186,14 @@ export function Drawer({ open, onClose, children }: { open: boolean; onClose: ()
       />
     ));
   useEffect(() => {
-    if (open && !isWide) ref.current?.querySelector("button")?.focus();
+    if (open && !isWide) ref.current?.querySelector<HTMLElement>("a, button")?.focus();
   }, [open, isWide]);
   return (
     <>
       {open && <div className="fixed inset-0 z-30 bg-black/40 md:hidden" aria-hidden="true" onClick={onClose} />}
       <aside
         ref={ref}
-        aria-label={w.channels}
+        aria-label={w.nav}
         inert={!open && !isWide}
         onKeyDown={(e) => e.key === "Escape" && onClose()}
         className={cn(
@@ -206,8 +206,8 @@ export function Drawer({ open, onClose, children }: { open: boolean; onClose: ()
           <Enso className="size-[26px]" />
           <b className="font-display text-xl font-semibold">Clio</b>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-3 [scrollbar-width:thin]">
-          {children && <nav className="mb-4 hidden flex-col gap-0.5 md:flex">{children}</nav>}
+        <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pt-1 pb-3 [scrollbar-width:thin]">
+          <nav className="mb-4 flex flex-col gap-0.5">{children}</nav>
           <div className="mb-1 flex h-9 items-center justify-between pr-1 pl-2.5">
             <h2 className="text-[13px] text-muted-foreground">{w.channels}</h2>
             {ordering ? (
@@ -217,7 +217,7 @@ export function Drawer({ open, onClose, children }: { open: boolean; onClose: ()
                 className={cn("flex h-9 items-center gap-1 rounded-lg px-2 text-[13px] font-medium md:h-7", press)}
               >
                 <Check className="size-4" strokeWidth={2} aria-hidden="true" />
-                {w.parts.done}
+                {w.ordered}
               </button>
             ) : (
               !error &&
@@ -271,10 +271,10 @@ export function Drawer({ open, onClose, children }: { open: boolean; onClose: ()
           <p className="px-2.5 pt-3 text-xs text-muted-foreground md:hidden">{w.channelsHelp}</p>
         </div>
         <div className="border-t p-2.5">
-          <Link to="/settings" onClick={onClose} className={barRow(false)}>
+          <NavLink to="/settings" onClick={onClose} className={({ isActive }) => barRow(isActive)}>
             <SlidersHorizontal className="mx-[3px] size-[18px]" strokeWidth={1.7} aria-hidden="true" />
-            {w.settings}
-          </Link>
+            {w.tabs.settings}
+          </NavLink>
         </div>
       </aside>
       {making && <ChannelSheet onClose={() => setMaking(false)} onMade={pick} />}

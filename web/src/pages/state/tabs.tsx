@@ -8,23 +8,31 @@ import { useT } from "../../i18n";
 import { cn } from "../../lib/utils";
 
 const tabs = [
-  { to: "/state", key: "overview" },
-  { to: "/state/doctor", key: "doctor" },
-  { to: "/state/activity", key: "activity" },
-  { to: "/state/round", key: "round" },
-  { to: "/state/permissions", key: "permissions" },
-  { to: "/state/usage", key: "usage" },
+  { to: "/settings/state", key: "overview" },
+  { to: "/settings/state/doctor", key: "doctor" },
+  { to: "/settings/state/activity", key: "activity" },
 ] as const;
 
-/** A row of tabs under a page's title: it scrolls sideways on a phone, and opens with its own in sight. */
-export function TabRow({ label, items }: { label: string; items: readonly { to: string; label: string }[] }) {
+/** For a row of links that scrolls sideways on a phone: it opens with the page's own in sight, and
+ * again when `items` (how many it has) changes. */
+export function useOwnInSight(items: number) {
   const nav = useRef<HTMLElement>(null);
   const { pathname } = useLocation();
   useLayoutEffect(() => {
     nav.current?.querySelector("[aria-current=page]")?.scrollIntoView({ block: "nearest", inline: "center" });
-  }, [pathname]);
+  }, [pathname, items]);
+  return nav;
+}
+
+/** A row of tabs under a page's title. */
+export function TabRow({ label, items }: { label: string; items: readonly { to: string; label: string }[] }) {
+  const nav = useOwnInSight(items.length);
   return (
-    <nav ref={nav} aria-label={label} className="-mx-4 flex gap-1 overflow-x-auto border-b px-4 md:mx-0 md:px-0">
+    <nav
+      ref={nav}
+      aria-label={label}
+      className="-mx-[18px] flex gap-1 overflow-x-auto border-b px-[18px] md:mx-0 md:px-0"
+    >
       {items.map(({ to, label }) => (
         <NavLink
           key={to}
@@ -50,7 +58,7 @@ export function StateTabs() {
   return <TabRow label={t.overview} items={tabs.map(({ to, key }) => ({ to, label: t[key] }))} />;
 }
 
-/** An Estado page: the tabs, its title and what it shows. */
+/** A page of cards: its tabs, if it has them, its title and what it shows. */
 export function StatePage({
   title,
   subtitle,
@@ -61,13 +69,12 @@ export function StatePage({
   title: string;
   subtitle: string;
   aside?: ReactNode;
-  /** The tabs above it: the Estado's unless given. */
   nav?: ReactNode;
   children: ReactNode;
 }) {
   return (
     <div className="flex flex-col gap-6">
-      {nav ?? <StateTabs />}
+      {nav}
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div className="flex flex-col gap-1">
           <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>

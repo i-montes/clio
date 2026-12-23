@@ -59,7 +59,7 @@ function Tiles({ s }: { s: State }) {
   const t = useT().state;
   const vaultVariant = { open: "success", locked: "warning", stopped: "warning", missing: "secondary" } as const;
   return (
-    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+    <div className="grid gap-4 @md:grid-cols-2 @2xl:grid-cols-3">
       <Tile title={t.model} icon={Cpu}>
         <Big>{s.model ?? t.noModel}</Big>
         {s.provider && (
@@ -211,7 +211,7 @@ export function Status() {
           <DoctorCard d={data.doctor} />
         </>
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid gap-4 @md:grid-cols-2 @2xl:grid-cols-3">
           {Array.from({ length: 6 }, (_, i) => (
             <Skeleton key={i} className="h-32 rounded-xl" />
           ))}

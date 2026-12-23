@@ -189,6 +189,7 @@ pub(crate) fn json_of(t: &Task) -> serde_json::Value {
         "said": state_word(t.state),
         "channel": sanitize::line(&t.channel),
         "by": t.by,
+        "aside": t.aside(),
         "due_ms": t.due_ms,
         "wake": t.wake,
         "pending": t.pending,

@@ -9,16 +9,17 @@ import { Button } from "../../components/ui/button";
 import { Card, CardContent } from "../../components/ui/card";
 import { fill, useT } from "../../i18n";
 import { took, when } from "../../lib/format";
-import { Failed, Loading, StatePage } from "./tabs";
+import { Failed, Loading } from "./tabs";
 
 /** How rounds are set and the last ones, newest first, with what each told. */
-export function RoundPage() {
+export function Rounds() {
   const e = useT().estado;
   const t = e.round;
   const { data, error } = useLive("/api/rounds", RoundsSchema);
   const [limit, setLimit] = useState(10);
   return (
-    <StatePage title={t.title} subtitle={t.subtitle}>
+    <section className="flex flex-col gap-3">
+      <h2 className="text-lg font-semibold">{t.title}</h2>
       {error ? (
         <Failed error={error} />
       ) : !data ? (
@@ -95,6 +96,6 @@ export function RoundPage() {
           )}
         </>
       )}
-    </StatePage>
+    </section>
   );
 }

@@ -1,5 +1,14 @@
-import { ChevronDown, LayoutGrid, ListChecks, type LucideIcon, MessageCircle, Network, Pencil } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import {
+  ChevronDown,
+  ListChecks,
+  type LucideIcon,
+  MessageCircle,
+  Network,
+  SlidersHorizontal,
+  Wallet,
+  Wrench,
+} from "lucide-react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router";
 
 import { useChannels } from "../api/channels";
@@ -9,66 +18,79 @@ import { cn } from "../lib/utils";
 import { useUi } from "../store/ui";
 import { ChannelMenu } from "./channel-menu";
 import { ChannelIcon, colorOf } from "./channel-style";
-import { ClioPanel } from "./clio-panel";
-import { Enso, press } from "./design";
+import { press } from "./design";
 import { barRow, Drawer } from "./drawer";
-import { Pieces } from "./pieces";
 
-const tabs: { to: string; key: "chat" | "approvals" | "create" | "memory"; icon: LucideIcon }[] = [
+type Key = "chat" | "approvals" | "parts" | "memory" | "usage" | "settings";
+
+/** The page's places, in order. The bar at the left has them all, the chat as its channels and
+ * Ajustes at its foot; the phone's tab bar has room for five: Gastos is in the drawer. */
+const tabs: { to: string; key: Key; icon: LucideIcon }[] = [
   { to: "/", key: "chat", icon: MessageCircle },
   { to: "/approvals", key: "approvals", icon: ListChecks },
-  { to: "/create", key: "create", icon: Pencil },
+  { to: "/parts", key: "parts", icon: Wrench },
   { to: "/memory", key: "memory", icon: Network },
+  { to: "/usage", key: "usage", icon: Wallet },
+  { to: "/settings", key: "settings", icon: SlidersHorizontal },
 ];
 
 const round = cn("glass pointer-events-auto relative grid size-[42px] place-items-center rounded-full", press, "hover:bg-soft");
 
-/** A tab's scrolling page, under the top bar and above the tab bar. */
-export const Page = ({ children }: { children: ReactNode }) => (
-  <div className="fade-top h-full overflow-y-auto px-[18px] pt-[62px] pb-[110px] [scrollbar-width:none] md:pb-12 md:[scrollbar-width:thin]">
-    <div className="mx-auto max-w-2xl">{children}</div>
-  </div>
-);
+/** A tab's scrolling page, under the top bar and above the tab bar; `wide` for cards and tables. */
+export function Page({ children, wide }: { children: ReactNode; wide?: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const { pathname } = useLocation();
+  // The same box holds the next page too: it opens at its top. In braces: newer browsers return a
+  // promise from scrollTo, and React would call it as the effect's cleanup.
+  useLayoutEffect(() => {
+    ref.current?.scrollTo(0, 0);
+  }, [pathname]);
+  return (
+    <div
+      ref={ref}
+      className="fade-top h-full overflow-y-auto px-[18px] pt-[62px] pb-[110px] [scrollbar-width:none] md:pb-12 md:[scrollbar-width:thin]"
+    >
+      <div className={cn("@container mx-auto", wide ? "max-w-5xl" : "max-w-2xl")}>{children}</div>
+    </div>
+  );
+}
 
 /**
- * The design's frame: the top bar (channels, the title, Piezas and Clio), the tab page, the
- * floating tab bar, the drawer of channels and the sheets. On a wide screen the drawer is fixed at
- * the left and holds the tabs, so there is no tab bar.
+ * The one frame of every page: the top bar (the menu and the title), the page, the floating tab
+ * bar and the drawer with the pages and the channels. On a wide screen the drawer is fixed at the
+ * left, so there is no tab bar.
  */
-export function Frame({ onStop }: { onStop: () => void }) {
+export function Frame() {
   const t = useT().web;
   const path = useLocation().pathname;
   const [drawer, setDrawer] = useState(false);
-  const [open, setOpen] = useState<"parts" | "clio" | null>(null);
   const channel = useUi((s) => s.channel);
   const channels = useChannels().data?.channels;
   const waiting = useClioState().data?.waiting ?? 0;
-  const tab = tabs.find((x) => x.to !== "/" && path.startsWith(x.to))?.key ?? "chat";
+  const tab = tabs.find((x) => (x.to === "/" ? path === "/" : path.startsWith(x.to)))?.key;
   const here = channels?.find((c) => c.key === channel);
-  const title = tab === "chat" ? (here?.name ?? "Principal") : t.tabs[tab];
+  const title = tab === "chat" ? (here?.name ?? "Principal") : tab ? t.tabs[tab] : "Clio";
   const unread = channels?.some((c) => c.key !== channel && !c.archived && c.unread);
   return (
     <div className="flex h-svh overflow-hidden bg-background">
       <Drawer open={drawer} onClose={() => setDrawer(false)}>
-        {tabs
-          .filter((x) => x.key !== "chat")
-          .map(({ to, key, icon: Icon }) => (
-            <NavLink key={to} to={to} className={({ isActive }) => barRow(isActive)}>
-              <Icon className="mx-[3px] size-[18px]" strokeWidth={1.7} aria-hidden="true" />
-              <span className="flex-1">{t.tabs[key]}</span>
-              {key === "approvals" && waiting > 0 && (
-                <span className="grid h-[18px] min-w-[18px] place-items-center rounded-full bg-seal px-1 text-[11px] font-semibold text-background">
-                  {waiting}
-                </span>
-              )}
-            </NavLink>
-          ))}
+        {tabs.slice(1, -1).map(({ to, key, icon: Icon }) => (
+          <NavLink key={to} to={to} onClick={() => setDrawer(false)} className={({ isActive }) => barRow(isActive)}>
+            <Icon className="mx-[3px] size-[18px]" strokeWidth={1.7} aria-hidden="true" />
+            <span className="flex-1">{t.tabs[key]}</span>
+            {key === "approvals" && waiting > 0 && (
+              <span className="grid h-[18px] min-w-[18px] place-items-center rounded-full bg-seal px-1 text-[11px] font-semibold text-background">
+                {waiting}
+              </span>
+            )}
+          </NavLink>
+        ))}
       </Drawer>
       <div className="relative min-w-0 flex-1">
-        <header className="pointer-events-none absolute inset-x-0 top-2 z-20 grid h-[52px] grid-cols-[1fr_auto_1fr] items-center px-2.5 md:top-0 md:grid-cols-[1fr_auto] md:px-4">
+        <header className="pointer-events-none absolute inset-x-0 top-2 z-20 grid h-[52px] grid-cols-[1fr_auto_1fr] items-center px-2.5 md:top-0 md:flex md:px-4">
           <button
             type="button"
-            aria-label={t.channels}
+            aria-label={t.nav}
             aria-expanded={drawer}
             onClick={() => setDrawer(true)}
             className={cn(round, "justify-self-start md:hidden")}
@@ -88,7 +110,7 @@ export function Frame({ onStop }: { onStop: () => void }) {
               <i className="absolute top-[9px] right-[9px] size-2 box-content rounded-full border-2 border-background bg-seal" />
             )}
           </button>
-          <div className="flex min-w-0 items-center md:col-start-1 md:justify-self-start">
+          <div className="flex min-w-0 items-center">
             <button
               type="button"
               onClick={() => setDrawer(true)}
@@ -118,34 +140,16 @@ export function Frame({ onStop }: { onStop: () => void }) {
             </button>
             {tab === "chat" && here && <ChannelMenu c={here} className="pointer-events-auto max-md:hidden" />}
           </div>
-          <div className="pointer-events-auto flex justify-self-end rounded-3xl max-md:glass md:col-start-2 md:gap-1">
-            <button
-              type="button"
-              aria-label={t.pieces}
-              onClick={() => setOpen("parts")}
-              className={cn("grid size-[42px] place-items-center rounded-full md:size-9 md:rounded-lg", press)}
-            >
-              <LayoutGrid className="size-5" strokeWidth={1.7} />
-            </button>
-            <button
-              type="button"
-              aria-label={t.clio}
-              onClick={() => setOpen("clio")}
-              className={cn("grid size-[42px] place-items-center rounded-full md:size-9 md:rounded-lg", press)}
-            >
-              <Enso />
-            </button>
-          </div>
         </header>
         <main className="absolute inset-0">
           <Outlet />
         </main>
         <nav className="glass absolute inset-x-3 bottom-3.5 z-20 mx-auto flex md:hidden h-[58px] max-w-xl gap-1 rounded-[30px] p-[5px]">
-          {tabs.map(({ to, key, icon: Icon }) => (
+          {tabs.filter((x) => x.key !== "usage").map(({ to, key, icon: Icon }) => (
             <NavLink
               key={to}
               to={to}
-              end
+              end={to === "/"}
               className={({ isActive }) =>
                 cn(
                   "relative flex flex-1 flex-col items-center justify-center gap-px rounded-[25px] text-[10px] text-muted-foreground",
@@ -165,8 +169,6 @@ export function Frame({ onStop }: { onStop: () => void }) {
           ))}
         </nav>
       </div>
-      <Pieces open={open === "parts"} onClose={() => setOpen(null)} />
-      <ClioPanel open={open === "clio"} onClose={() => setOpen(null)} onStop={onStop} />
     </div>
   );
 }

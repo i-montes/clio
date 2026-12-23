@@ -23,7 +23,7 @@ const tabs = [
   { to: "/parts/away", key: "away" },
 ] as const;
 
-/** A Piezas page: its tabs, its title and what it holds. */
+/** A Herramientas page: its tabs, its title and what it holds. */
 export function PartsPage(props: {
   title: string;
   subtitle: string;
@@ -33,7 +33,7 @@ export function PartsPage(props: {
   const t = useT();
   const nav = (
     <TabRow
-      label={t.nav.parts}
+      label={t.web.tabs.parts}
       items={tabs.map(({ to, key }) => ({ to, label: t.piezas.tabs[key] }))}
     />
   );

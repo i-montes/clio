@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::super::home::{Config, Dirs};
 use super::super::services::tests::{approve, dirs_in, manifest};
-use super::super::{away, mcp_servers, services, skills};
+use super::super::{away, mcp_servers, services, skills, vault};
 use super::auth;
 use super::tests::{Got, Running, call, get, json_post, login, start};
 
@@ -164,6 +164,10 @@ fn an_mcp_server_is_confirmed_only_as_it_was_shown() {
     assert_eq!(list["servers"][0]["name"], "srv");
     assert_eq!(list["servers"][0]["confirmed"], false);
     assert_eq!(list["servers"][0]["tools"].as_array().unwrap().len(), 2);
+    // Not one of the catalog's: it goes by its own name.
+    assert_eq!(list["servers"][0]["title"], "srv");
+    assert_eq!(list["servers"][0]["catalog"], Value::Null);
+    assert_eq!(list["servers"][0]["update"], false);
     let shown = p.get("/api/parts/mcp/srv");
     let digest = shown["confirm"]["digest"].as_str().unwrap().to_owned();
     assert!(
@@ -190,6 +194,143 @@ fn an_mcp_server_is_confirmed_only_as_it_was_shown() {
     p.ok("/api/parts/mcp/srv/remove", &json!({}));
     assert!(skills::record(&root, "srv").is_none());
     assert_eq!(p.get("/api/parts/mcp")["servers"], json!([]));
+}
+
+/// A proposal of server `mf`, marked as catalog entry `catalog`, set aside by a chat's run.
+fn proposal(d: &Dirs, mf: &m::Manifest, catalog: &str) -> clio_toolhost::pending::Pending {
+    let text = m::compose(mf);
+    let args = json!({"catalog": catalog, "name": mf.name, "description": mf.description,
+        "sha256": clio_toolhost::skills::digest(&text, &[]), "skill_md": text, "files": [],
+        "update": false, "look": {"tools": []}});
+    let state = super::super::pending::state(d);
+    clio_toolhost::pending::set_aside_mcp(&state, "r1", "s1", args, "it asked").unwrap()
+}
+
+// S-70: the catalog says what each server is, what it needs and which one waits for the person
+// already; adding that one again is the same item, and only one that is exactly the catalog's
+// counts. One installed goes by the catalog's title and asks for its key in the page.
+#[test]
+fn a_catalog_server_is_connected_from_the_page() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    let root = mcp_servers::root(&d);
+    let p = Page::new(&d);
+    let entry = |list: &Value, name: &str| {
+        let all = list["catalog"].as_array().unwrap();
+        all.iter().find(|c| c["name"] == name).unwrap().clone()
+    };
+    let list = p.get("/api/parts/mcp");
+    let gmail = entry(&list, "gmail");
+    assert_eq!(gmail["title"], "Gmail");
+    assert!(gmail["description"].as_str().is_some_and(|x| !x.is_empty()));
+    // Google registers no client for Clio: she makes the person's in the chat.
+    assert_eq!(gmail["needs"], "chat");
+    assert_eq!(entry(&list, "notion")["needs"], "sign_in");
+    assert_eq!(gmail["where"], Value::Null);
+    assert_eq!(gmail["waiting"], Value::Null);
+    assert_eq!(entry(&list, "playwright")["needs"], Value::Null);
+    let tavily = entry(&list, "tavily");
+    assert_eq!(tavily["needs"], "key");
+    assert!(tavily["where"].to_string().contains("app.tavily.com"));
+
+    let of = |name: &str| {
+        let e = clio_toolhost::catalog::entry(name).unwrap();
+        clio_toolhost::catalog::manifest(&e, &root)
+    };
+    let github = of("github");
+    let waits = proposal(&d, &github, "github");
+    let mut alike = of("tavily");
+    alike.network.push("example.com:443".into());
+    proposal(&d, &alike, "tavily");
+    let list = p.get("/api/parts/mcp");
+    assert_eq!(entry(&list, "github")["waiting"], waits.id.as_str());
+    assert_eq!(entry(&list, "github")["installed"], false);
+    assert_eq!(entry(&list, "tavily")["waiting"], Value::Null);
+    let again = p.ok("/api/parts/mcp/add", &json!({ "name": "github" }));
+    assert_eq!(again["id"], waits.id.as_str());
+    let items = || p.get("/api/pending")["items"].as_array().unwrap().clone();
+    assert_eq!(items().len(), 2);
+
+    // Installed as its approval leaves it: off until its key is in the vault.
+    let st: State = serde_json::from_value(json!({"name": "github", "package": github.identity(),
+        "version": "", "entry": "", "tree": "", "integrity": "", "confirmed": true, "tools": []}))
+    .unwrap();
+    {
+        let _l = m::lock_root(&root).unwrap();
+        m::save_state(&root, &st).unwrap();
+    }
+    let new = skills::New {
+        name: "github",
+        description: &github.description,
+        skill_md: &m::compose(&github),
+        files: &[],
+        by: "person",
+        verdict: "approved",
+    };
+    skills::register_in(&root, skills::Kind::Mcp, &new).unwrap();
+    mcp_servers::set_on_by(&d, "github", false, m::remote::NEEDS_KEY).unwrap();
+    let list = p.get("/api/parts/mcp");
+    let s = &list["servers"][0];
+    assert_eq!(s["title"], "GitHub");
+    assert_eq!(s["catalog"], "github");
+    assert_eq!(s["needs"], "key");
+    assert_eq!(s["update"], false);
+    assert_eq!(entry(&list, "github")["installed"], true);
+    let asked = p.ok("/api/parts/mcp/github/login", &json!({}));
+    let item = items().into_iter().find(|i| i["id"] == asked["id"]);
+    assert_eq!(
+        item.unwrap()["secret"]["dest"],
+        "mcp:api.githubcopilot.com",
+        "{asked}"
+    );
+}
+
+// S-79: a Google server that waits for its sign-in goes to the chat, where Clio makes the person's
+// client, until the vault has one: then it signs in from the page. A vault that cannot tell does
+// not say it lacks it, and another service's server signs in as always.
+#[test]
+fn a_google_server_without_its_client_goes_to_the_chat() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    let root = mcp_servers::root(&d);
+    for name in ["gmail", "notion"] {
+        let e = clio_toolhost::catalog::entry(name).unwrap();
+        let mf = clio_toolhost::catalog::manifest(&e, &root);
+        let new = skills::New {
+            name,
+            description: &mf.description,
+            skill_md: &m::compose(&mf),
+            files: &[],
+            by: "person",
+            verdict: "approved",
+        };
+        skills::register_in(&root, skills::Kind::Mcp, &new).unwrap();
+        let st: State = serde_json::from_value(json!({"name": name, "package": mf.identity(),
+            "version": "", "entry": "", "tree": "", "integrity": "", "confirmed": true,
+            "tools": []}))
+        .unwrap();
+        let _l = m::lock_root(&root).unwrap();
+        m::save_state(&root, &st).unwrap();
+    }
+    for name in ["gmail", "notion"] {
+        mcp_servers::set_on_by(&d, name, false, m::remote::NEEDS_SIGN_IN).unwrap();
+    }
+    let p = Page::new(&d);
+    let needs = |name: &str| {
+        let list = p.get("/api/parts/mcp");
+        let all = list["servers"].as_array().unwrap();
+        all.iter().find(|s| s["name"] == name).unwrap()["needs"].clone()
+    };
+    assert_eq!(needs("gmail"), "sign_in", "no vault to ask");
+    mcp_servers::tests::vault_in(&d);
+    assert_eq!(needs("gmail"), "chat");
+    assert_eq!(needs("notion"), "sign_in");
+    let client = m::remote::family_client_name("google");
+    let value = clio_vault::SecretValue::new(json!({"id": "x", "secret": "s3cr3t"}).to_string());
+    vault::replace(&d, &client, "mcp:oauth2.googleapis.com", &value).unwrap();
+    assert_eq!(needs("gmail"), "sign_in");
+    vault::forget(&d, &client).unwrap();
+    assert_eq!(needs("gmail"), "chat");
 }
 
 // S-68: the page shows every file of a skill before the person's yes, and the yes adds exactly

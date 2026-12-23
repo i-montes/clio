@@ -905,7 +905,7 @@ pub fn put(dirs: &Dirs, name: &str, dest: &str, value: &SecretValue) -> Res<()> 
 /// Every secret by name, where each may go (`TOOL:DOMAIN`) and whether it is still given (not
 /// revoked): never a value. The vault must be running and open.
 pub(crate) fn names(dirs: &Dirs) -> Res<Vec<(String, Vec<String>, bool)>> {
-    let r = VaultClient::new(&running_paths(dirs)?.person)
+    let r = VaultClient::new(&paths(dirs)?.person)
         .with_timeout(Duration::from_secs(5))
         .call(&Request::List)
         .map_err(|e| e.to_string())?;
