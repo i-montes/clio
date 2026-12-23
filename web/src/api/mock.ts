@@ -194,7 +194,7 @@ const fixed: Record<string, unknown> = {
     vault: "open",
     bypass: null,
     window: { ends_ms: now + 38 * min },
-    waiting: 1,
+    waiting: 2,
     doctor: { ok: 20, warn: 1, fail: 0, issues: [{ level: "warn", msg: "Un aviso de prueba", hint: null }] },
     tailnet: "https://vps.tail1234.ts.net:8443",
   },

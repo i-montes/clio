@@ -323,6 +323,7 @@ const es = {
       updated: "Actualizada",
       due: "Para {time}",
       recommended: "recomendada",
+      answered: "Respuesta enviada",
     },
     make: {
       sub: "Pídele a Clio un documento, una tabla o una página.",
@@ -1189,6 +1190,7 @@ const en: Words = {
       updated: "Updated",
       due: "For {time}",
       recommended: "recommended",
+      answered: "Answer sent",
     },
     make: {
       sub: "Ask Clio for a document, a table or a page.",
