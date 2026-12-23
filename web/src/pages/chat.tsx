@@ -1,5 +1,6 @@
 import { ArrowDown, ArrowUp, Paperclip, SlidersHorizontal, Square, Wrench } from "lucide-react";
-import { type FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import useSWR from "swr";
 
 import { events, readMessages, send, stop, useChannels } from "../api/channels";
@@ -131,7 +132,9 @@ function Conversation({ channel }: { channel: string }) {
   // All of them up: one still going, or refused, holds the message until it ends or is taken out.
   const can = names.length === files.length && (!!draft.text.trim() || names.length > 0);
   const box = useRef<HTMLDivElement>(null);
+  // Whether the conversation follows its end, and where it was scrolled to.
   const stick = useRef(true);
+  const top = useRef(0);
   // `took`: the `client_id`s the events name. `sending`: the last message on its way.
   const live = useRef({ after: null as number | null, running: false, sent: 0, took: new Set<string>() });
   const sending = useRef<Promise<unknown>>(Promise.resolve());
@@ -210,18 +213,30 @@ function Conversation({ channel }: { channel: string }) {
   const last = items[items.length - 1];
   const typing = running && !(last?.role === "clio" && last.id.startsWith("live:"));
 
-  useLayoutEffect(() => {
-    const b = box.current;
-    if (b && stick.current) b.scrollTop = b.scrollHeight;
-  }, [items.length, last?.text, typing]);
-
-  const onScroll = () => {
+  const onScroll = useCallback(() => {
     const b = box.current;
     if (!b) return;
     const gap = b.scrollHeight - b.scrollTop - b.clientHeight;
-    stick.current = gap < 140;
+    // Up to read (not up because the text got shorter): nothing takes them down but themselves.
+    if (gap > 1 && b.scrollTop < top.current) stick.current = false;
+    else if (gap < 40) stick.current = true;
+    top.current = b.scrollTop;
     setFar(gap > 180);
-  };
+  }, []);
+
+  // At its end it stays there whatever grows: new text, a card that loads late, the room the
+  // attached files take.
+  const failed = !!error && !known;
+  useEffect(() => {
+    const b = box.current;
+    if (!b) return;
+    const o = new ResizeObserver(() => {
+      if (stick.current) b.scrollTop = b.scrollHeight;
+      onScroll();
+    });
+    for (const e of [b, ...b.children]) o.observe(e);
+    return () => o.disconnect();
+  }, [failed, onScroll]);
 
   const before = known?.before;
   const earlier = async () => {
@@ -229,8 +244,14 @@ function Conversation({ channel }: { channel: string }) {
     try {
       const r = await readMessages(channel, before);
       stick.current = false;
-      // Asked for twice, or started over meanwhile: this page has no place.
-      setKnown((k) => (k?.before === before ? { ...k, items: [...r.items, ...k.items], before: r.before } : k));
+      const b = box.current;
+      const below = b ? b.scrollHeight - b.scrollTop : 0;
+      flushSync(() =>
+        // Asked for twice, or started over meanwhile: this page has no place.
+        setKnown((k) => (k?.before === before ? { ...k, items: [...r.items, ...k.items], before: r.before } : k)),
+      );
+      // It goes in above: what was on the screen stays there.
+      if (b) b.scrollTop = b.scrollHeight - below;
     } catch (e) {
       toast({ kind: "error", title: words.error.title, body: e instanceof Error ? e.message : String(e) });
     }
@@ -279,7 +300,7 @@ function Conversation({ channel }: { channel: string }) {
   };
 
   // With something to show, a reading that failed takes nothing away: the next one brings what is new.
-  if (error && !known)
+  if (failed)
     return (
       <div className="mx-auto max-w-2xl px-[18px] pt-[62px]">
         <Failed error={error} />
@@ -341,7 +362,10 @@ function Conversation({ channel }: { channel: string }) {
         <button
           type="button"
           aria-label={t.jump}
-          onClick={() => box.current?.scrollTo({ top: box.current.scrollHeight, behavior: "smooth" })}
+          onClick={() => {
+            stick.current = true;
+            box.current?.scrollTo({ top: box.current.scrollHeight, behavior: "smooth" });
+          }}
           className={cn(
             "absolute right-4 bottom-[150px] z-10 grid size-[38px] place-items-center rounded-full border bg-card shadow-[0_4px_14px_var(--shade)] transition-colors hover:bg-soft md:bottom-[88px]",
             focus,
