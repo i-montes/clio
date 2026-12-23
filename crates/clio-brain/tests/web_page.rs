@@ -197,14 +197,16 @@ fn env(c: &mut Command, home: &Path, run: &Path) {
         .env_remove("CLAUDE_CODE_OAUTH_TOKEN");
 }
 
-/// A free port for a page that starts later. Never one the system gives to connections (from 32768
-/// on Linux, 49152 on macOS): another test's could take it before the page does.
+/// A free port for a page that starts later, and the next one, its fallback for the tailnet. Never
+/// ones the system gives to connections (from 32768 on Linux, 49152 on macOS): another test's
+/// could take them before the page does.
 fn free_port() -> u16 {
     use std::sync::atomic::{AtomicU16, Ordering};
     static NEXT: AtomicU16 = AtomicU16::new(0);
-    let from = 20_000 + (std::process::id() % 1_000) as u16 * 10;
-    std::iter::repeat_with(|| from + NEXT.fetch_add(1, Ordering::Relaxed))
-        .find(|p| TcpListener::bind(("127.0.0.1", *p)).is_ok())
+    let from = 20_000 + (std::process::id() % 600) as u16 * 20;
+    let free = |p: u16| TcpListener::bind(("127.0.0.1", p)).is_ok();
+    std::iter::repeat_with(|| from + NEXT.fetch_add(2, Ordering::Relaxed))
+        .find(|p| free(*p) && free(p + 1))
         .unwrap()
 }
 
