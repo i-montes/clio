@@ -3224,3 +3224,49 @@ fn the_pages_words_wait_for_the_chat_and_are_not_held_by_away_off() {
         "{e}"
     );
 }
+
+// A state file cut short (a power cut) is set aside as it was, never replaced by an empty one, and
+// a second one does not take the first's place; one that cannot be opened is an error, and stays.
+#[test]
+fn a_state_file_that_cannot_be_read_is_never_lost() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("s.json");
+    let add = |k: &str| {
+        with_json::<BTreeMap<String, u8>, _>(t.path(), "s.json", |m| {
+            m.insert(k.into(), 1);
+            m.len()
+        })
+    };
+    let read = |f: &str| fs::read_to_string(t.path().join(f)).unwrap();
+    fs::write(&file, r#"{"one": 1, "tw"#).unwrap();
+    assert_eq!(add("a"), Ok(1));
+    assert_eq!(read("s.json.bad"), r#"{"one": 1, "tw"#);
+    fs::write(&file, "").unwrap();
+    assert_eq!(add("b"), Ok(1));
+    assert_eq!(read("s.json.bad"), r#"{"one": 1, "tw"#);
+    assert_eq!(read("s.json.2.bad"), "");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(add("c").is_err());
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(add("c"), Ok(2), "«b» is still there");
+}
+
+// A look at a state file writes nothing: neither a file that was not there nor the same one again.
+#[test]
+fn a_state_file_is_written_only_when_it_changes() {
+    use std::os::unix::fs::MetadataExt;
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("s.json");
+    let with = |f: &dyn Fn(&mut Vec<u8>)| with_json(t.path(), "s.json", |v| f(v)).unwrap();
+    with(&|_| ());
+    assert!(!file.exists());
+    with(&|v| v.push(1));
+    // Each write is a new file put in the old one's place.
+    let ino = || fs::metadata(&file).unwrap().ino();
+    let first = ino();
+    with(&|v| assert_eq!(v, &[1]));
+    assert_eq!(ino(), first);
+    with(&|v| v.push(2));
+    assert_ne!(ino(), first);
+}

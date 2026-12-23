@@ -1137,3 +1137,90 @@ fn a_message_carries_the_files_sent_from_the_page() {
     assert_eq!(post(&r, "/api/shutdown", s, &json!({})).status, 200);
     r.done.join().unwrap().unwrap();
 }
+
+/// The events of `principal` as the page reads them.
+fn page_events(d: &Dirs) -> (u16, Value) {
+    chat::route(
+        d,
+        "GET",
+        "/api/channels/principal/events",
+        "after=0",
+        &Value::Null,
+    )
+    .unwrap()
+}
+
+// With the disk full nothing can be written, and what waits is still there: the page sees it, its
+// turn starts, and what could not be kept or dropped says so instead of seeming done.
+#[test]
+fn a_full_disk_does_not_hide_what_waits() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    chat::queue(&d, "principal", "hola", "c1").unwrap();
+    // The state's next copy cannot be written.
+    std::fs::create_dir(d.data.join("web/chat/principal.json.tmp")).unwrap();
+    let (status, ev) = page_events(&d);
+    assert_eq!((status, &ev["queued"]), (200, &json!(1)), "{ev}");
+    chat::tick(&d, &mut HashMap::new(), record);
+    assert_eq!(started(&d), ["principal"]);
+    assert_eq!(
+        chat::queue(&d, "principal", "otra", "c2").unwrap_err().0,
+        500
+    );
+    let stop = "/api/channels/principal/stop";
+    let (status, said) = chat::route(&d, "POST", stop, "", &Value::Null).unwrap();
+    assert_eq!(status, 500, "{said}");
+    assert!(chat::take(&d, "principal").is_err());
+    let (_, ev) = page_events(&d);
+    assert_eq!(
+        (&ev["queued"], ev["events"].as_array().unwrap().len()),
+        (&json!(1), 0),
+        "nothing said of a turn that took nothing: {ev}"
+    );
+}
+
+// Clio's words come a hundred a second: each is a line of the events file, and the state, which
+// waits for the disk, is not written for them. Their `seq` goes on all the same, also after a line
+// left half written.
+#[test]
+fn an_event_writes_only_the_events_file() {
+    use std::io::Write as _;
+    use std::os::unix::fs::MetadataExt;
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    chat::queue(&d, "principal", "hola", "c1").unwrap();
+    let taken = chat::take(&d, "principal").unwrap().unwrap();
+    let dir = d.data.join("web/chat");
+    let ino = || std::fs::metadata(dir.join("principal.json")).unwrap().ino();
+    let before = ino();
+    let delta = |t: &str| json!({"kind": "text_delta", "text": t});
+    chat::push(&d, "principal", delta("a"));
+    let mut f = std::fs::File::options()
+        .append(true)
+        .open(dir.join("principal.events.jsonl"))
+        .unwrap();
+    f.write_all(br#"{"kind":"text_del"#).unwrap();
+    chat::push(&d, "principal", delta("b"));
+    assert_eq!(chat::queue(&d, "principal", "hola", "c1").unwrap(), (1, 3));
+    assert_eq!(ino(), before, "the state is as it was");
+    chat::ended(&d, "principal", taken, &super::super::away::Outcome::Done);
+    let (_, ev) = page_events(&d);
+    let seen: Vec<(u64, &str)> = ev["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["seq"].as_u64().unwrap(), e["kind"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (1, "turn_start"),
+            (2, "text_delta"),
+            (3, "text_delta"),
+            (4, "turn_end")
+        ],
+        "{ev}"
+    );
+}

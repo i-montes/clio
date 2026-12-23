@@ -228,6 +228,21 @@ pub(crate) fn with_json<T, R>(root: &Path, file: &str, f: impl FnOnce(&mut T) ->
 where
     T: Default + Serialize + for<'a> Deserialize<'a>,
 {
+    with_json_then(root, file, f, |_| ())
+}
+
+/// `with_json`, and `then` once what `f` changed is on the disk, still under the lock. Written only
+/// when `f` changed it. A file that is no JSON of `T` is set aside (`.bad`), and one that cannot be
+/// opened is an error: neither is taken for an empty one and written over.
+pub(crate) fn with_json_then<T, R>(
+    root: &Path,
+    file: &str,
+    f: impl FnOnce(&mut T) -> R,
+    then: impl FnOnce(&T),
+) -> Res<R>
+where
+    T: Default + Serialize + for<'a> Deserialize<'a>,
+{
     mkdir_private(root)?;
     let lock = root.join(".lock");
     let l = fs::OpenOptions::new()
@@ -240,18 +255,57 @@ where
     rustix::fs::flock(&l, rustix::fs::FlockOperation::LockExclusive)
         .map_err(|e| format!("{}: {e}", lock.display()))?;
     let p = root.join(file);
-    let mut v: T = fs::read_to_string(&p)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default();
+    let mut v = match fs::read(&p) {
+        Ok(b) => match serde_json::from_slice(&b) {
+            Ok(v) => v,
+            Err(e) => {
+                set_aside(&p, &e)?;
+                T::default()
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => T::default(),
+        Err(e) => return Err(io_err(&p, &e)),
+    };
+    let json = |v: &T| serde_json::to_vec_pretty(v).map_err(|e| e.to_string());
+    let before = json(&v)?;
     let out = f(&mut v);
-    let tmp = p.with_extension("json.tmp");
-    write_private(
-        &tmp,
-        &serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?,
-    )?;
-    fs::rename(&tmp, &p).map_err(|e| io_err(&p, &e))?;
+    let after = json(&v)?;
+    if after != before {
+        replace(&p, &after)?;
+    }
+    then(&v);
     Ok(out)
+}
+
+/// `bytes` in place of what `p` holds: after a power cut it holds the one or the other, whole.
+fn replace(p: &Path, bytes: &[u8]) -> Res<()> {
+    let sync = |x: &Path| {
+        fs::File::open(x)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| io_err(x, &e))
+    };
+    let tmp = p.with_extension("json.tmp");
+    write_private(&tmp, bytes)?;
+    sync(&tmp)?;
+    fs::rename(&tmp, p).map_err(|e| io_err(p, &e))?;
+    // The rename too.
+    p.parent().map_or(Ok(()), sync)
+}
+
+/// Moves the unreadable `p` to `<p>.bad` (`.2.bad`… when there is one already).
+fn set_aside(p: &Path, why: &serde_json::Error) -> Res<()> {
+    let (mut bad, mut n) = (p.with_extension("json.bad"), 1);
+    while bad.exists() {
+        n += 1;
+        bad = p.with_extension(format!("json.{n}.bad"));
+    }
+    fs::rename(p, &bad).map_err(|e| io_err(p, &e))?;
+    eprintln!(
+        "clio: {} could not be read ({why}): kept as {}",
+        p.display(),
+        bad.display()
+    );
+    Ok(())
 }
 
 /// The file whose presence says the person turned away off (`clio away off`).

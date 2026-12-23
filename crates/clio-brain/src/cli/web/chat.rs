@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -74,9 +74,17 @@ struct State {
     /// The number of the next turn a queue is taken for (from 1).
     #[serde(default)]
     next_turn: u64,
-    /// The last event's `seq`.
-    #[serde(default)]
+    /// The last event's `seq`, as of the last turn's start or end: an event alone is written only
+    /// in the events file (`last_seq`). A model's words come a hundred a second, and each write of
+    /// this file waits for the disk.
+    #[serde(default, rename = "seq")]
+    kept_seq: u64,
+    /// The last event's `seq` now.
+    #[serde(skip)]
     seq: u64,
+    /// The events to write once this is on the disk (`append`, `with_state`), one a line.
+    #[serde(skip)]
+    out: String,
     #[serde(default)]
     queue: Vec<Queued>,
     #[serde(default)]
@@ -128,33 +136,77 @@ fn with_state<R>(d: &Dirs, key: &str, f: impl FnOnce(&mut State) -> R) -> Res<R>
     if !channels::valid_name(key) {
         return Err("not a channel".into());
     }
-    away::with_json(&dir(d), &format!("{key}.json"), f)
+    away::with_json_then(
+        &dir(d),
+        &format!("{key}.json"),
+        |s: &mut State| {
+            s.seq = s.kept_seq.max(last_seq(d, key));
+            f(s)
+        },
+        |s| {
+            if let Err(e) = write_events(d, key, &s.out) {
+                eprintln!("clio: the page's event was lost: {e}");
+            }
+        },
+    )
 }
 
-/// Appends `ev` to `key`'s events with the next `seq` (`s` is the state, under its lock).
-fn append(d: &Dirs, key: &str, s: &mut State, mut ev: Value) -> Res<u64> {
+/// The `seq` of the last whole event in `key`'s events file (0: none).
+fn last_seq(d: &Dirs, key: &str) -> u64 {
+    const TAIL: i64 = 64 * 1024;
+    let Ok(mut f) = fs::File::open(events_file(d, key)) else {
+        return 0;
+    };
+    let mut last = |from: SeekFrom| {
+        let mut b = Vec::new();
+        // A file shorter than the tail refuses the seek, and is read from its start.
+        let _ = f.seek(from);
+        f.read_to_end(&mut b).ok()?;
+        b.rsplit(|c| *c == b'\n')
+            .find_map(|l| serde_json::from_slice::<Value>(l).ok()?["seq"].as_u64())
+    };
+    // All of it when an event is longer than the tail.
+    last(SeekFrom::End(-TAIL))
+        .or_else(|| last(SeekFrom::Start(0)))
+        .unwrap_or(0)
+}
+
+/// Writes `out` (whole lines, maybe none) at the end of `key`'s events.
+fn write_events(d: &Dirs, key: &str, out: &str) -> std::io::Result<()> {
+    if out.is_empty() {
+        return Ok(());
+    }
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .mode(0o600)
+        .open(events_file(d, key))?;
+    // A line left half written (a full disk, a power cut) ends here: these are read apart.
+    let mut end = *b"\n";
+    if f.seek(SeekFrom::End(-1)).is_ok() {
+        f.read_exact(&mut end)?;
+    }
+    let nl = if end == *b"\n" { "" } else { "\n" };
+    f.write_all(format!("{nl}{out}").as_bytes())
+}
+
+/// Adds `ev` to the channel's events with the next `seq` (`s` is the state, under its lock).
+fn append(s: &mut State, mut ev: Value) {
     s.seq += 1;
     match ev["kind"].as_str() {
-        Some("turn_start") => s.open = s.seq,
-        Some("turn_end") => s.open = 0,
+        Some("turn_start") => (s.open, s.kept_seq) = (s.seq, s.seq),
+        Some("turn_end") => (s.open, s.kept_seq) = (0, s.seq),
         _ => {}
     }
     ev["seq"] = json!(s.seq);
     ev["at_ms"] = json!(now_ms());
-    let p = events_file(d, key);
-    let mut f = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(&p)
-        .map_err(|e| super::super::io_err(&p, &e))?;
-    writeln!(f, "{ev}").map_err(|e| super::super::io_err(&p, &e))?;
-    Ok(s.seq)
+    s.out.push_str(&format!("{ev}\n"));
 }
 
 /// One event of channel `key`'s turn, for the page.
 pub(crate) fn push(d: &Dirs, key: &str, ev: Value) {
-    if let Err(e) = with_state(d, key, |s| append(d, key, s, ev)).and_then(|r| r) {
+    if let Err(e) = with_state(d, key, |s| append(s, ev)) {
         eprintln!("clio: the page's event was lost: {e}");
     }
 }
@@ -194,7 +246,7 @@ pub(crate) fn queue(d: &Dirs, key: &str, text: &str, client_id: &str) -> Result<
 pub(crate) fn take(d: &Dirs, key: &str) -> Res<Option<Taken>> {
     with_state(d, key, |s| {
         if s.queue.is_empty() {
-            return Ok(None);
+            return None;
         }
         trim(d, key);
         let turn = s.next_turn.max(1);
@@ -215,9 +267,9 @@ pub(crate) fn take(d: &Dirs, key: &str) -> Res<Option<Taken>> {
         // Their words too: a page that did not send them (another device, the terminal) shows them.
         let ev =
             json!({"kind": "turn_start", "turn": turn, "client_ids": t.ids(), "text": t.text()});
-        append(d, key, s, ev)?;
-        Ok(Some(t))
-    })?
+        append(s, ev);
+        Some(t)
+    })
 }
 
 /// A turn of the terminal's own in channel `key` (the person typed `text`, or Clio goes on: empty)
@@ -232,12 +284,12 @@ pub(crate) fn begin(d: &Dirs, key: &str, text: &str) -> Res<Taken> {
             s.page = false;
             ev["text"] = json!(text);
         }
-        append(d, key, s, ev)?;
-        Ok(Taken {
+        append(s, ev);
+        Taken {
             turn,
             queued: vec![],
-        })
-    })?
+        }
+    })
 }
 
 /// The channel whose conversation run `run` is now (its current session, or the one starting:
@@ -311,9 +363,9 @@ pub(crate) fn put_back(d: &Dirs, key: &str, t: Taken) {
         let mut q = t.queued;
         q.append(&mut s.queue);
         s.queue = q;
-        append(d, key, s, ev)
+        append(s, ev);
     });
-    if let Err(e) = r.and_then(|r| r) {
+    if let Err(e) = r {
         eprintln!("clio: the page's messages were lost: {e}");
     }
 }
@@ -793,7 +845,10 @@ fn send(d: &Dirs, key: &str, body: &Value) -> Out {
 fn events(d: &Dirs, key: &str, after: u64) -> Out {
     let (list, gap) = events_after(d, key, after);
     let (_, running) = where_is(d, key);
-    let queued = with_state(d, key, |s| s.queue.len()).unwrap_or(0);
+    let queued = match with_state(d, key, |s| s.queue.len()) {
+        Ok(n) => n,
+        Err(e) => return err(500, &e),
+    };
     (
         200,
         json!({
@@ -808,11 +863,14 @@ fn events(d: &Dirs, key: &str, after: u64) -> Out {
 /// `POST /api/channels/<key>/stop`: what waits is dropped and the away run working in the
 /// channel now is cut (`away::cut`).
 fn stop(d: &Dirs, key: &str) -> Out {
-    let dropped = with_state(d, key, |s| std::mem::take(&mut s.queue).len()).unwrap_or(0);
+    let dropped = with_state(d, key, |s| std::mem::take(&mut s.queue).len());
     let cut = channel_head(d, key)
         .filter(|(run, _)| away::working_in(d, run).is_some())
         .is_some_and(|(run, _)| away::cut(d, &run).is_ok());
-    (200, json!({ "stopped": cut, "dropped": dropped }))
+    match dropped {
+        Ok(n) => (200, json!({ "stopped": cut, "dropped": n })),
+        Err(e) => err(500, &e),
+    }
 }
 
 /// `GET /api/channels/<key>/messages?before=<cursor>&limit=<turns>`: a page of the channel's
