@@ -862,10 +862,20 @@ fn go(
             yield_wanted(&dir).then_some(Outcome::Yielded)
         }
     };
+    // The page's words never reached the model: the page shows them as not sent (`chat::ended`),
+    // for the person to send again or not.
+    let unsent = || {
+        let why = super::words::pick(
+            "Clio paró antes de leer tu mensaje",
+            "Clio stopped before she read your message",
+        );
+        Outcome::NotRun(why.to_owned())
+    };
     if let Some(o) = asked() {
-        // The page's words, not sent yet, wait for the chat that wants the conversation.
         let o = match o {
+            // Not sent yet, they wait for the chat that wants the conversation.
             Outcome::Yielded if !words.is_empty() => Outcome::Busy,
+            Outcome::Stopped(_) if !words.is_empty() => unsent(),
             o => o,
         };
         return (o, 0, last);
@@ -896,6 +906,11 @@ fn go(
             && !sum.text.trim().is_empty()
         {
             last.clone_from(&sum.text);
+        }
+        // Cut (the person, a signal, the time) before anything came of its prompt.
+        let cut = c.leaving.load(Ordering::SeqCst) || t.timed || asked().is_some();
+        if web && turns == 1 && !t.seen && t.ran.is_err() && cut {
+            break unsent();
         }
         if t.flagged {
             break Outcome::Stopped(if round::marks(d, run).0 {

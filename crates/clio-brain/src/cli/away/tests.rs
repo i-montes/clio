@@ -3305,3 +3305,42 @@ fn the_pages_words_are_kept_as_sent_before_they_go() {
         }
     }
 }
+
+// The page's stop while the turn still opens, or before anything came of its prompt: her words
+// never reached the model, so they are not sent (the page shows them so). Once they had, she
+// stopped the turn, as always.
+#[test]
+fn words_stopped_before_the_model_had_them_are_not_sent() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let file = d.runs.join("r1").join(CUT);
+    let not_sent = |o: Outcome| assert!(matches!(o, Outcome::NotRun(_)), "{o:?}");
+    let mut f = Fake::new(endless());
+    f.person = true;
+    let fake = Arc::new(f);
+    let (fk, at) = (fake.clone(), file.clone());
+    let open = move || {
+        std::fs::write(&at, "").unwrap();
+        Ok(fk.clone() as Arc<dyn Session>)
+    };
+    not_sent(run_with(&d, "r1", &AwayWhy::Web, Some("hola"), "", &ctx(&open)).unwrap());
+    assert_eq!(fake.turns(), 0);
+    for reached in [false, true] {
+        let at = file.clone();
+        let mut f = Fake::new(Box::new(move |_, c, w| {
+            if reached {
+                w(&Event::TurnStart);
+            }
+            std::fs::write(&at, "").unwrap();
+            until_cancelled(c)
+        }));
+        f.person = true;
+        f.fail_after = Some("killed");
+        let o = drive_web(&d, &Arc::new(f), "hola", |_| {});
+        if reached {
+            assert_eq!(o, Outcome::Stopped("you stopped her (the page)".into()));
+        } else {
+            not_sent(o);
+        }
+    }
+}

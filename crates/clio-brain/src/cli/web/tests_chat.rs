@@ -1358,3 +1358,36 @@ fn an_older_clio_beside_a_turn_loses_no_message() {
     let last = ev["events"].as_array().unwrap().last().unwrap();
     assert_eq!(last["outcome"], "stopped", "kept as sent: {ev}");
 }
+
+// The 15 s before a second start are for the message whose turn is starting, or gave it back: one
+// sent after a short turn starts at once, and so does one sent again because it was not sent.
+#[test]
+fn only_the_same_message_waits_to_start_again() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    let mut kicked = HashMap::new();
+    let mut starts = || {
+        chat::tick(&d, &mut kicked, record);
+        chat::tick(&d, &mut kicked, record);
+        started(&d).len()
+    };
+    let send = |id: &str| chat::queue(&d, "principal", "hola", id).unwrap();
+    let take = || chat::take(&d, "principal").unwrap().unwrap();
+    send("c1");
+    assert_eq!(starts(), 1);
+    chat::put_back(&d, "principal", take());
+    assert_eq!(starts(), 1, "given back: the same one");
+    take();
+    all_die(&d);
+    assert_eq!(starts(), 1, "its turn died: the same one");
+    chat::ended(&d, "principal", take(), &super::super::away::Outcome::Done);
+    send("c2");
+    assert_eq!(starts(), 2);
+    // Its page sends it again later, with its id.
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    let why = super::super::away::Outcome::NotRun("no".into());
+    chat::ended(&d, "principal", take(), &why);
+    send("c2");
+    assert_eq!(starts(), 3);
+}

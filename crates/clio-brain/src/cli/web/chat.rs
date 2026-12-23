@@ -51,8 +51,8 @@ const KEEP_EVENTS: usize = 1000;
 /// Turns one page of history gives, by default and at most.
 const TURNS: usize = 20;
 const MAX_TURNS: usize = 40;
-/// How long `tick` waits before it starts a channel's turn again (its process takes the queue at
-/// once; one that has not yet is starting).
+/// How long `tick` waits before it starts a turn again for the same message (its process takes the
+/// queue at once; one that has not yet is starting, and one that gave it back found it held).
 const KICK_AGAIN: Duration = Duration::from_secs(15);
 
 /// Starts the turn of channel `key` apart (`clio away web <key>`; a test's own).
@@ -428,7 +428,7 @@ pub(crate) fn taken_by(d: &Dirs, run: &str) -> Res<Option<(String, Taken)>> {
         return Ok(None);
     };
     // Looked at first: once a second, nothing more when nothing waits.
-    if !with_state(d, &key, waits)? || channel_of(d, run).is_none() {
+    if with_state(d, &key, waits)?.is_none() || channel_of(d, run).is_none() {
         return Ok(None);
     }
     Ok(take(d, &key)?.map(|t| (key, t)))
@@ -606,42 +606,44 @@ fn held(d: &Dirs, run: &str) -> bool {
     fs::File::open(d.runs.join(run).join("session.lock")).is_ok_and(|f| !super::super::lock_now(&f))
 }
 
-/// Whether messages wait for a turn, those of a turn that died among them.
-fn waits(s: &mut State) -> bool {
+/// The first message that waits for a turn, those of a turn that died among them.
+fn waits(s: &mut State) -> Option<Queued> {
     recover(s);
-    !s.queue.is_empty()
+    s.queue.first().cloned()
 }
 
 /// The page's turns: for each channel whose messages wait, its turn started apart when nothing
-/// else holds its conversation (another away run, the terminal) and it was not started just now.
-/// One at a time, as away runs are. A start that fails says why and drops what waited.
-pub(crate) fn tick(d: &Dirs, kicked: &mut HashMap<String, Instant>, start: Start) {
+/// else holds its conversation (another away run, the terminal) and it was not started just now
+/// for the same first message (`kicked`; the same one sent again is another). One at a time, as
+/// away runs are. A start that fails says why and drops what waited.
+pub(crate) fn tick(d: &Dirs, kicked: &mut HashMap<String, (Instant, Queued)>, start: Start) {
     let Ok(entries) = fs::read_dir(dir(d)) else {
         return;
     };
     // Every channel is looked at, also while a turn runs: one that died is closed now.
-    let waiting: Vec<String> = entries
+    let waiting: Vec<(String, Queued)> = entries
         .flatten()
         .filter_map(|e| {
             let n = e.file_name().into_string().ok()?;
             let key = n
                 .strip_suffix(".json")
                 .filter(|k| channels::valid_name(k))?;
-            with_state(d, key, waits).ok()?.then(|| key.to_owned())
+            let first = with_state(d, key, waits).ok()??;
+            Some((key.to_owned(), first))
         })
         .collect();
     if waiting.is_empty() || away::working_now(d).is_some() {
         return;
     }
-    for key in waiting {
-        if kicked.get(&key).is_some_and(|t| t.elapsed() < KICK_AGAIN)
+    for (key, first) in waiting {
+        if (kicked.get(&key)).is_some_and(|(t, q)| *q == first && t.elapsed() < KICK_AGAIN)
             || channel_head(d, &key).is_some_and(|(run, _)| held(d, &run))
             // A session of the channel that the terminal is starting, not listed yet.
             || starting(d, &key).is_some()
         {
             continue;
         }
-        kicked.insert(key.clone(), Instant::now());
+        kicked.insert(key.clone(), (Instant::now(), first));
         if let Err(e) = start(d, &key) {
             let dropped = with_state(d, &key, |s| Taken {
                 turn: s.next_turn.max(1),

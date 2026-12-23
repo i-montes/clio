@@ -1034,6 +1034,34 @@ fn a_page_message_survives_the_death_of_its_turn() {
         ]
     );
 
+    // Stopped by the person while it opens: not sent, and it does not wait.
+    queue(state(), "c3", "para ya");
+    let mut turn = Killed(clio_in(r, &["away", "web", "principal"]).spawn().unwrap());
+    let running = data.join("away/running.json");
+    let t = std::time::Instant::now();
+    let run = loop {
+        assert!(t.elapsed().as_secs() < 60, "the turn never began to open");
+        if let Ok(b) = std::fs::read(&running)
+            && let Ok(v) = serde_json::from_slice::<Value>(&b)
+        {
+            break v["run"].as_str().unwrap().to_owned();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    };
+    std::fs::write(data.join("runs").join(run).join("away.cut"), "").unwrap();
+    turn.0.wait().unwrap();
+    assert_eq!(asked("para ya"), 0);
+    let all = events();
+    let [.., error, end] = all.as_slice() else {
+        panic!("{all:?}")
+    };
+    assert_eq!(error["client_ids"], json!(["c3"]), "{all:?}");
+    assert_eq!(
+        (&end["turn"], &end["outcome"]),
+        (&json!(7), &json!("not_run"))
+    );
+    assert_eq!(state()["queue"], json!([]));
+
     queue(state(), "c2", "manda el correo");
     killed("-KILL", &|| asked("manda el correo") > 0);
     let said = clio(&["away", "web", "principal"]);
@@ -1045,7 +1073,7 @@ fn a_page_message_survives_the_death_of_its_turn() {
     };
     assert_eq!(
         (&error["kind"], &error["turn"]),
-        (&json!("error"), &json!(7))
+        (&json!("error"), &json!(8))
     );
     assert!(
         error["text"].as_str().unwrap().contains("manda el correo"),
@@ -1053,7 +1081,7 @@ fn a_page_message_survives_the_death_of_its_turn() {
     );
     assert_eq!(
         (&end["kind"], &end["turn"], &end["outcome"]),
-        (&json!("turn_end"), &json!(7), &json!("stopped"))
+        (&json!("turn_end"), &json!(8), &json!("stopped"))
     );
     assert_eq!(state()["queue"], json!([]));
 }
