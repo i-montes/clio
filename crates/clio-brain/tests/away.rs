@@ -910,3 +910,150 @@ fn run_due_looks_at_the_wakes_and_starts_a_due_one_in_a_scope() {
     }
     assert!(!store.join("w1.fired").exists(), "the look took no claim");
 }
+
+// A page's message whose turn dies is neither lost nor run twice (E2). The page's turn is a real
+// `clio away web`, killed (`kill -9`): before its words went to the model they wait again, and the
+// next turn answers them once; once the model has them the turn ends with an error that says so,
+// and they are never sent again. The state it starts from is as the Clio before wrote it.
+#[test]
+fn a_page_message_survives_the_death_of_its_turn() {
+    if need("a_page_message_survives", true).is_none() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    for d in ["home", "run", "proj"] {
+        std::fs::create_dir(r.join(d)).unwrap();
+    }
+    std::fs::set_permissions(
+        r.join("run"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let home = r.join("home");
+    let model = json!([{"text": "Hola, aquí estoy."}, {"hang": true}]);
+    let provider = FakeProvider::start_with(r, &model.to_string(), Some(&decoy()), &["--log-body"]);
+    script(&r.join("notify-send"), "#!/bin/sh\nexit 0\n");
+    let clio = |args: &[&str]| {
+        let o = clio_in(r, args).output().unwrap();
+        assert!(o.status.success(), "clio {args:?}: {}", printed(&o));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    clio(&["init"]);
+    let cfg_path = home.join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["model"]["provider"] = json!("opencode-go");
+    cfg["model"]["model"] = json!("fm");
+    cfg["model"]["base_url"] = json!(provider.base_url);
+    cfg["mode"] = json!("host");
+    cfg["jev"] =
+        json!({"enabled": true, "memory": false, "tool_hints": false, "base_url": judge()});
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+    let data = home.join(".local/share/clio");
+    std::fs::create_dir_all(data.join("pi")).unwrap();
+    let version = clio_brain::pi::install::pinned_version().unwrap();
+    std::os::unix::fs::symlink(repo().join("adapters/pi"), data.join("pi").join(version)).unwrap();
+    let _vault = vault(&home, &r.join("run"));
+
+    let dir = data.join("web/chat");
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = || -> Value {
+        serde_json::from_str(&std::fs::read_to_string(dir.join("principal.json")).unwrap()).unwrap()
+    };
+    let events = || -> Vec<Value> {
+        std::fs::read_to_string(dir.join("principal.events.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    };
+    // The page's `send`, on the state as it is.
+    let queue = |mut s: Value, id: &str, text: &str| {
+        s["queue"] = json!([{"client_id": id, "text": text, "at_ms": 1}]);
+        std::fs::write(dir.join("principal.json"), s.to_string()).unwrap();
+    };
+    let asked = |text: &str| {
+        let has = |q: &Value| q["last_user"].as_str().is_some_and(|u| u.contains(text));
+        provider.requests().iter().filter(|q| has(q)).count()
+    };
+    // The page's turn, sent the signal `sig` as soon as `now` says, to its end.
+    let killed = |sig: &str, now: &dyn Fn() -> bool| {
+        let mut turn = Killed(
+            clio_in(r, &["away", "web", "principal"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let t = std::time::Instant::now();
+        while !now() {
+            assert!(t.elapsed().as_secs() < 60, "the turn never got there");
+            assert!(turn.0.try_wait().unwrap().is_none(), "the turn ended");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let pid = turn.0.id().to_string();
+        assert!(
+            Command::new("kill")
+                .args([sig, &pid])
+                .status()
+                .unwrap()
+                .success()
+        );
+        turn.0.wait().unwrap();
+    };
+
+    // As v0.21.0 leaves it: a turn before, and a message that waits.
+    let old = json!({"next_turn": 4, "seq": 0, "queue": [],
+        "seen": [{"client_id": "c0", "turn": 3}], "read_ms": 5, "open": 0, "page": true});
+    queue(old, "c1", "dime hola");
+    // Its `turn_start`, written once the state is: killed between the two, only that is missing.
+    let took = || events().last().is_some_and(|e| e["kind"] == "turn_start");
+    // A restart's signal: the turn gives them back itself. A kill: the next look does.
+    killed("-TERM", &took);
+    assert_eq!(state()["queue"][0]["client_id"], "c1", "{}", state());
+    killed("-KILL", &took);
+    assert_eq!(asked("dime hola"), 0, "killed before the model had it");
+    let said = clio(&["away", "web", "principal"]);
+    assert!(said.contains("away: done"), "{said}");
+    assert_eq!(asked("dime hola"), 1);
+    let kinds: Vec<(Value, Value, Value)> = events()
+        .iter()
+        .filter(|e| e["kind"] != "text_delta")
+        .map(|e| (e["kind"].clone(), e["turn"].clone(), e["outcome"].clone()))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (json!("turn_start"), json!(4), Value::Null),
+            (json!("turn_end"), json!(4), json!("waiting")),
+            (json!("turn_start"), json!(5), Value::Null),
+            (json!("turn_end"), json!(5), json!("waiting")),
+            (json!("turn_start"), json!(6), Value::Null),
+            (json!("turn_end"), json!(6), json!("done")),
+        ]
+    );
+
+    queue(state(), "c2", "manda el correo");
+    killed("-KILL", &|| asked("manda el correo") > 0);
+    let said = clio(&["away", "web", "principal"]);
+    assert!(said.contains("away: busy"), "nothing waits: {said}");
+    assert_eq!(asked("manda el correo"), 1, "never sent again");
+    let all = events();
+    let [.., error, end] = all.as_slice() else {
+        panic!("{all:?}")
+    };
+    assert_eq!(
+        (&error["kind"], &error["turn"]),
+        (&json!("error"), &json!(7))
+    );
+    assert!(
+        error["text"].as_str().unwrap().contains("manda el correo"),
+        "{error}"
+    );
+    assert_eq!(
+        (&end["kind"], &end["turn"], &end["outcome"]),
+        (&json!("turn_end"), &json!(7), &json!("stopped"))
+    );
+    assert_eq!(state()["queue"], json!([]));
+}

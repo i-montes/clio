@@ -1776,6 +1776,9 @@ impl Ctx {
         web: Option<(String, super::web::chat::Taken)>,
     ) {
         let Some((session, id)) = self.current_chat_id() else {
+            if let Some((key, t)) = web {
+                super::web::chat::put_back(&self.dirs, &key, t);
+            }
             self.send(Bg::Done(Err(words::pick(
                 "no hay ninguna sesión abierta",
                 "no session is open",
@@ -1807,7 +1810,9 @@ impl Ctx {
                     }
                 };
                 let scrub = super::debug::scrubber(d);
+                let mut began = false;
                 let mut forward = |e: &clio_brain::pi::rpc::Event| {
+                    began = true;
                     let _ = tx.send(Input::Bg(Bg::ChatEvent(e.clone())));
                     if let Some((key, _)) = &web
                         && let Some(v) = page::event_of(e, &scrub)
@@ -1829,7 +1834,12 @@ impl Ctx {
                 if let Some(w) = &mut wake {
                     w.start();
                 }
-                let result = session.run_prompt(&text, &cancel, &mut forward);
+                // The page's message is kept as sent before it goes: it never goes twice.
+                let kept = web.as_ref().map_or(Ok(()), |(k, t)| page::sent(d, k, t));
+                let unsent = kept.is_err();
+                let result = kept
+                    .map_err(clio_brain::pi::PiError::Io)
+                    .and_then(|()| session.run_prompt(&text, &cancel, &mut forward));
                 if let Err(e @ clio_brain::pi::PiError::Reload(_)) = &result {
                     let _ = tx.send(Input::Bg(Bg::Unsent(text.clone(), e.to_string())));
                 }
@@ -1844,6 +1854,9 @@ impl Ctx {
                             super::away::Outcome::Failed(clio_brain::pi::round::cap(&why, 300))
                         }
                         Ok(_) => super::away::Outcome::Done,
+                        Err(_) if unsent => super::away::Outcome::Busy,
+                        // It had begun: not a message to send again.
+                        Err(e) if began => super::away::Outcome::Failed(e.clone()),
                         Err(e) => super::away::Outcome::NotRun(e.clone()),
                     };
                     let stuck = matches!(&result, Ok(s) if s.errors.iter().any(|e| super::chat::local::stuck(e)));

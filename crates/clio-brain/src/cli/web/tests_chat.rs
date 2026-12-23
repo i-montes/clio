@@ -280,7 +280,10 @@ fn the_person_makes_renames_and_archives_channels_from_the_page() {
         200
     );
     assert_eq!(delete(key, yes.clone()), 409);
-    chat::take(&d, key).unwrap();
+    // Taken, it is not over until its turn ends.
+    let taken = chat::take(&d, key).unwrap().unwrap();
+    assert_eq!(delete(key, yes.clone()), 409);
+    chat::ended(&d, key, taken, &super::super::away::Outcome::Done);
     assert_eq!(delete(key, yes), 200);
     assert!(person_channels::key_of(&d, key).is_err());
     assert!(!d.data.join(format!("web/chat/{key}.json")).exists());
@@ -1223,4 +1226,135 @@ fn an_event_writes_only_the_events_file() {
         ],
         "{ev}"
     );
+}
+
+/// The processes that took what `principal`'s turns carry are dead: their pids are others' now.
+fn all_die(d: &Dirs) {
+    let p = d.data.join("web/chat/principal.json");
+    let mut s: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+    for t in s["taken"].as_array_mut().unwrap() {
+        t["by"]["pid_start"] = json!(0);
+    }
+    std::fs::write(&p, s.to_string()).unwrap();
+}
+
+// A turn that took messages and died before they went to the model gives them back, first and once
+// (the page's retry with the same id finds them waiting), and they are taken again; one that lives
+// keeps them. The state is one that Clio 0.21.0 wrote.
+#[test]
+fn a_dead_turns_messages_wait_again_once() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    let dir = d.data.join("web/chat");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("principal.json"),
+        r#"{"next_turn": 3, "seq": 9, "queue": [{"client_id": "c1", "text": "uno", "at_ms": 1}],
+            "seen": [{"client_id": "c0", "turn": 2}], "read_ms": 7, "open": 0, "page": true}"#,
+    )
+    .unwrap();
+    assert_eq!(chat::queue(&d, "principal", "cero", "c0").unwrap(), (2, 9));
+    let taken = chat::take(&d, "principal").unwrap().unwrap();
+    assert_eq!((taken.turn, taken.text().as_str()), (3, "uno"));
+    chat::queue(&d, "principal", "dos", "c2").unwrap();
+    chat::tick(&d, &mut HashMap::new(), record);
+    let (_, ev) = page_events(&d);
+    assert_eq!(ev["queued"], 1, "a live turn keeps its own: {ev}");
+    all_die(&d);
+    assert_eq!(chat::queue(&d, "principal", "uno", "c1").unwrap().0, 4);
+    let (_, ev) = page_events(&d);
+    assert_eq!(ev["queued"], 2, "{ev}");
+    assert_eq!(ev["events"][1]["outcome"], "waiting", "{ev}");
+    // Whoever comes late to it: nothing is given back twice, and it may not go to the model.
+    assert!(chat::sent(&d, "principal", &taken).is_err());
+    chat::put_back(&d, "principal", taken);
+    let again = chat::take(&d, "principal").unwrap().unwrap();
+    assert_eq!((again.turn, again.text().as_str()), (4, "uno\n\ndos"));
+    chat::sent(&d, "principal", &again).unwrap();
+    chat::ended(&d, "principal", again, &super::super::away::Outcome::Done);
+    all_die(&d);
+    assert!(chat::take(&d, "principal").unwrap().is_none(), "it ended");
+}
+
+// A turn that died once its words were with the model ends with an error that shows them, and they
+// are never sent again, not even when the page sends them again with the same id.
+#[test]
+fn a_dead_turn_that_had_sent_its_messages_never_sends_them_again() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    chat::queue(&d, "principal", "manda el correo", "c1").unwrap();
+    let taken = chat::take(&d, "principal").unwrap().unwrap();
+    chat::sent(&d, "principal", &taken).unwrap();
+    all_die(&d);
+    chat::tick(&d, &mut HashMap::new(), record);
+    assert!(started(&d).is_empty());
+    let (_, ev) = page_events(&d);
+    let last = ev["events"].as_array().unwrap();
+    assert_eq!((&last[1]["kind"], last.len()), (&json!("error"), 3), "{ev}");
+    let text = last[1]["text"].as_str().unwrap();
+    assert!(text.contains("«manda el correo»"), "{text}");
+    assert!(last[1].get("client_ids").is_none(), "it was sent: {ev}");
+    assert_eq!(last[2]["outcome"], "stopped", "{ev}");
+    assert_eq!(
+        chat::queue(&d, "principal", "manda el correo", "c1").unwrap(),
+        (1, 3)
+    );
+    assert!(chat::take(&d, "principal").unwrap().is_none());
+}
+
+// Messages whose turn dies each time it starts are not tried for ever; those, and the ones of a
+// turn that did not run, are not sent: sent again by the page with their id, they go.
+#[test]
+fn messages_not_sent_go_when_they_are_sent_again() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    let send = || chat::queue(&d, "principal", "hola", "c1").unwrap().0;
+    send();
+    for _ in 0..3 {
+        chat::take(&d, "principal").unwrap().unwrap();
+        all_die(&d);
+    }
+    assert!(chat::take(&d, "principal").unwrap().is_none());
+    let (_, ev) = page_events(&d);
+    let last = ev["events"].as_array().unwrap();
+    assert_eq!(last[last.len() - 2]["client_ids"], json!(["c1"]), "{ev}");
+    assert_eq!(last[last.len() - 1]["outcome"], "not_run", "{ev}");
+    assert_eq!(send(), 4);
+    let taken = chat::take(&d, "principal").unwrap().unwrap();
+    let why = super::super::away::Outcome::NotRun("the vault is closed".into());
+    chat::ended(&d, "principal", taken, &why);
+    assert_eq!(send(), 5);
+    assert!(chat::take(&d, "principal").unwrap().is_some());
+}
+
+// A Clio 0.21.0 still open (the page's service before its restart) writes the state again without
+// what it does not know, `taken`: what a live turn took still goes, or waits again, once.
+#[test]
+fn an_older_clio_beside_a_turn_loses_no_message() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    let older = || {
+        let p = d.data.join("web/chat/principal.json");
+        let mut s: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        s.as_object_mut().unwrap().remove("taken");
+        std::fs::write(&p, s.to_string()).unwrap();
+    };
+    chat::queue(&d, "principal", "hola", "c1").unwrap();
+    let taken = chat::take(&d, "principal").unwrap().unwrap();
+    older();
+    chat::put_back(&d, "principal", taken.clone());
+    chat::put_back(&d, "principal", taken);
+    let again = chat::take(&d, "principal").unwrap().unwrap();
+    assert_eq!((again.turn, again.text().as_str()), (2, "hola"));
+    older();
+    chat::sent(&d, "principal", &again).unwrap();
+    all_die(&d);
+    assert!(chat::take(&d, "principal").unwrap().is_none());
+    let (_, ev) = page_events(&d);
+    let last = ev["events"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["outcome"], "stopped", "kept as sent: {ev}");
 }

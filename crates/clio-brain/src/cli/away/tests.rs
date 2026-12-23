@@ -243,6 +243,7 @@ fn ctx<'a>(open: &'a dyn Fn() -> Result<Arc<dyn Session>, String>) -> Ctx<'a> {
         chain: None,
         sink: None,
         turned: None,
+        sending: None,
     }
 }
 
@@ -3269,4 +3270,38 @@ fn a_state_file_is_written_only_when_it_changes() {
     assert_eq!(ino(), first);
     with(&|v| v.push(2));
     assert_ne!(ino(), first);
+}
+
+// The page's words are kept as sent before they go, once a run; when that cannot be kept they do
+// not go, and are given back (busy).
+#[test]
+fn the_pages_words_are_kept_as_sent_before_they_go() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    for goes in [true, false] {
+        let mut f = Fake::new(Box::new(|n, _, w| {
+            w(&list(n == 1));
+            said(&format!("t{n}"))
+        }));
+        f.person = true;
+        let fake = Arc::new(f);
+        let (fk, open_fake) = (fake.clone(), fake.clone());
+        let sending = move || {
+            fk.say("sending".into());
+            goes
+        };
+        let open = move || Ok(open_fake.clone() as Arc<dyn Session>);
+        let mut c = ctx(&open);
+        c.sending = Some(&sending);
+        let o = run_with(&d, "r1", &AwayWhy::Web, Some("hola"), "", &c).unwrap();
+        let said = fake.said();
+        let at = |x: &str| said.iter().position(|s| s == x);
+        assert_eq!(said.iter().filter(|s| *s == "sending").count(), 1);
+        if goes {
+            assert_eq!((o, fake.turns()), (Outcome::Done, 2), "{said:?}");
+            assert!(at("sending") < at("words hola"), "{said:?}");
+        } else {
+            assert_eq!((o, fake.turns()), (Outcome::Busy, 0), "{said:?}");
+        }
+    }
 }

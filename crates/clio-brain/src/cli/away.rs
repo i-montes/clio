@@ -202,6 +202,9 @@ struct Ctx<'a> {
     /// The page's turn (`web`): each event of its turns, and each turn's end, for the page.
     sink: Option<&'a dyn Fn(&Event)>,
     turned: Option<&'a Turned<'a>>,
+    /// The page's turn: keeps that its words go to the model now, right before they do; whether
+    /// they may.
+    sending: Option<&'a dyn Fn() -> bool>,
 }
 
 /// What the page's turn does at each turn's end (`Ctx::turned`).
@@ -592,6 +595,7 @@ pub fn run(
             chain,
             sink: None,
             turned: None,
+            sending: None,
         },
     )
 }
@@ -870,6 +874,9 @@ fn go(
     let outcome = loop {
         if c.leaving.load(Ordering::SeqCst) {
             break signal();
+        }
+        if turns == 0 && c.sending.is_some_and(|f| !f()) {
+            break Outcome::Busy;
         }
         turns += 1;
         let t = turn(
@@ -1941,13 +1948,13 @@ pub(crate) fn start_web(d: &Dirs, key: &str) -> Res<()> {
 /// terminal renews it (`meta.previous`, the last turns carried), and the words go again there.
 fn web(d: &Dirs, key: &str) -> Res<Outcome> {
     use super::web::chat;
-    let Some(taken) = chat::take(d, key)? else {
-        return Ok(Outcome::Busy);
-    };
     for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGHUP] {
         signal_hook::flag::register(sig, turn_mark::LEAVING_BY_SIGNAL.clone())
             .map_err(|e| format!("signals: {e}"))?;
     }
+    let Some(taken) = chat::take(d, key)? else {
+        return Ok(Outcome::Busy);
+    };
     let cfg = Config::load(d).map(|c| c.away).unwrap_or_default();
     let dirs = Arc::new(d.clone());
     let scrub = super::debug::scrubber(d);
@@ -1971,6 +1978,15 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
                 );
             }
         }
+    };
+    let sent = std::cell::Cell::new(false);
+    let sending = || {
+        let r = chat::sent(d, key, &taken);
+        if let Err(e) = &r {
+            eprintln!("clio away: {e}");
+        }
+        sent.set(sent.get() || r.is_ok());
+        r.is_ok()
     };
     let mut renew = false;
     let o = loop {
@@ -1998,10 +2014,7 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
             ),
             None => match super::chat::local::prepare_channel(d, key) {
                 Ok(id) => (id.clone(), Target::First { id }, None),
-                Err(e) => {
-                    chat::failed(d, key, &taken, &e);
-                    return Ok(Outcome::NotRun(e));
-                }
+                Err(e) => break Ok(Outcome::NotRun(e)),
             },
         };
         let open = || -> Result<Arc<dyn Session>, String> {
@@ -2029,6 +2042,7 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
                 chain: None,
                 sink: Some(&sink),
                 turned: Some(&turned),
+                sending: Some(&sending),
             },
         );
         if !renew
@@ -2039,6 +2053,12 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
             continue;
         }
         break o;
+    };
+    // A signal (the machine restarts) before her words went: they wait for the next turn.
+    let o = if turn_mark::LEAVING_BY_SIGNAL.load(Ordering::SeqCst) && !sent.get() {
+        Ok(Outcome::Busy)
+    } else {
+        o
     };
     match &o {
         Ok(o) => chat::ended(d, key, taken, o),
