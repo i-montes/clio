@@ -1,5 +1,6 @@
 import { ArrowDown, ArrowUp, Paperclip, SlidersHorizontal, Square, Wrench } from "lucide-react";
-import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type FormEvent, memo, useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import useSWR from "swr";
 
 import { events, readMessages, send, stop, useChannels } from "../api/channels";
@@ -12,11 +13,11 @@ import { focus, press } from "../components/design";
 import { OptionsSheet } from "../components/options";
 import { toast } from "../components/ui/toast";
 import { useT } from "../i18n";
-import { apply, current, filesOf, type Item, lastSeq } from "../lib/chat";
+import { apply, current, type Draft, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, type Page, retried, settled } from "../lib/chat";
 import { when } from "../lib/format";
-import { markdown } from "../lib/markdown";
+import { markdown, spoken } from "../lib/markdown";
 import { cn } from "../lib/utils";
-import { useUi } from "../store/ui";
+import { useDrafts, useUi } from "../store/ui";
 import { headOf, PendingBody } from "./approvals";
 import { Failed } from "./state/tabs";
 
@@ -40,7 +41,9 @@ function Card({ id }: { id: string }) {
   );
 }
 
-function Line({ m, channel, color }: { m: Item; channel: string; color?: string | null }) {
+/** One line of the conversation. Kept as drawn while it is the same: its Markdown is read once, not
+ * at every key the person types. */
+const Line = memo(function Line({ m, channel, color }: { m: Item; channel: string; color?: string | null }) {
   const t = useT().web;
   if (m.role === "separator")
     return <p className="mt-0.5 mb-[18px] text-center text-xs text-muted-foreground">{m.text || (m.ts ? when(m.ts) : "")}</p>;
@@ -65,6 +68,7 @@ function Line({ m, channel, color }: { m: Item; channel: string; color?: string 
     const { text, files } = filesOf(m.text ?? "");
     return (
       <div className="mb-5 flex flex-col items-end">
+        <span className="sr-only">{t.you}:</span>
         <SentFiles channel={channel} names={files} />
         {text && (
           <div
@@ -87,25 +91,43 @@ function Line({ m, channel, color }: { m: Item; channel: string; color?: string 
   }
   return (
     <div className="mb-5 w-fit max-w-full rounded-[20px_20px_20px_6px] bg-bubble px-4 py-[11px] break-words md:max-w-[90%]">
+      <span className="sr-only">{t.clio}: </span>
       {markdown(m.text ?? "")}
     </div>
   );
-}
+});
 
 /** Whether the error says the channel is not there. */
 const gone = (e: unknown) => e instanceof ApiError && e.status === 404;
+
+const EMPTY: Draft = { text: "" };
 
 /** One channel's conversation: its messages, the running turn as it comes, and the composer. */
 function Conversation({ channel }: { channel: string }) {
   const words = useT();
   const t = words.web;
-  const { data, error, mutate } = useSWR(["messages", channel], () => readMessages(channel), {
-    revalidateOnFocus: false,
-  });
-  const [older, setOlder] = useState<{ items: Msg[]; before: string | null }>({ items: [], before: null });
+  // All that is read of the conversation: the newest page (`page`) joins what was there, so nothing
+  // drawn goes away when new turns push it out of that page.
+  const [known, setKnown] = useState<Page & { page: Page }>();
+  const drawn = useRef<Msg[]>([]);
+  const read = useCallback(() => newest((before) => readMessages(channel, before), drawn.current), [channel]);
+  const { data, error, mutate } = useSWR(["messages", channel], read, { revalidateOnFocus: false });
+  if (data && data !== known?.page) setKnown({ ...joined(known, data), page: data });
+  useEffect(() => {
+    drawn.current = known?.items ?? [];
+  }, [known]);
   const [extra, setExtra] = useState<Item[]>([]);
   const [running, setRunning] = useState(false);
-  const [draft, setDraft] = useState("");
+  // Clio's messages of the turn that just ended, for the screen reader.
+  const [said, setSaid] = useState<Msg[]>([]);
+  const draft = useDrafts((s) => s.drafts[channel]) ?? EMPTY;
+  const setDraft = useCallback(
+    (change: (d: Draft) => Draft) => {
+      const s = useDrafts.getState();
+      s.setDraft(channel, change(s.drafts[channel] ?? EMPTY));
+    },
+    [channel],
+  );
   const [far, setFar] = useState(false);
   const [options, setOptions] = useState(false);
   const color = colorOf(useChannels().data?.channels.find((c) => c.key === channel));
@@ -114,12 +136,16 @@ function Conversation({ channel }: { channel: string }) {
   const picker = useRef<HTMLInputElement>(null);
   const names = files.flatMap((f) => f.name ?? []);
   // All of them up: one still going, or refused, holds the message until it ends or is taken out.
-  const can = names.length === files.length && (!!draft.trim() || names.length > 0);
+  const can = names.length === files.length && (!!draft.text.trim() || names.length > 0);
   const box = useRef<HTMLDivElement>(null);
+  // Whether the conversation follows its end, and where it was scrolled to.
   const stick = useRef(true);
-  const live = useRef({ after: null as number | null, running: false, sent: 0 });
+  const top = useRef(0);
+  // `took`: the `client_id`s the events name. `sending`: the last message on its way.
+  const live = useRef({ after: null as number | null, running: false, sent: 0, took: new Set<string>() });
+  const sending = useRef<Promise<unknown>>(Promise.resolve());
   const poke = useRef(() => {});
-  const ready = !!data && !error;
+  const ready = !!known;
   const setChannel = useUi((s) => s.setChannel);
 
   // Deleted (a notification of it tapped, or it was open here): the main chat.
@@ -127,74 +153,123 @@ function Conversation({ channel }: { channel: string }) {
     if (gone(error) && channel !== MAIN) setChannel(MAIN);
   }, [error, channel, setChannel]);
 
+  // The words stay when the person leaves the channel (`useDrafts`); the files do not: it says so.
+  const leaving = useRef<Parameters<typeof toast>[0] | null>(null);
+  useEffect(() => {
+    leaving.current = files.length ? { kind: "error", title: t.files.left, body: t.files.leftSub } : null;
+  });
+  useEffect(
+    () => () => {
+      if (leaving.current) toast(leaving.current);
+    },
+    [],
+  );
+
   // The channel's events: every second while a turn runs or messages wait (or one was just
-  // sent), every 5 s if not.
+  // sent), every 5 s if not, and at once back on the page or on the network.
   useEffect(() => {
     if (!ready) return;
-    let alive = true;
-    let busy = false;
+    // The tick that counts, the last one asked for: one whose call hangs (a phone that slept) holds
+    // no other. It writes nothing until all its reading is done, so the one in its place reads it again.
+    let now = 0;
     let timer = 0;
     const tick = async () => {
-      if (busy) return;
-      busy = true;
+      const mine = ++now;
       clearTimeout(timer);
       const l = live.current;
       try {
         const r = await events(channel, l.after ?? 0);
-        if (!alive) return;
+        if (mine !== now) return;
         const first = l.after === null;
-        l.after = lastSeq(r.events, l.after ?? 0);
-        if (r.gap || first) {
-          // Old events were cut, or this is the first read: the history has what ended, and
-          // only a turn still running is drawn from its events.
-          if (r.gap) await mutate();
-          setExtra((x) => apply(x.filter((m) => m.role === "person"), r.running ? current(r.events) : []));
-        } else if (r.events.length) {
-          if (r.events.some((e) => e.kind === "turn_end")) await mutate();
-          setExtra((x) => apply(x, r.events));
+        // A turn ended, or old events were cut: the history has it. With that not read (a passing
+        // error) the turn's lines stay, and the next tick asks for both again.
+        if (r.gap || (!first && r.events.some((e) => e.kind === "turn_end"))) {
+          const had = new Set(drawn.current.map((m) => m.id));
+          const page = await mutate(read(), { revalidate: false });
+          const fresh = page?.items.filter((m) => m.role === "clio" && !had.has(m.id)) ?? [];
+          if (fresh.length) setSaid(fresh);
+          if (mine !== now) return;
         }
+        l.after = lastSeq(r.events, l.after ?? 0);
+        for (const e of r.events) e.client_ids?.forEach((id) => l.took.add(id));
+        const back = useDrafts.getState().drafts[channel];
+        const left = back && settled(back, r.events);
+        if (left && left !== back) {
+          setDraft(() => left);
+          // It had gone, files too.
+          if (left.text !== back.text || !left.text) setFiles((fs) => fs.filter((f) => !f.name || !back.failed?.files.includes(f.name)));
+        }
+        // Of a first read, or past a cut, only a turn still running is drawn from its events.
+        setExtra((x) =>
+          r.gap || first ? apply(x.filter((m) => m.role === "person"), r.running ? current(r.events) : []) : apply(x, r.events),
+        );
         l.running = r.running;
         setRunning(r.running);
       } catch (e) {
         // The next tick tries again. A channel deleted since: its messages say so.
-        if (gone(e)) void mutate();
-      } finally {
-        busy = false;
+        if (mine === now && gone(e)) void mutate();
       }
-      if (alive) timer = window.setTimeout(() => void tick(), l.running || Date.now() - l.sent < 10_000 ? 1000 : 5000);
+      if (mine === now) timer = window.setTimeout(() => void tick(), l.running || Date.now() - l.sent < 10_000 ? 1000 : 5000);
     };
     poke.current = () => void tick();
     void tick();
-    return () => {
-      alive = false;
-      clearTimeout(timer);
+    const back = () => {
+      if (!document.hidden) void tick();
     };
-  }, [channel, ready, mutate]);
+    document.addEventListener("visibilitychange", back);
+    window.addEventListener("online", back);
+    return () => {
+      now = -1;
+      poke.current = () => {};
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", back);
+      window.removeEventListener("online", back);
+    };
+  }, [channel, ready, read, mutate, setDraft, setFiles]);
 
-  const items: Item[] = [...older.items, ...(data?.items ?? []), ...extra];
+  const items: Item[] = [...(known?.items ?? []), ...extra];
   const last = items[items.length - 1];
   const typing = running && !(last?.role === "clio" && last.id.startsWith("live:"));
 
-  useLayoutEffect(() => {
-    const b = box.current;
-    if (b && stick.current) b.scrollTop = b.scrollHeight;
-  }, [items.length, last?.text, typing]);
-
-  const onScroll = () => {
+  const onScroll = useCallback(() => {
     const b = box.current;
     if (!b) return;
     const gap = b.scrollHeight - b.scrollTop - b.clientHeight;
-    stick.current = gap < 140;
+    // Up to read (not up because the text got shorter): nothing takes them down but themselves.
+    if (gap > 1 && b.scrollTop < top.current) stick.current = false;
+    else if (gap < 40) stick.current = true;
+    top.current = b.scrollTop;
     setFar(gap > 180);
-  };
+  }, []);
 
-  const before = older.items.length ? older.before : (data?.before ?? null);
+  // At its end it stays there whatever grows: new text, a card that loads late, the room the
+  // attached files take.
+  const failed = !!error && !known;
+  useEffect(() => {
+    const b = box.current;
+    if (!b) return;
+    const o = new ResizeObserver(() => {
+      if (stick.current) b.scrollTop = b.scrollHeight;
+      onScroll();
+    });
+    for (const e of [b, ...b.children]) o.observe(e);
+    return () => o.disconnect();
+  }, [failed, onScroll]);
+
+  const before = known?.before;
   const earlier = async () => {
     if (!before) return;
     try {
       const r = await readMessages(channel, before);
       stick.current = false;
-      setOlder((o) => ({ items: [...r.items, ...o.items], before: r.before }));
+      const b = box.current;
+      const below = b ? b.scrollHeight - b.scrollTop : 0;
+      flushSync(() =>
+        // Asked for twice, or started over meanwhile: this page has no place.
+        setKnown((k) => (k?.before === before ? { ...k, items: [...r.items, ...k.items], before: r.before } : k)),
+      );
+      // It goes in above: what was on the screen stays there.
+      if (b) b.scrollTop = b.scrollHeight - below;
     } catch (e) {
       toast({ kind: "error", title: words.error.title, body: e instanceof Error ? e.message : String(e) });
     }
@@ -203,22 +278,31 @@ function Conversation({ channel }: { channel: string }) {
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
     if (!can) return;
-    const words = draft.trim();
+    const words = draft.text.trim();
     const text = [words, names.map((n) => `[File: /Adjuntos/${n}]`).join("\n")].filter(Boolean).join("\n\n");
-    const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-    setDraft("");
+    const id = idOf(draft, words, names);
+    setDraft(() => EMPTY);
     setFiles([]);
     stick.current = true;
     setExtra((x) => [...x, { id: `local:${id}`, role: "person", text, ts: Date.now(), client_id: id }]);
     live.current.sent = Date.now();
+    // After the one before it, which may be going again: they arrive in the order they were written.
+    const sent = sending.current.then(() => retried(() => send(channel, words, id, names)));
+    sending.current = sent.catch(() => undefined);
     try {
-      await send(channel, words, id, names);
+      await sent;
+      live.current.sent = Date.now();
       poke.current();
     } catch (err) {
+      // It had arrived: the conversation has it, and what came of it.
+      if (live.current.took.has(id)) return;
       setExtra((x) => x.filter((m) => m.id !== `local:${id}`));
-      setDraft(words);
-      setFiles(files);
-      toast({ kind: "error", title: t.notSent, body: err instanceof Error ? err.message : String(err) });
+      setDraft((d) => giveBack(d, { id, text: words, files: names }));
+      setFiles((fs) => [...files, ...fs]);
+      const why = err instanceof Error ? err.message : String(err);
+      // Another channel is open: nowhere to put its files back.
+      const left = files.length && !box.current ? `. ${t.files.left}.` : "";
+      toast({ kind: "error", title: t.notSent, body: why + left });
     }
   };
 
@@ -233,7 +317,8 @@ function Conversation({ channel }: { channel: string }) {
     poke.current();
   };
 
-  if (error)
+  // With something to show, a reading that failed takes nothing away: the next one brings what is new.
+  if (failed)
     return (
       <div className="mx-auto max-w-2xl px-[18px] pt-[62px]">
         <Failed error={error} />
@@ -291,11 +376,22 @@ function Conversation({ channel }: { channel: string }) {
           )}
         </div>
       </div>
+      {/* Told once whole: the conversation itself changes at every piece that comes. */}
+      <div aria-live="polite" className="sr-only">
+        {said.map((m) => (
+          <div key={m.id}>
+            {t.clio}: {spoken(m.text ?? "")}
+          </div>
+        ))}
+      </div>
       {far && (
         <button
           type="button"
           aria-label={t.jump}
-          onClick={() => box.current?.scrollTo({ top: box.current.scrollHeight, behavior: "smooth" })}
+          onClick={() => {
+            stick.current = true;
+            box.current?.scrollTo({ top: box.current.scrollHeight, behavior: "smooth" });
+          }}
           className={cn(
             "absolute right-4 bottom-[150px] z-10 grid size-[38px] place-items-center rounded-full border bg-card shadow-[0_4px_14px_var(--shade)] transition-colors hover:bg-soft md:bottom-[88px]",
             focus,
@@ -337,8 +433,8 @@ function Conversation({ channel }: { channel: string }) {
               aria-label={t.write}
               placeholder={over ? t.files.drop : t.write}
               rows={1}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
+              value={draft.text}
+              onChange={(e) => setDraft((d) => ({ ...d, text: e.target.value }))}
               onPaste={(e) => {
                 // A screenshot or copied files; text copied with a picture of it stays text.
                 const pasted = e.clipboardData;
@@ -347,7 +443,9 @@ function Conversation({ channel }: { channel: string }) {
                 add(pasted.files);
               }}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) void submit(e);
+                if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+                // A phone's keyboard has no Shift + Enter: there Enter is the new line, and the button sends.
+                if (e.ctrlKey || e.metaKey || !window.matchMedia("(pointer: coarse)").matches) void submit(e);
               }}
               className="block max-h-40 min-w-0 flex-1 resize-none self-center bg-transparent px-1 py-1.5 outline-none [field-sizing:content] placeholder:text-muted-foreground"
             />
@@ -376,9 +474,10 @@ function Conversation({ channel }: { channel: string }) {
             <button
               type="submit"
               aria-label={t.send}
-              disabled={!can}
+              // Not `disabled`: sending empties the box, and the button would lose the focus.
+              aria-disabled={!can}
               className={cn(
-                "grid size-9 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground transition enabled:hover:opacity-85 active:scale-[.92] disabled:opacity-40",
+                "grid size-9 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground transition aria-disabled:opacity-40 not-aria-disabled:hover:opacity-85 not-aria-disabled:active:scale-[.92]",
                 focus,
               )}
             >
