@@ -868,8 +868,9 @@ fn stop(d: &Dirs, key: &str) -> Out {
 }
 
 /// `GET /api/channels/<key>/messages?before=<cursor>&limit=<turns>`: a page of the channel's
-/// history across its sessions (`meta.previous`), oldest first, and the cursor of the one before.
-/// The newest page ends with the cards of what waits in the channel and marks it read.
+/// history across its sessions (`meta.previous`), oldest first, and the cursor of the one before;
+/// a session that has fewer turns than asked is followed by the end of the one before it. The
+/// newest page ends with the cards of what waits in the channel and marks it read.
 fn messages(d: &Dirs, key: &str, query: &str) -> Out {
     let turns = match param(query, "limit").map(str::parse::<usize>) {
         None => TURNS,
@@ -877,7 +878,7 @@ fn messages(d: &Dirs, key: &str, query: &str) -> Out {
         Some(_) => return err(400, "limit: 1 to 40 turns"),
     };
     let chain = person_channels::chain(d, key);
-    let (at, before) = match param(query, "before") {
+    let (mut at, mut before) = match param(query, "before") {
         None => (0, None),
         Some(c) => {
             let (run, line) = c.split_once(':').unwrap_or((c, ""));
@@ -893,44 +894,60 @@ fn messages(d: &Dirs, key: &str, query: &str) -> Out {
             }
         }
     };
-    let Some((run, file)) = chain.get(at) else {
+    if chain.is_empty() {
         return (200, json!({ "items": [], "before": null }));
-    };
-    let mut h = match read_history(std::path::Path::new(file), before, turns) {
-        Ok(h) => h,
-        Err(e) => return err(500, &e),
-    };
-    if before.is_none() {
-        super::super::chat::local::drop_resent(d, file, &mut h.entries);
     }
     let s = Scrubber::default();
-    let failed: HashSet<&str> = h
-        .entries
-        .iter()
-        .map(|e| &e["message"])
-        .filter(|m| m["role"] == "toolResult" && m["isError"] == true)
-        .filter_map(|m| m["toolCallId"].as_str())
-        .collect();
-    let mut items: Vec<Value> = h
-        .entries
-        .iter()
-        .flat_map(|e| msgs(e, &failed, &s))
-        .collect();
+    let (mut items, mut next, mut left) = (Vec::<Value>::new(), None, turns);
+    // A session just renewed has few turns: the page goes on into the one before it, so what the
+    // person was reading does not leave their screen.
+    while let Some((run, file)) = chain.get(at) {
+        let mut h = match read_history(std::path::Path::new(file), before, left) {
+            Ok(h) => h,
+            Err(e) if next.is_none() => return err(500, &e),
+            // Its own cursor says it.
+            Err(_) => break,
+        };
+        if before.is_none() {
+            super::super::chat::local::drop_resent(d, file, &mut h.entries);
+        }
+        let earlier = chain.get(at + 1).map(|(r, _)| r.clone());
+        let failed: HashSet<&str> = h
+            .entries
+            .iter()
+            .map(|e| &e["message"])
+            .filter(|m| m["role"] == "toolResult" && m["isError"] == true)
+            .filter_map(|m| m["toolCallId"].as_str())
+            .collect();
+        let mut page: Vec<Value> = h
+            .entries
+            .iter()
+            .flat_map(|e| msgs(e, &failed, &s))
+            .collect();
+        if !h.more && earlier.is_some() {
+            let ts = page.first().and_then(|m| m["ts"].as_i64());
+            page.insert(
+                0,
+                json!({"id": format!("sep:{run}"), "role": "separator", "ts": ts}),
+            );
+        }
+        page.append(&mut items);
+        items = page;
+        let read = h.entries.iter().filter(|e| e["message"]["role"] == "user");
+        left = left.saturating_sub(read.count());
+        next = if h.more {
+            Some(format!("{run}:{}", h.first))
+        } else {
+            earlier
+        };
+        if h.more || left == 0 {
+            break;
+        }
+        (at, before) = (at + 1, None);
+    }
     // The turn running now is drawn from its events, whole: what Pi wrote of it, not twice.
     if let Some(began) = running_since(d, key) {
         items.retain(|m| m["ts"].as_i64().is_none_or(|t| t < began));
-    }
-    let next = if h.more {
-        Some(format!("{run}:{}", h.first))
-    } else {
-        chain.get(at + 1).map(|(r, _)| r.clone())
-    };
-    if !h.more && next.is_some() {
-        let ts = items.first().and_then(|m| m["ts"].as_i64());
-        items.insert(
-            0,
-            json!({"id": format!("sep:{run}"), "role": "separator", "ts": ts}),
-        );
     }
     if param(query, "before").is_none() {
         let runs: Vec<&str> = chain.iter().map(|(r, _)| r.as_str()).collect();

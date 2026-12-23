@@ -1081,6 +1081,34 @@ fn mark(d: &Dirs, run: &str, boot: &str, pid: u32, resumes: u8) {
     .unwrap();
 }
 
+// The page renews a conversation by the terminal's rule: over the cap (a fraction of the window),
+// with nothing that waits for the person and no cut turn to go on with.
+#[test]
+fn the_page_renews_by_the_terminals_cap_and_never_while_something_waits() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let mut fake = Fake::new(endless());
+    let is = |fake: &Fake, tokens: Option<u64>, window: u64| {
+        let context = ContextUsage {
+            tokens,
+            window,
+            percent: None,
+        };
+        renews(&d, "r1", fake, Some(context), 0.5)
+    };
+    assert!(is(&fake, Some(100_001), 200_000));
+    assert!(!is(&fake, Some(100_000), 200_000));
+    assert!(!is(&fake, None, 200_000), "just compacted");
+    // With no window known, the fixed cap.
+    assert!(is(&fake, Some(200_001), 0) && !is(&fake, Some(200_000), 0));
+    assert!(!renews(&d, "r1", &fake, None, 0.5));
+    fake.waiting = 1;
+    assert!(!is(&fake, Some(100_001), 200_000), "an approval waits");
+    fake.waiting = 0;
+    mark(&d, "r1", OTHER_BOOT, 0, 0);
+    assert!(!is(&fake, Some(100_001), 200_000), "a turn was cut");
+}
+
 fn bypass(d: &Dirs) {
     clio_toolhost::grant::bypass_on(&crate::cli::pending::state(d)).unwrap();
 }
@@ -1509,6 +1537,43 @@ fn a_due_wake_starts_an_away_run_for_its_conversation() {
     assert_eq!(out.len(), 1, "{out:?}");
     assert!(!claimed(&d, "w1"));
     assert_eq!(state_of(&d, "w1"), WakeState::Waiting);
+}
+
+// S-82, S-83: a wake dropped with no chat open is told on the page to who writes from it, and the
+// terminal's next chat does not say it again (the notice is kept, seen); who writes in the
+// terminal is told there and nothing goes to the page. A wake that goes on waiting tells nobody.
+#[test]
+fn a_dropped_wake_is_told_on_the_page_to_who_writes_from_it() {
+    use crate::cli::web::chat;
+    for page in [true, false] {
+        let t = tempfile::tempdir().unwrap();
+        let d = world(t.path());
+        let tool = crate::cli::services::tests::fake_systemd_run(t.path(), true);
+        if page {
+            chat::queue(&d, "principal", "hola", "c1").unwrap();
+            chat::take(&d, "principal").unwrap().unwrap();
+        } else {
+            chat::begin(&d, "principal", "hola").unwrap();
+        }
+        put_wake(&d, "r1", T0, Some(T0 + 60_000));
+        put_wake(&d, "r1", T0 + 9 * H, None);
+        look_wakes(&d, &tool, T0 + H);
+        let kept = notices(&d);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0].seen, page);
+        let left: Vec<serde_json::Value> = std::fs::read_dir(d.data.join("web/push/new"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| serde_json::from_slice(&std::fs::read(e.path()).unwrap()).unwrap())
+            .collect();
+        assert_eq!(left.len(), usize::from(page), "{left:?}");
+        for n in left {
+            assert_eq!(n["channel"], "principal");
+            assert_eq!(n["alert"], true);
+            assert_eq!(n["text"], "wake «check-build» was dropped: past its time");
+        }
+    }
 }
 
 // S-82: past its `until` a wake is dropped, once, with a notice that says when it was due; it

@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use clio_brain::control::Stop;
 use clio_brain::pi::launch::valid_id;
 use clio_brain::pi::preprompt::{NEWS_ASK, NOTE_ASK, RESUME_ASK, WAKE_ASK};
-use clio_brain::pi::rpc::{Cancel, Event, RunSummary};
+use clio_brain::pi::rpc::{Cancel, ContextUsage, Event, RunSummary};
 use clio_toolhost::wakes::{self, Wake, WakeState};
 use serde::{Deserialize, Serialize};
 
@@ -315,13 +315,32 @@ pub(crate) fn title(d: &Dirs, run: &str) -> String {
         .map_or_else(|| run.to_owned(), |s| sanitize::line(&s.title))
 }
 
+/// Whether the person is told on the page, and so not in the terminal's next chat: their last words
+/// in channel `key` came from it. `text` (`None`: it was told there already) goes there (S-83).
+pub(crate) fn told_on_page(d: &Dirs, key: &str, text: Option<&str>) -> bool {
+    use clio_toolhost::notify;
+    let web = d.data.join("web");
+    notify::on_page(&web, key)
+        && text.is_none_or(|t| notify::alert(&web, key, &sanitize::line(t)).is_ok())
+}
+
+/// The channel of conversation `run` (`principal` when it is gone).
+fn key_of(d: &Dirs, run: &str) -> String {
+    super::channels::of_run(d, run).map_or_else(|| clio_toolhost::channels::MAIN.into(), |(k, _)| k)
+}
+
 /// Keeps a notice for the next chat.
 fn push(d: &Dirs, text: &str) {
+    push_told(d, text, false);
+}
+
+/// `push`, already `seen` when the page told it: the record stays, the terminal does not repeat it.
+fn push_told(d: &Dirs, text: &str, seen: bool) {
     let n = Notice {
         at_ms: now_ms(),
         name: String::new(),
         text: text.to_owned(),
-        seen: false,
+        seen,
     };
     if let Err(e) = services::with_notices_in(&root(d), NOTICES, |all| all.push(n)) {
         eprintln!("clio away: a notice was lost: {e}");
@@ -455,8 +474,7 @@ pub(crate) fn notifier() -> Option<PathBuf> {
 
 fn notify(d: &Dirs, run: &str, prog: Option<&Path>, words: &'static str) {
     let web = d.data.join("web");
-    let key = super::channels::of_run(d, run)
-        .map_or_else(|| clio_toolhost::channels::MAIN.into(), |(k, _)| k);
+    let key = key_of(d, run);
     if clio_toolhost::notify::on_page(&web, &key) {
         // Best effort too: the page shows what waits anyway.
         let _ = clio_toolhost::notify::leave(&web, &key, words);
@@ -1187,11 +1205,33 @@ pub(crate) fn dropped_notice(w: &Wake, why: &str) -> String {
     }
 }
 
+/// Tells the person that wake `w` was dropped, with no chat open to say it: on the page, or in the
+/// next chat.
+fn tell_dropped(d: &Dirs, w: &Wake, why: &str) {
+    let shown = match why {
+        PAST => pick("ya pasó su hora", PAST),
+        GONE => pick("su conversación ya no está", GONE),
+        MARKED => pick("su conversación quedó marcada", MARKED),
+        WITHHELD => pick("el juez no dio por limpia su nota", WITHHELD),
+        TRIED => pick("no pudo correr en 3 intentos", TRIED),
+        wakes::CUT => pick("se cortó a la mitad", wakes::CUT),
+        why => why,
+    };
+    let text = crate::tr!(
+        "se descartó el despertar «{}»: {}",
+        "wake «{}» was dropped: {}",
+        w.name,
+        shown
+    );
+    let seen = told_on_page(d, &key_of(d, &w.run), Some(&text));
+    push_told(d, &dropped_notice(w, why), seen);
+}
+
 /// Drops wake `w` and tells the person, if this process may settle it (nobody else holds its claim).
 fn drop_wake(d: &Dirs, w: &Wake, why: &str) {
     let to = WakeState::Dropped { why: why.into() };
     if wakes::settle(&wakes_dir(d), &w.id, to).is_ok() {
-        push(d, &dropped_notice(w, why));
+        tell_dropped(d, w, why);
     }
 }
 
@@ -1277,7 +1317,7 @@ fn wakes_with(
     wakes::purge(&root, now_ms);
     for w in wakes::reap_stale(&root) {
         if let WakeState::Dropped { why } = &w.state {
-            push(d, &dropped_notice(&w, why));
+            tell_dropped(d, &w, why);
         }
     }
     let mut started = resumed || working(&self::root(d)).is_some();
@@ -1425,7 +1465,15 @@ fn news_with(
             if news_retry(d, &lines) {
                 round::put_back(d, &lines);
             } else {
-                push(d, NEWS_DROPPED);
+                let text = pick(
+                    "Clio no pudo ocuparse por su cuenta de lo que encontró su ronda, en 3 intentos",
+                    "Clio could not act by herself on what her round found, in 3 tries",
+                );
+                push_told(
+                    d,
+                    NEWS_DROPPED,
+                    told_on_page(d, &key_of(d, run), Some(text)),
+                );
             }
         }
         Ok(_) => tries_over(d),
@@ -1880,12 +1928,25 @@ pub(crate) fn start_web(d: &Dirs, key: &str) -> Res<()> {
     )
 }
 
+/// Session `s` of `run`, just opened, holds more than the terminal's cap (`home::context_cap`), and
+/// nothing keeps it: no turn cut there to tell of or go on with, nothing that waits for the person.
+fn renews(d: &Dirs, run: &str, s: &dyn Session, context: Option<ContextUsage>, ratio: f64) -> bool {
+    let Some((tokens, window)) = context.and_then(|c| Some((c.tokens?, c.window))) else {
+        return false;
+    };
+    tokens > super::home::context_cap((window > 0).then_some(window), ratio)
+        && turn_mark::read(&d.runs.join(run)).is_none()
+        && s.waiting().is_empty()
+}
+
 /// `clio away web <key>`: what the page left for channel `key` (`web::chat`) goes as the person's
 /// words in one away run in the channel's conversation (its first session, when it has none), with
 /// its events written for the page. A conversation another holds gives the messages back. A
-/// session the model can no longer be reached from (`local::stuck`) is renewed once, as the
-/// terminal renews it (`meta.previous`, the last turns carried), and the words go again there.
+/// session over the cap when it opens, or one the model can no longer be reached from
+/// (`local::stuck`), is renewed, once a message, as the terminal renews it (`meta.previous`, the
+/// last turns carried), and the words go there.
 fn web(d: &Dirs, key: &str) -> Res<Outcome> {
+    use super::chat::carry;
     use super::web::chat;
     let Some(taken) = chat::take(d, key)? else {
         return Ok(Outcome::Busy);
@@ -1894,7 +1955,9 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
         signal_hook::flag::register(sig, turn_mark::LEAVING_BY_SIGNAL.clone())
             .map_err(|e| format!("signals: {e}"))?;
     }
-    let cfg = Config::load(d).map(|c| c.away).unwrap_or_default();
+    let (cfg, ratio) = Config::load(d)
+        .map(|c| (c.away, c.session.context_cap_ratio))
+        .unwrap_or((AwayCfg::default(), super::home::CONTEXT_CAP_RATIO));
     let dirs = Arc::new(d.clone());
     let scrub = super::debug::scrubber(d);
     let sink = |e: &Event| {
@@ -1919,19 +1982,24 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
         }
     };
     let mut renew = false;
+    // The cap is looked at once a message; `full` is the session it closed.
+    let (mut look, mut full) = (true, None::<(String, String)>);
     let o = loop {
         let head = super::chat::local::channel_head(d, key);
         let (run, target, carried) = match &head {
             Some((_, reference)) if renew => {
-                let next =
-                    super::chat::carry::from_file(reference, super::chat::carry::Why::Cap, &[])
-                        .and_then(|lines| {
-                            let (id, _) =
-                                LocalSource::new(dirs.clone()).next_run(reference, false)?;
-                            Ok((id, lines))
-                        });
+                let next = carry::from_file(reference, carry::Why::Cap, &[]).and_then(|lines| {
+                    let (id, _) = LocalSource::new(dirs.clone()).next_run(reference, false)?;
+                    Ok((id, lines))
+                });
                 match next {
                     Ok((id, lines)) => (id.clone(), Target::First { id }, Some(lines)),
+                    // Only large: her words still go, in the session as it is.
+                    Err(e) if full.take().is_some() => {
+                        eprintln!("clio away: the session was not renewed: {e}");
+                        renew = false;
+                        continue;
+                    }
                     Err(e) => break Ok(Outcome::NotRun(e)),
                 }
             }
@@ -1950,10 +2018,17 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
                 }
             },
         };
+        let over = std::cell::Cell::new(false);
         let open = || -> Result<Arc<dyn Session>, String> {
             let o = LocalSource::new(dirs.clone()).web().open(&target)?;
+            let context = o.refresh.as_ref().and_then(|r| r.stats.context);
             if let Some(lines) = &carried {
                 o.session.carry(lines.clone(), false);
+            } else if look && renews(d, &run, &*o.session, context, ratio) {
+                o.session.shutdown();
+                over.set(true);
+                // As one another holds: nothing ran in it, and nothing is said of it.
+                return Err(OPEN_ELSEWHERE.into());
             }
             Ok(o.session)
         };
@@ -1977,6 +2052,11 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
                 turned: Some(&turned),
             },
         );
+        look = false;
+        if over.get() {
+            (renew, full) = (true, head);
+            continue;
+        }
         if !renew
             && head.is_some()
             && matches!(&o, Ok(Outcome::Failed(e)) if super::chat::local::stuck(e))
@@ -1986,6 +2066,14 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
         }
         break o;
     };
+    // The new session answered: the old one closes as in the terminal, its summary saved apart.
+    if let Some((old, reference)) = full
+        && super::chat::local::channel_head(d, key).is_some_and(|(run, _)| run != old)
+    {
+        super::tui::hand_summary(&reference);
+        let text = super::tui::app::rotated_note(carry::Why::Cap, "", "", &old);
+        chat::push(d, key, serde_json::json!({"kind": "note", "text": text}));
+    }
     match &o {
         Ok(o) => chat::ended(d, key, taken, o),
         Err(e) => chat::ended(d, key, taken, &Outcome::NotRun(e.clone())),

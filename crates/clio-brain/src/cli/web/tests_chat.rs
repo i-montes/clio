@@ -888,9 +888,11 @@ fn renewed(d: &Dirs, old: &[(&str, &str)], new: &[(&str, &str)]) -> Vec<Vec<Stri
             .map(|m| m["text"].as_str().unwrap_or("").to_owned())
             .collect()
     };
-    let newest = page("");
+    let newest = page("limit=1");
     let before = newest["before"].as_str().unwrap().to_owned();
-    vec![texts(&page(&format!("before={before}"))), texts(&newest)]
+    let pages = vec![texts(&page(&format!("before={before}"))), texts(&newest)];
+    assert_eq!(texts(&page("")), pages.concat(), "one page holds both");
+    pages
 }
 
 // A message the model refused (`prompt-capture:`) went again in the renewed session: it shows
@@ -1125,7 +1127,11 @@ fn the_history_crosses_the_channels_sessions_and_ends_with_its_cards() {
             )
         })
         .collect();
+    // Renewed, the conversation keeps what it had on the screen: the page goes on into the session
+    // before.
     let want = [
+        ("person", "primero"),
+        ("clio", "uno"),
         ("separator", ""),
         ("person", "segundo"),
         ("clio", "dos"),
@@ -1136,9 +1142,13 @@ fn the_history_crosses_the_channels_sessions_and_ends_with_its_cards() {
         want.map(|(a, b)| (a.to_owned(), b.to_owned())),
         "{page}"
     );
-    assert_eq!(page["items"][3]["card"]["pending_id"], "ab01");
-    assert_eq!(page["items"][1]["id"], "20261202-bbbb-0");
-    assert_eq!(page["before"], "20261201-aaaa");
+    assert_eq!(page["items"][5]["card"]["pending_id"], "ab01");
+    assert_eq!(page["items"][3]["id"], "20261202-bbbb-0");
+    assert_eq!(page["before"], Value::Null);
+    // As many turns as asked, and no more: the newest session's two fill this one.
+    let two = route("/api/channels/principal/messages", "limit=2").1;
+    assert_eq!(two["items"][0]["role"], "separator", "{two}");
+    assert_eq!(two["before"], "20261201-aaaa");
     let older = route("/api/channels/principal/messages", "before=20261201-aaaa").1;
     let texts: Vec<&str> = older["items"]
         .as_array()

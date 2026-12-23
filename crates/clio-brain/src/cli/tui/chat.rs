@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use clio_brain::pi::rpc::{Event, UsageMeter};
+use clio_brain::pi::rpc::{Event, Usage, UsageMeter};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -1088,23 +1088,53 @@ fn double_esc(app: &mut App, k: &KeyEvent) -> Option<Vec<Cmd>> {
     ))
 }
 
-/// The person's messages on the branch Pi stands on (`get_entries`: from `leafId` back through
-/// each parent), oldest first: the entry's id, what they typed, as the history shows it, and when
-/// it was sent (`i64::MAX` when Pi did not say: nothing is after it). Turns with no words of theirs
-/// (Clio's, a review's) are left out.
-pub fn branch_messages(v: &Value) -> Vec<(String, String, i64)> {
+/// The entries on the branch Pi stands on (`get_entries`: from `leafId` back through each parent),
+/// newest first.
+fn branch(v: &Value) -> impl Iterator<Item = &Value> {
     let all = v["entries"].as_array().map_or(&[][..], Vec::as_slice);
     let by_id: HashMap<&str, &Value> = all
         .iter()
         .filter_map(|e| Some((e["id"].as_str()?, e)))
         .collect();
-    let mut out = vec![];
     let mut at = v["leafId"].as_str();
+    std::iter::from_fn(move || {
+        let e = *by_id.get(at?)?;
+        at = e["parentId"].as_str();
+        Some(e)
+    })
     // A parent that loops back ends the walk.
-    for _ in 0..=all.len() {
-        let Some(e) = at.and_then(|id| by_id.get(id)) else {
-            break;
-        };
+    .take(all.len())
+}
+
+/// The tokens the model charged for its last answer on the branch Pi stands on (`get_entries`):
+/// what its context really holds, cache and all. `None` with none since a compaction. Pi says
+/// less once it dropped a failed message after that answer: it then guesses the whole context
+/// from its characters (109K for one of 170K).
+pub fn last_charged(v: &Value) -> Option<u64> {
+    branch(v)
+        .take_while(|e| e["type"] != "compaction")
+        .filter(|e| e["message"]["role"] == "assistant")
+        .filter(|e| {
+            !matches!(
+                e["message"]["stopReason"].as_str(),
+                Some("error" | "aborted")
+            )
+        })
+        .filter_map(|e| Usage::from_value(&e["message"]["usage"]))
+        .map(|u| {
+            [u.output, u.cache_read, u.cache_write]
+                .iter()
+                .fold(u.input, |a, n| a.saturating_add(*n))
+        })
+        .find(|n| *n > 0)
+}
+
+/// The person's messages on the branch Pi stands on, oldest first: the entry's id, what they
+/// typed, as the history shows it, and when it was sent (`i64::MAX` when Pi did not say: nothing
+/// is after it). Turns with no words of theirs (Clio's, a review's) are left out.
+pub fn branch_messages(v: &Value) -> Vec<(String, String, i64)> {
+    let mut out = vec![];
+    for e in branch(v) {
         if e["type"] == "message" && e["message"]["role"] == "user" {
             let text = content_text(&e["message"]["content"]);
             let typed = clio_brain::pi::envelope::strip(&text);
@@ -1122,7 +1152,6 @@ pub fn branch_messages(v: &Value) -> Vec<(String, String, i64)> {
                 ));
             }
         }
-        at = e["parentId"].as_str();
     }
     out.reverse();
     out
@@ -2766,6 +2795,35 @@ mod tests {
             ]
         );
         assert!(branch_messages(&serde_json::json!({})).is_empty());
+    }
+
+    // What the context holds is what the model charged for its last answer: on the branch Pi is
+    // on, not a failed one's nothing, and unknown since a compaction.
+    #[test]
+    fn the_context_is_what_the_last_answer_was_charged_for() {
+        let clio = |id: &str, parent: Option<&str>, stop: &str, read: u64| {
+            serde_json::json!({"type":"message","id":id,"parentId":parent,
+                "message":{"role":"assistant","stopReason":stop,"usage":
+                    {"input":2,"output":100,"cacheRead":read,"cacheWrite":1_000}}})
+        };
+        let of = |leaf: &str, mut last: Vec<Value>| {
+            let mut entries = vec![
+                clio("a1", None, "stop", 50_000),
+                clio("a2", Some("a1"), "stop", 168_576),
+            ];
+            entries.append(&mut last);
+            last_charged(&serde_json::json!({"leafId": leaf, "entries": entries}))
+        };
+        // «Prompt is too long»: Pi dropped the failed message from the context.
+        let failed = vec![
+            clio("a3", Some("a2"), "error", 0),
+            serde_json::json!({"type":"context_edit","id":"e","parentId":"a3","targetId":"a3"}),
+        ];
+        assert_eq!(of("e", failed), Some(169_678));
+        assert_eq!(of("a1", vec![]), Some(51_102), "went back");
+        let compacted = serde_json::json!({"type":"compaction","id":"c","parentId":"a2"});
+        assert_eq!(of("c", vec![compacted]), None);
+        assert_eq!(last_charged(&serde_json::json!({})), None);
     }
 
     // Esc twice, idle with nothing typed, opens `/rewind`'s list; Esc closes it and leaves nothing

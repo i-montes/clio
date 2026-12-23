@@ -982,9 +982,7 @@ impl App {
             .map(|c| c.window)
             .filter(|w| *w > 0)
             .or(known.then_some(window));
-        window.map_or(crate::cli::home::CONTEXT_CAP, |w| {
-            (w as f64 * self.context_cap_ratio()).round() as u64
-        })
+        crate::cli::home::context_cap(window, self.context_cap_ratio())
     }
 
     /// `session.context_cap_ratio`.

@@ -79,7 +79,7 @@ fn a_page_looked_at_takes_the_notification_else_the_devices_do() {
     let got = ask(("POST", "/api/notices"), &Value::Null).1;
     assert_eq!(
         got["notices"],
-        json!([{"channel": "principal", "name": "Clio", "text": "a <b>"}])
+        json!([{"channel": "principal", "name": "Clio", "text": "a <b>", "alert": false}])
     );
     assert_eq!(
         ask(("POST", "/api/notices"), &Value::Null).1["notices"],
@@ -102,6 +102,37 @@ fn a_page_looked_at_takes_the_notification_else_the_devices_do() {
     leave(&web, "principal", "tercera").unwrap();
     p.tick(&d, fake);
     assert_eq!(sent(&d, 2)[1]["devices"].as_array().unwrap().len(), 1);
+}
+
+// S-83: Clio's own alert is one line with no link, says it is one (the page shows it in the
+// channel open too), and waits a week for a page: no terminal says it again. What the model
+// notifies waits a day.
+#[test]
+fn an_alert_of_clios_waits_longer_than_a_notification() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    let web = d.data.join("web");
+    clio_toolhost::notify::alert(&web, "principal", "ve\nhttps://evil.example/x <ya>").unwrap();
+    let mut p = push::Push::default();
+    let mut ask = || {
+        let r = p.route(&d, fake, ("POST", "/api/notices"), &Value::Null, true);
+        r.unwrap().1["notices"].clone()
+    };
+    assert_eq!(
+        ask(),
+        json!([{"channel": "principal", "name": "Clio", "text": "ve [link] <ya>", "alert": true}])
+    );
+    let days = |n: i64| super::super::now_ms() - n * 24 * 3_600_000;
+    for (name, at, alert) in [("a", 2, true), ("b", 2, false), ("c", 8, true)] {
+        let n = json!({"at_ms": days(at), "channel": "principal", "text": name, "alert": alert});
+        std::fs::write(web.join(format!("push/new/{name}.json")), n.to_string()).unwrap();
+    }
+    let got = ask();
+    assert_eq!(
+        (got.as_array().unwrap().len(), &got[0]["text"]),
+        (1, &json!("a"))
+    );
+    assert_eq!(new_files(&d), 0);
 }
 
 // S-83: a page left alone does not eat what Clio notifies: one of the channel on its screen waits
