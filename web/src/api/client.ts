@@ -1,6 +1,7 @@
 import useSWR, { SWRConfig, type SWRConfiguration, type SWRResponse } from "swr";
 import type { z } from "zod";
 
+import { ask } from "../lib/ask";
 import { useSession } from "../store/ui";
 import { ConfigSchema, StateSchema } from "./schemas";
 
@@ -40,6 +41,16 @@ export const reads: SWRConfiguration = {
   },
 };
 
+const silent = () => new ApiError(0, "clio web is not running");
+
+function parse(text: string): unknown {
+  try {
+    return text ? JSON.parse(text) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The one ask for a session in flight, shared by the calls that found none. */
 let asking: Promise<boolean> | null = null;
 
@@ -48,21 +59,16 @@ let asking: Promise<boolean> | null = null;
  * says who asks); on 127.0.0.1 it gives none, and an empty ask never counts as a use of the code.
  */
 function askSession(): Promise<boolean> {
-  asking ??= fetch("/api/login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "same-origin",
-    cache: "no-store",
-    body: "{}",
-  })
-    .then(async (res) => {
-      if (!res.ok) return false;
-      const csrf: unknown = ((await res.json()) as { csrf?: unknown }).csrf;
+  const headers = { "Content-Type": "application/json" };
+  asking ??= ask("/api/login", { method: "POST", headers, body: "{}" }, true)
+    .then((got) => {
+      if (!got) throw silent();
+      if (!got.res.ok) return false;
+      const csrf: unknown = (parse(got.text) as { csrf?: unknown } | null)?.csrf;
       if (typeof csrf !== "string" || !/^[0-9a-f]{64}$/.test(csrf)) return false;
       useSession.getState().setCsrf(csrf);
       return true;
     })
-    .catch(() => false)
     .finally(() => {
       asking = null;
     });
@@ -72,12 +78,13 @@ function askSession(): Promise<boolean> {
 /**
  * One call to the API: the session's cookie goes by itself, its key as `X-Clio-Web`, and what
  * is not a GET goes as JSON. The answer is checked against `schema`. Without a session it asks
- * for one once (`askSession`) and, given one, calls again.
+ * for one once (`askSession`) and, given one, calls again. `quick`: a write with nothing to wait
+ * for, cut as soon as a read (`ask`).
  */
 export async function api<S extends z.ZodType>(
   path: string,
   schema: S,
-  init: { method?: string; body?: unknown } = {},
+  init: { method?: string; body?: unknown; quick?: boolean } = {},
   retried = false,
 ): Promise<z.infer<S>> {
   const method = init.method ?? "GET";
@@ -85,25 +92,11 @@ export async function api<S extends z.ZodType>(
   const csrf = useSession.getState().csrf;
   if (csrf) headers["X-Clio-Web"] = csrf;
   if (method !== "GET") headers["Content-Type"] = "application/json";
-  let res: Response;
-  try {
-    res = await fetch(path, {
-      method,
-      headers,
-      credentials: "same-origin",
-      cache: "no-store",
-      body: method === "GET" ? undefined : JSON.stringify(init.body ?? {}),
-    });
-  } catch {
-    throw new ApiError(0, "clio web is not running");
-  }
-  const text = await res.text();
-  let data: unknown;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    data = null;
-  }
+  const body = method === "GET" ? undefined : JSON.stringify(init.body ?? {});
+  const got = await ask(path, { method, headers, body }, method === "GET" || !!init.quick);
+  if (!got) throw silent();
+  const { res } = got;
+  const data = parse(got.text);
   if (!res.ok) {
     if (res.status === 401) {
       useSession.getState().setCsrf(null);

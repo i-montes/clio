@@ -40,6 +40,7 @@ export function Notices() {
         ? { notices: [] }
         : api(p, NoticesSchema, {
             method: "POST",
+            quick: true,
             body: { open: chatting ? channel : null, idle_ms: Date.now() - touched },
           }),
     { refreshInterval: 5000, compare: Object.is },
