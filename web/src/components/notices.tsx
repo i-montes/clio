@@ -14,7 +14,9 @@ import { Switch } from "./ui/switch";
 import { toast } from "./ui/toast";
 
 const NoticesSchema = z.object({
-  notices: z.array(z.object({ channel: z.string(), name: z.string(), text: z.string() })),
+  notices: z.array(
+    z.object({ channel: z.string(), name: z.string(), text: z.string(), alert: z.boolean().optional() }),
+  ),
 });
 
 /** When the person last touched the page. */
@@ -26,7 +28,8 @@ const TOUCHES = ["pointermove", "pointerdown", "keydown", "wheel", "touchmove", 
 
 /**
  * What Clio notifies while the page is looked at: a toast that opens its channel, nothing for the
- * channel on the screen. Asked only while the page is visible, with how long ago it was touched:
+ * channel on the screen, but her own alerts (a wake dropped, a service's), which the conversation
+ * does not say. Asked only while the page is visible, with how long ago it was touched:
  * that is how the server knows, and with no page looked at it sends them to the person's devices.
  */
 export function Notices() {
@@ -58,7 +61,7 @@ export function Notices() {
       void navigate("/", { replace: true });
     };
     for (const n of data?.notices ?? []) {
-      if (chatting && n.channel === channel) continue;
+      if (chatting && n.channel === channel && !n.alert) continue;
       toast({ kind: "note", title: n.name, body: n.text, go: () => go(n.channel) });
     }
     // Each answer once, with the channel on the screen as it came.

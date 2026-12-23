@@ -1,6 +1,7 @@
 //! Clio's notifications on the page (S-83): what she notifies in a channel whose person last wrote
 //! from the page goes there, not to the desktop. The tool host leaves each one in
-//! `<data>/web/push/new` (`clio_toolhost::notify::leave`). A page that is looked at asks for them
+//! `<data>/web/push/new` (`clio_toolhost::notify::leave`), and Clio her own alerts, a wake dropped
+//! or a service's (`away::told_on_page`). A page that is looked at asks for them
 //! every few seconds (`POST /api/notices`) and shows them itself; with none looked at they go, by
 //! Web Push, to the devices the person turned them on in (`devices.json`), page closed or not.
 //! With no device either, they wait a day for the page to be opened.
@@ -23,8 +24,9 @@ const SCRIPT: &str = include_str!("../../../../../adapters/push/push.mjs");
 const FILE: &str = "devices.json";
 /// Devices at most: the oldest goes.
 const MAX_DEVICES: usize = 10;
-/// How long a notification waits to be seen.
+/// How long a notification waits to be seen; an alert, which no terminal says again, a week.
 const KEEP_MS: i64 = 24 * 3_600_000;
+const KEEP_ALERT_MS: i64 = 7 * KEEP_MS;
 /// A page asked this lately: somebody looks at it (it asks every 5 s while it is visible).
 const LOOKED: Duration = Duration::from_secs(7);
 /// A visible page not touched for this long is looked at by nobody.
@@ -99,10 +101,10 @@ fn shown(d: &Dirs, n: &Value) -> Value {
         .filter(|c| c.key != MAIN)
         .map_or_else(|| "Clio".into(), |c| sanitize::line(&c.name));
     let text = sanitize::line(n["text"].as_str().unwrap_or(""));
-    json!({ "channel": key, "name": name, "text": text })
+    json!({ "channel": key, "name": name, "text": text, "alert": n["alert"] == true })
 }
 
-/// What waits to be seen, oldest first; what waited over a day, or does not read, goes.
+/// What waits to be seen, oldest first; what waited too long, or does not read, goes.
 fn waiting(d: &Dirs) -> Vec<(PathBuf, Value)> {
     let Ok(all) = std::fs::read_dir(dir(d).join("new")) else {
         return vec![];
@@ -119,7 +121,14 @@ fn waiting(d: &Dirs) -> Vec<(PathBuf, Value)> {
             let n = std::fs::read(&p)
                 .ok()
                 .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-                .filter(|n| n["at_ms"].as_i64().is_some_and(|t| now_ms() - t < KEEP_MS));
+                .filter(|n| {
+                    let keep = if n["alert"] == true {
+                        KEEP_ALERT_MS
+                    } else {
+                        KEEP_MS
+                    };
+                    n["at_ms"].as_i64().is_some_and(|t| now_ms() - t < keep)
+                });
             if n.is_none() {
                 let _ = std::fs::remove_file(&p);
             }

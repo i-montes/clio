@@ -68,12 +68,22 @@ pub fn on_page(web: &Path, key: &str) -> bool {
 
 /// Leaves `text` for the page, which shows it or sends it to the person's devices.
 pub fn leave(web: &Path, key: &str, text: &str) -> Result<(), String> {
+    put(web, key, text, false)
+}
+
+/// `leave` of a notice of Clio's own (a wake dropped, a service's alert), shaped as the model's
+/// texts are: nothing else says it on the page, so the page shows it in the channel open too.
+pub fn alert(web: &Path, key: &str, text: &str) -> Result<(), String> {
+    put(web, key, &shape(text), true)
+}
+
+fn put(web: &Path, key: &str, text: &str, alert: bool) -> Result<(), String> {
     // Two in one millisecond are two files, in the order they came.
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let now = now_ms();
     let file = format!("push/new/{now:013}-{}-{n:06}.json", std::process::id());
-    let n = serde_json::json!({"at_ms": now, "channel": key, "text": plain(text)});
+    let n = serde_json::json!({"at_ms": now, "channel": key, "text": plain(text), "alert": alert});
     crate::pending::write_private(&web.join(file), &n.to_string())
 }
 

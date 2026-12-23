@@ -27,6 +27,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use clio_brain::pi::sessions::list_sessions;
 use clio_node::{HostJail, HostJob, ServiceRun};
 use clio_toolhost::services::{self as sv, Manifest, Run};
 use clio_toolhost::skills::SkillFile;
@@ -128,15 +129,32 @@ pub(crate) fn with_notices_in<T>(
 }
 
 pub(crate) fn notice(root: &Path, name: &str, text: &str) {
+    notice_told(root, name, text, false);
+}
+
+fn notice_told(root: &Path, name: &str, text: &str, seen: bool) {
     let n = Notice {
         at_ms: now_ms(),
         name: name.into(),
         text: text.into(),
-        seen: false,
+        seen,
     };
     if let Err(e) = with_notices(root, |all| all.push(n)) {
         eprintln!("clio services: a notice was lost: {e}");
     }
+}
+
+/// `notice` of an alert (the service is paused, or asks for attention): a person who writes from
+/// the page, in the channel last used, is told there (`shown`; `None`: it was already) and not in
+/// the terminal's next chat.
+fn alert(d: &Dirs, name: &str, text: &str, shown: Option<&str>) {
+    let key = list_sessions(&super::pi::paths(d).sessions_dir())
+        .sessions
+        .iter()
+        .find_map(|s| super::channels::of_run(d, &s.id))
+        .map_or_else(|| clio_toolhost::channels::MAIN.into(), |(k, _)| k);
+    let seen = super::away::told_on_page(d, &key, shown);
+    notice_told(&root(d), name, text, seen);
 }
 
 /// `notice`, unless the same one was given already (seen or not).
@@ -410,18 +428,25 @@ fn update_record(root: &Path, name: &str, f: impl FnOnce(&mut Record)) -> Res<()
     skills::save(root, &r)
 }
 
-fn pause(root: &Path, name: &str, why: &str) {
-    let done = update_record(root, name, |r| {
+/// Service `name`'s files are not what was approved: it is paused and the person told.
+fn pause_changed(d: &Dirs, name: &str) {
+    let why = PAUSED_CHANGED;
+    let done = update_record(&root(d), name, |r| {
         r.enabled = false;
         r.off = Some(why.into());
     });
     if let Err(e) = done {
         eprintln!("clio services: «{name}» could not be paused: {e}");
     }
-    notice(
-        root,
+    alert(
+        d,
         name,
         &format!("{why}; clio services on {name} turns it back on"),
+        Some(&crate::tr!(
+            "el servicio «{}» se pausó: sus archivos cambiaron después de que lo aprobaste",
+            "service «{}» was paused: its files changed after you approved it",
+            name
+        )),
     );
 }
 
@@ -505,7 +530,7 @@ impl<'a> Runner<'a> {
                 run.outcome = "paused".into();
                 run.why = "its files changed after approval".into();
                 save_run(&root, name, run.clone())?;
-                pause(&root, name, PAUSED_CHANGED);
+                pause_changed(self.dirs, name);
                 self.log(name, &run, false);
                 eprintln!("clio services: «{name}»: {e}");
                 return Ok(Some(run));
@@ -616,10 +641,15 @@ impl<'a> Runner<'a> {
             eprintln!("clio services: «{name}»: {e}");
         }
         if paused {
-            notice(
-                root,
+            alert(
+                self.dirs,
                 name,
                 &format!("{PAUSED_FAILS}; clio services logs {name} shows why"),
+                Some(&crate::tr!(
+                    "el servicio «{}» se pausó: falló tres veces seguidas",
+                    "service «{}» was paused: three failed runs in a row",
+                    name
+                )),
             );
         }
         if run.outcome == "waiting"
@@ -649,17 +679,24 @@ impl<'a> Runner<'a> {
                 .take(3)
                 .collect();
             first.reverse();
-            notice(
-                root,
+            let said = if first.is_empty() {
+                "(it printed nothing)".into()
+            } else {
+                first.join(" / ")
+            };
+            let shown = crate::tr!(
+                "«{}» pide tu atención: {}",
+                "«{}» needs your attention: {}",
                 name,
-                &format!(
-                    "needs your attention: {}",
-                    if first.is_empty() {
-                        "(it printed nothing)".into()
-                    } else {
-                        first.join(" / ")
-                    }
-                ),
+                said
+            );
+            // One that goes on asking, run after run, goes to the page (and the phone) once.
+            let again = prev.is_some_and(|p| p.outcome == "attention");
+            alert(
+                self.dirs,
+                name,
+                &format!("needs your attention: {said}"),
+                (!again).then_some(&shown),
             );
         }
     }
@@ -2196,6 +2233,56 @@ pub(crate) mod tests {
             l.contains("bad [off (paused") && l.contains("fine [on]"),
             "{l}"
         );
+    }
+
+    // S-69, S-83: a service's alert reaches who writes from the page there, once while it goes on
+    // asking, and the terminal's next chat does not repeat it; who writes in the terminal is told
+    // in it, as always.
+    #[test]
+    fn a_services_alert_goes_to_the_page_of_who_writes_from_it() {
+        use crate::cli::web::chat;
+        let Some(jail) = bwrap() else { return };
+        let t = tmp();
+        let d = dirs_in(t.path());
+        let r = runner(&d, &jail, t.path());
+        approve(&d, &manifest("disco", "echo disco al 95 %; exit 10"), &[]);
+        approve(&d, &manifest("roto", "exit 3"), &[]);
+        let left = || -> Vec<String> {
+            let mut all: Vec<_> = fs::read_dir(d.data.join("web/push/new"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .collect();
+            all.sort();
+            let text = |p: &PathBuf| {
+                let v: serde_json::Value = serde_json::from_slice(&fs::read(p).unwrap()).unwrap();
+                assert_eq!(
+                    (&v["channel"], &v["alert"]),
+                    (&"principal".into(), &true.into())
+                );
+                v["text"].as_str().unwrap().to_owned()
+            };
+            all.iter().map(text).collect()
+        };
+        chat::queue(&d, "principal", "hola", "c1").unwrap();
+        chat::take(&d, "principal").unwrap().unwrap();
+        for _ in 0..2 {
+            run_now(&r, "disco", "timer");
+        }
+        let disk = "«disco» needs your attention: disco al 95 %";
+        assert_eq!(left(), [disk]);
+        for _ in 0..3 {
+            run_now(&r, "roto", "timer");
+        }
+        let broken = "service «roto» was paused: three failed runs in a row";
+        assert_eq!(left(), [disk, broken]);
+        assert!(take_notices(&d).is_empty(), "told on the page");
+        assert_eq!(recent_notices(&root(&d), 9).len(), 3, "kept all the same");
+        chat::begin(&d, "principal", "desde la terminal").unwrap();
+        run_now(&r, "disco", "timer");
+        assert_eq!(left().len(), 2);
+        assert_eq!(take_notices(&d).len(), 1);
     }
 
     // S-69: a file changed on disk after approval is found before the run: nothing runs, the

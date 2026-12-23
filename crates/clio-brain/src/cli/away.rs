@@ -315,13 +315,32 @@ pub(crate) fn title(d: &Dirs, run: &str) -> String {
         .map_or_else(|| run.to_owned(), |s| sanitize::line(&s.title))
 }
 
+/// Whether the person is told on the page, and so not in the terminal's next chat: their last words
+/// in channel `key` came from it. `text` (`None`: it was told there already) goes there (S-83).
+pub(crate) fn told_on_page(d: &Dirs, key: &str, text: Option<&str>) -> bool {
+    use clio_toolhost::notify;
+    let web = d.data.join("web");
+    notify::on_page(&web, key)
+        && text.is_none_or(|t| notify::alert(&web, key, &sanitize::line(t)).is_ok())
+}
+
+/// The channel of conversation `run` (`principal` when it is gone).
+fn key_of(d: &Dirs, run: &str) -> String {
+    super::channels::of_run(d, run).map_or_else(|| clio_toolhost::channels::MAIN.into(), |(k, _)| k)
+}
+
 /// Keeps a notice for the next chat.
 fn push(d: &Dirs, text: &str) {
+    push_told(d, text, false);
+}
+
+/// `push`, already `seen` when the page told it: the record stays, the terminal does not repeat it.
+fn push_told(d: &Dirs, text: &str, seen: bool) {
     let n = Notice {
         at_ms: now_ms(),
         name: String::new(),
         text: text.to_owned(),
-        seen: false,
+        seen,
     };
     if let Err(e) = services::with_notices_in(&root(d), NOTICES, |all| all.push(n)) {
         eprintln!("clio away: a notice was lost: {e}");
@@ -455,8 +474,7 @@ pub(crate) fn notifier() -> Option<PathBuf> {
 
 fn notify(d: &Dirs, run: &str, prog: Option<&Path>, words: &'static str) {
     let web = d.data.join("web");
-    let key = super::channels::of_run(d, run)
-        .map_or_else(|| clio_toolhost::channels::MAIN.into(), |(k, _)| k);
+    let key = key_of(d, run);
     if clio_toolhost::notify::on_page(&web, &key) {
         // Best effort too: the page shows what waits anyway.
         let _ = clio_toolhost::notify::leave(&web, &key, words);
@@ -1187,11 +1205,33 @@ pub(crate) fn dropped_notice(w: &Wake, why: &str) -> String {
     }
 }
 
+/// Tells the person that wake `w` was dropped, with no chat open to say it: on the page, or in the
+/// next chat.
+fn tell_dropped(d: &Dirs, w: &Wake, why: &str) {
+    let shown = match why {
+        PAST => pick("ya pasó su hora", PAST),
+        GONE => pick("su conversación ya no está", GONE),
+        MARKED => pick("su conversación quedó marcada", MARKED),
+        WITHHELD => pick("el juez no dio por limpia su nota", WITHHELD),
+        TRIED => pick("no pudo correr en 3 intentos", TRIED),
+        wakes::CUT => pick("se cortó a la mitad", wakes::CUT),
+        why => why,
+    };
+    let text = crate::tr!(
+        "se descartó el despertar «{}»: {}",
+        "wake «{}» was dropped: {}",
+        w.name,
+        shown
+    );
+    let seen = told_on_page(d, &key_of(d, &w.run), Some(&text));
+    push_told(d, &dropped_notice(w, why), seen);
+}
+
 /// Drops wake `w` and tells the person, if this process may settle it (nobody else holds its claim).
 fn drop_wake(d: &Dirs, w: &Wake, why: &str) {
     let to = WakeState::Dropped { why: why.into() };
     if wakes::settle(&wakes_dir(d), &w.id, to).is_ok() {
-        push(d, &dropped_notice(w, why));
+        tell_dropped(d, w, why);
     }
 }
 
@@ -1277,7 +1317,7 @@ fn wakes_with(
     wakes::purge(&root, now_ms);
     for w in wakes::reap_stale(&root) {
         if let WakeState::Dropped { why } = &w.state {
-            push(d, &dropped_notice(&w, why));
+            tell_dropped(d, &w, why);
         }
     }
     let mut started = resumed || working(&self::root(d)).is_some();
@@ -1425,7 +1465,15 @@ fn news_with(
             if news_retry(d, &lines) {
                 round::put_back(d, &lines);
             } else {
-                push(d, NEWS_DROPPED);
+                let text = pick(
+                    "Clio no pudo ocuparse por su cuenta de lo que encontró su ronda, en 3 intentos",
+                    "Clio could not act by herself on what her round found, in 3 tries",
+                );
+                push_told(
+                    d,
+                    NEWS_DROPPED,
+                    told_on_page(d, &key_of(d, run), Some(text)),
+                );
             }
         }
         Ok(_) => tries_over(d),
