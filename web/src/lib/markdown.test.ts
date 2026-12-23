@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { markdown } from "./markdown.ts";
+import { markdown, spoken } from "./markdown.ts";
 
 // The markup without the classes: what is tested is the structure and the text.
 const html = (md: string) =>
@@ -81,4 +81,11 @@ test("HTML in the model's text is text", () => {
   assert.ok(!out.includes("<img"), out);
   assert.ok(!out.includes("<script"), out);
   assert.ok(out.includes("&lt;script&gt;"), out);
+});
+
+test("what a screen reader says is the words alone, each block apart", () => {
+  assert.equal(
+    spoken("Van **dos**, en [la lista](https://x.co):\n\n- `uno_a`\n- dos\n\n| a | b |\n|---|---|\n| 1 | 2 |"),
+    "Van dos, en la lista:\nuno_a\ndos\na\nb\n1\n2",
+  );
 });

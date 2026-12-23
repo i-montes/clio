@@ -15,7 +15,7 @@ import { toast } from "../components/ui/toast";
 import { useT } from "../i18n";
 import { apply, current, type Draft, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, type Page, retried, settled } from "../lib/chat";
 import { when } from "../lib/format";
-import { markdown } from "../lib/markdown";
+import { markdown, spoken } from "../lib/markdown";
 import { cn } from "../lib/utils";
 import { useDrafts, useUi } from "../store/ui";
 import { headOf, PendingBody } from "./approvals";
@@ -68,6 +68,7 @@ const Line = memo(function Line({ m, channel, color }: { m: Item; channel: strin
     const { text, files } = filesOf(m.text ?? "");
     return (
       <div className="mb-5 flex flex-col items-end">
+        <span className="sr-only">{t.you}:</span>
         <SentFiles channel={channel} names={files} />
         {text && (
           <div
@@ -90,6 +91,7 @@ const Line = memo(function Line({ m, channel, color }: { m: Item; channel: strin
   }
   return (
     <div className="mb-5 w-fit max-w-full rounded-[20px_20px_20px_6px] bg-bubble px-4 py-[11px] break-words md:max-w-[90%]">
+      <span className="sr-only">{t.clio}: </span>
       {markdown(m.text ?? "")}
     </div>
   );
@@ -116,6 +118,8 @@ function Conversation({ channel }: { channel: string }) {
   }, [known]);
   const [extra, setExtra] = useState<Item[]>([]);
   const [running, setRunning] = useState(false);
+  // Clio's messages of the turn that just ended, for the screen reader.
+  const [said, setSaid] = useState<Msg[]>([]);
   const draft = useDrafts((s) => s.drafts[channel]) ?? EMPTY;
   const setDraft = useCallback(
     (change: (d: Draft) => Draft) => {
@@ -180,7 +184,10 @@ function Conversation({ channel }: { channel: string }) {
         // A turn ended, or old events were cut: the history has it. With that not read (a passing
         // error) the turn's lines stay, and the next tick asks for both again.
         if (r.gap || (!first && r.events.some((e) => e.kind === "turn_end"))) {
-          await mutate(read(), { revalidate: false });
+          const had = new Set(drawn.current.map((m) => m.id));
+          const page = await mutate(read(), { revalidate: false });
+          const fresh = page?.items.filter((m) => m.role === "clio" && !had.has(m.id)) ?? [];
+          if (fresh.length) setSaid(fresh);
           if (mine !== now) return;
         }
         l.after = lastSeq(r.events, l.after ?? 0);
@@ -369,6 +376,14 @@ function Conversation({ channel }: { channel: string }) {
           )}
         </div>
       </div>
+      {/* Told once whole: the conversation itself changes at every piece that comes. */}
+      <div aria-live="polite" className="sr-only">
+        {said.map((m) => (
+          <div key={m.id}>
+            {t.clio}: {spoken(m.text ?? "")}
+          </div>
+        ))}
+      </div>
       {far && (
         <button
           type="button"
@@ -428,7 +443,9 @@ function Conversation({ channel }: { channel: string }) {
                 add(pasted.files);
               }}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) void submit(e);
+                if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+                // A phone's keyboard has no Shift + Enter: there Enter is the new line, and the button sends.
+                if (e.ctrlKey || e.metaKey || !window.matchMedia("(pointer: coarse)").matches) void submit(e);
               }}
               className="block max-h-40 min-w-0 flex-1 resize-none self-center bg-transparent px-1 py-1.5 outline-none [field-sizing:content] placeholder:text-muted-foreground"
             />
@@ -457,9 +474,10 @@ function Conversation({ channel }: { channel: string }) {
             <button
               type="submit"
               aria-label={t.send}
-              disabled={!can}
+              // Not `disabled`: sending empties the box, and the button would lose the focus.
+              aria-disabled={!can}
               className={cn(
-                "grid size-9 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground transition enabled:hover:opacity-85 active:scale-[.92] disabled:opacity-40",
+                "grid size-9 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground transition aria-disabled:opacity-40 not-aria-disabled:hover:opacity-85 not-aria-disabled:active:scale-[.92]",
                 focus,
               )}
             >

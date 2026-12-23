@@ -284,6 +284,7 @@ const es = {
     },
     empty: "Todavía no hay mensajes en este canal.",
     thinking: "Clio está escribiendo",
+    you: "Tú",
     waits: "Espera tu visto bueno",
     exact: "Solo se aprueba exactamente lo que ves; si cambia, no se aprueba nada.",
     opts: {
@@ -1151,6 +1152,7 @@ const en: Words = {
     },
     empty: "No messages in this channel yet.",
     thinking: "Clio is writing",
+    you: "You",
     waits: "Waits for your yes",
     exact: "Only exactly what you see is approved; if it changes, nothing is.",
     opts: {

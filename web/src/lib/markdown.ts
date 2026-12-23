@@ -1,5 +1,5 @@
 import { lexer, type MarkedToken, type Token, type Tokens } from "marked";
-import { createElement as h, Fragment, type ReactNode } from "react";
+import { createElement as h, Fragment, isValidElement, type ReactNode } from "react";
 
 // Clio's Markdown: `marked` reads it (GFM: tables, nested lists, tasks) and this draws its tokens as
 // React nodes, never with marked's own HTML, so the model's text is always text: no HTML of it
@@ -130,3 +130,12 @@ function node(token: Token, key: string): ReactNode {
 
 /** `text` as React blocks. */
 export const markdown = (text: string): ReactNode[] => nodes(lexer(text, { gfm: true, breaks: true }), "b");
+
+const words = (n: ReactNode): string => {
+  if (Array.isArray(n)) return n.map(words).join("");
+  if (!isValidElement<{ children?: ReactNode }>(n)) return typeof n === "string" ? n : "";
+  return words(n.props.children) + (/^(p|h\d|li|th|td|pre|br)$/.test(String(n.type)) ? "\n" : "");
+};
+
+/** The words of `text` as a screen reader is to say them: no marks, no links to stop at. */
+export const spoken = (text: string): string => words(markdown(text)).trim();
