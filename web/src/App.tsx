@@ -1,8 +1,9 @@
-import { CircleAlert } from "lucide-react";
+import { CircleAlert, LoaderCircle } from "lucide-react";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Navigate, Route, Routes } from "react-router";
+import { SWRConfig } from "swr";
 
-import { api, ApiError, closed, useClioState } from "./api/client";
+import { api, ApiError, offline, reads, useClioState } from "./api/client";
 import { OkSchema } from "./api/schemas";
 import { Closed } from "./components/closed";
 import { Layout } from "./components/layout";
@@ -45,14 +46,10 @@ function Shell() {
     if (data) setLang(data.language);
   }, [data, setLang]);
   if (stopped) return <Closed why="stopped" />;
-  if (closed(error)) {
-    return (
-      <Closed
-        why={error instanceof ApiError && error.status === 401 ? "session" : "offline"}
-        onRetry={() => void mutate()}
-      />
-    );
-  }
+  const session = !(error instanceof ApiError && error.status === 401);
+  const cut = offline(error);
+  // Through a cut the page stays, with what is being written in it.
+  if (!session || (cut && !data)) return <Closed why={session ? "offline" : "session"} onRetry={() => void mutate()} />;
   const stop = () => {
     api("/api/shutdown", OkSchema, { method: "POST" })
       .catch(() => undefined)
@@ -64,6 +61,14 @@ function Shell() {
       <PushAsk />
     </Toaster>
     <Notices />
+    <div role="status" className="pointer-events-none fixed inset-x-0 top-[66px] z-40 flex justify-center md:top-2">
+      {cut && (
+        <span className="glass flex items-center gap-2 rounded-full px-3 py-1.5 text-xs text-ink2">
+          <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
+          {t.closed.again}
+        </span>
+      )}
+    </div>
     <Routes>
       <Route element={<Frame onStop={stop} />}>
         <Route index element={<Chat />} />
@@ -98,7 +103,7 @@ function Shell() {
         <Route
           path="state"
           element={
-            error ? (
+            error && !cut ? (
               <Alert variant="destructive">
                 <CircleAlert />
                 <AlertTitle>{t.error.title}</AlertTitle>
@@ -135,9 +140,11 @@ function Shell() {
 export function App() {
   useApplyTheme();
   return (
-    <Routes>
-      <Route path="/login" element={<Login />} />
-      <Route path="/*" element={<Shell />} />
-    </Routes>
+    <SWRConfig value={reads}>
+      <Routes>
+        <Route path="/login" element={<Login />} />
+        <Route path="/*" element={<Shell />} />
+      </Routes>
+    </SWRConfig>
   );
 }

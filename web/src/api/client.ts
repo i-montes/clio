@@ -1,12 +1,12 @@
-import useSWR from "swr";
+import useSWR, { SWRConfig, type SWRConfiguration, type SWRResponse } from "swr";
 import type { z } from "zod";
 
 import { useSession } from "../store/ui";
 import { ConfigSchema, StateSchema } from "./schemas";
 
 /**
- * A failed call. `status` is the HTTP one, `0` when `clio web` is not running, and `-1` when its
- * answer did not fit the page's schema.
+ * A failed call. `status` is the HTTP one, `0` when no answer of `clio web` came, and `-1` when
+ * its answer did not fit the page's schema.
  */
 export class ApiError extends Error {
   readonly status: number;
@@ -19,8 +19,26 @@ export class ApiError extends Error {
   }
 }
 
-/** Whether the error means the page cannot talk to Clio: no server, or no session. */
-export const closed = (e: unknown) => e instanceof ApiError && (e.status === 0 || e.status === 401);
+/** Whether the error means Clio did not answer: a cut, or `clio web` starting again. */
+export const offline = (e: unknown) => e instanceof ApiError && e.status === 0;
+
+/** Each read's next try after a cut. */
+const again = new Map<string, number>();
+
+/**
+ * What every read of the page does when it fails: after a cut it asks again every 4 s until Clio
+ * answers; without a session it does not ask. With the page hidden SWR leaves that to its return,
+ * and forgets a return within 5 s of the last one: hence no throttle.
+ */
+export const reads: SWRConfiguration = {
+  focusThrottleInterval: 0,
+  shouldRetryOnError: (e) => !(e instanceof ApiError && e.status === 401),
+  onErrorRetry: (e, key, config, revalidate, opts) => {
+    if (!offline(e)) return SWRConfig.defaultValue.onErrorRetry?.(e, key, config, revalidate, opts);
+    clearTimeout(again.get(key));
+    again.set(key, window.setTimeout(() => void revalidate(opts), 4000));
+  },
+};
 
 /** The one ask for a session in flight, shared by the calls that found none. */
 let asking: Promise<boolean> | null = null;
@@ -104,24 +122,20 @@ export async function api<S extends z.ZodType>(
 
 /** Clio's state, again every 5 s while the page is visible (SWR stops while it is hidden). */
 export function useClioState() {
-  return useSWR("/api/state", (p: string) => api(p, StateSchema), {
-    refreshInterval: 5000,
-    shouldRetryOnError: (e) => !closed(e),
-  });
+  return useSWR("/api/state", (p: string) => api(p, StateSchema), { refreshInterval: 5000 });
+}
+
+/** What was read stays through a cut (the page says «Reconectando…»): its error is not told. */
+function kept<T>({ data, error, mutate }: SWRResponse<T, unknown>) {
+  return { data, error: data !== undefined && offline(error) ? undefined : error, mutate };
 }
 
 /** `config.json` with its schema. Not refreshed on a timer: a form being edited must not move. */
 export function useConfig() {
-  return useSWR("/api/config", (p: string) => api(p, ConfigSchema), {
-    revalidateOnFocus: false,
-    shouldRetryOnError: (e) => !closed(e),
-  });
+  return kept(useSWR("/api/config", (p: string) => api(p, ConfigSchema), { revalidateOnFocus: false }));
 }
 
 /** A read-only part of the Estado, again every 5 s while the page is visible. */
 export function useLive<S extends z.ZodType>(path: string, schema: S) {
-  return useSWR(path, (p: string) => api(p, schema), {
-    refreshInterval: 5000,
-    shouldRetryOnError: (e) => !closed(e),
-  });
+  return kept(useSWR(path, (p: string) => api(p, schema), { refreshInterval: 5000 }));
 }

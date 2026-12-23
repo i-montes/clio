@@ -379,7 +379,8 @@ const es = {
   closed: {
     title: "Abre clio web en la terminal",
     body: "Esta página es de Clio y solo funciona mientras clio web corre en tu máquina. Ejecútalo y entra con la dirección que imprime.",
-    offline: "clio web no está corriendo.",
+    offline: "clio web no está corriendo. En cuanto vuelva, la página sigue sola.",
+    again: "Reconectando…",
     session: "Tu sesión terminó o se cerró.",
     stopped: "Apagaste la página. Vuelve a abrirla cuando quieras.",
     retry: "Reintentar",
@@ -1244,7 +1245,8 @@ const en: Words = {
   closed: {
     title: "Run clio web in the terminal",
     body: "This page is Clio's and works only while clio web runs on your machine. Run it and come in with the address it prints.",
-    offline: "clio web is not running.",
+    offline: "clio web is not running. As soon as it is back, the page goes on by itself.",
+    again: "Reconnecting…",
     session: "Your session ended or was closed.",
     stopped: "You stopped the page. Open it again whenever you like.",
     retry: "Try again",
