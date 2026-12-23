@@ -12,7 +12,7 @@ import { focus, press } from "../components/design";
 import { OptionsSheet } from "../components/options";
 import { toast } from "../components/ui/toast";
 import { useT } from "../i18n";
-import { apply, current, type Draft, filesOf, giveBack, idOf, type Item, lastSeq, retried, settled } from "../lib/chat";
+import { apply, current, type Draft, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, type Page, retried, settled } from "../lib/chat";
 import { when } from "../lib/format";
 import { markdown } from "../lib/markdown";
 import { cn } from "../lib/utils";
@@ -101,10 +101,16 @@ const EMPTY: Draft = { text: "" };
 function Conversation({ channel }: { channel: string }) {
   const words = useT();
   const t = words.web;
-  const { data, error, mutate } = useSWR(["messages", channel], () => readMessages(channel), {
-    revalidateOnFocus: false,
-  });
-  const [older, setOlder] = useState<{ items: Msg[]; before: string | null }>({ items: [], before: null });
+  // All that is read of the conversation: the newest page (`page`) joins what was there, so nothing
+  // drawn goes away when new turns push it out of that page.
+  const [known, setKnown] = useState<Page & { page: Page }>();
+  const drawn = useRef<Msg[]>([]);
+  const read = useCallback(() => newest((before) => readMessages(channel, before), drawn.current), [channel]);
+  const { data, error, mutate } = useSWR(["messages", channel], read, { revalidateOnFocus: false });
+  if (data && data !== known?.page) setKnown({ ...joined(known, data), page: data });
+  useEffect(() => {
+    drawn.current = known?.items ?? [];
+  }, [known]);
   const [extra, setExtra] = useState<Item[]>([]);
   const [running, setRunning] = useState(false);
   const draft = useDrafts((s) => s.drafts[channel]) ?? EMPTY;
@@ -202,7 +208,7 @@ function Conversation({ channel }: { channel: string }) {
     };
   }, [channel, ready, mutate, setDraft, setFiles]);
 
-  const items: Item[] = [...older.items, ...(data?.items ?? []), ...extra];
+  const items: Item[] = [...(known?.items ?? []), ...extra];
   const last = items[items.length - 1];
   const typing = running && !(last?.role === "clio" && last.id.startsWith("live:"));
 
@@ -219,13 +225,14 @@ function Conversation({ channel }: { channel: string }) {
     setFar(gap > 180);
   };
 
-  const before = older.items.length ? older.before : (data?.before ?? null);
+  const before = known?.before;
   const earlier = async () => {
     if (!before) return;
     try {
       const r = await readMessages(channel, before);
       stick.current = false;
-      setOlder((o) => ({ items: [...r.items, ...o.items], before: r.before }));
+      // Asked for twice, or started over meanwhile: this page has no place.
+      setKnown((k) => (k?.before === before ? { ...k, items: [...r.items, ...k.items], before: r.before } : k));
     } catch (e) {
       toast({ kind: "error", title: words.error.title, body: e instanceof Error ? e.message : String(e) });
     }

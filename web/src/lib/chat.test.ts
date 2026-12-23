@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { ChannelsSchema, type ChatEvent, EventsSchema, MessagesSchema, SentSchema } from "../api/contract.ts";
 import { mockFetch } from "../api/mock.ts";
 import { ConfigSchema, PendingSchema, StateSchema, TasksSchema } from "../api/schemas.ts";
-import { apply, current, type Draft, filesOf, giveBack, idOf, type Item, lastSeq, retried, settled } from "./chat.ts";
+import { apply, current, type Draft, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, type Page, retried, settled } from "./chat.ts";
 
 // The browser's storage, before the store reads it.
 const disk = new Map<string, string>();
@@ -273,4 +273,59 @@ test("each channel keeps its draft, with the id of a message that did not go, in
   const { drafts } = useDrafts.getState();
   assert.equal(drafts["principal"]?.text, "a medias, y más");
   assert.equal(idOf(drafts["lecturas"] ?? { text: "" }, "hola", []), "a");
+});
+
+/** A channel whose sessions hold these turns, read as the server gives it: a page of `size` lines,
+ * never across two sessions, each older one behind its own cursor. */
+const history = (sessions: string[][], size: number, cards: string[] = []) => async (before?: string): Promise<Page> => {
+  const [run, line] = before?.split(":").map(Number) ?? [sessions.length - 1];
+  const all = sessions[run ?? 0] ?? [];
+  const from = Math.max(0, (line ?? all.length) - size);
+  const items: Page["items"] = all.slice(from, line).map((id) => ({ id, role: "person", text: id }));
+  if (!from && run) items.unshift({ id: `sep:${run}`, role: "separator" });
+  if (!before) items.push(...cards.map((id) => ({ id: `card:${id}`, role: "card" as const, card: { pending_id: id } })));
+  return { items, before: from ? `${run}:${from}` : run ? `${run - 1}` : null };
+};
+const turns = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, n) => `q${from + n}`);
+const ids = (p: Page) => p.items.map((m) => m.id);
+/** What the page does with each reading of the newest messages. */
+const again = async (drawn: Page | undefined, read: (before?: string) => Promise<Page>) =>
+  joined(drawn, await newest(read, drawn?.items ?? []));
+
+test("new turns push nothing out of the conversation once older pages are drawn", async () => {
+  const read = history([turns(1, 20)], 5);
+  let drawn = await again(undefined, read);
+  assert.deepEqual(ids(drawn), turns(16, 20));
+  const older = await read(drawn.before ?? "");
+  drawn = { items: [...older.items, ...drawn.items], before: older.before };
+  drawn = await again(drawn, history([turns(1, 23)], 5));
+  assert.deepEqual(ids(drawn), turns(11, 23));
+  assert.equal(drawn.before, "0:10");
+  // More than a page since the last reading: those between are read too.
+  drawn = await again(drawn, history([turns(1, 40)], 5));
+  assert.deepEqual(ids(drawn), turns(11, 40));
+  // The same again changes nothing.
+  assert.deepEqual(await again(drawn, history([turns(1, 40)], 5)), drawn);
+});
+
+test("a session renewed goes on after the one before, with nothing missing", async () => {
+  let drawn = await again(undefined, history([turns(1, 8)], 5));
+  // The old session got two more turns before the new one began.
+  drawn = await again(drawn, history([turns(1, 10), ["n1"]], 5));
+  assert.deepEqual(ids(drawn), [...turns(4, 10), "sep:1", "n1"]);
+  assert.equal(drawn.before, "0:3");
+});
+
+test("a card that still waits does not join two pages with a hole between, and goes once answered", async () => {
+  let drawn = await again(undefined, history([turns(1, 8)], 3, ["p1"]));
+  drawn = await again(drawn, history([turns(1, 16)], 3, ["p1"]));
+  assert.deepEqual(ids(drawn), [...turns(6, 16), "card:p1"]);
+  drawn = await again(drawn, history([turns(1, 16)], 3));
+  assert.deepEqual(ids(drawn), turns(6, 16));
+});
+
+test("too far behind, the conversation starts over from what was read, and its cursor with it", async () => {
+  const drawn = await again(await again(undefined, history([turns(1, 5)], 2)), history([turns(1, 90)], 2));
+  assert.deepEqual(ids(drawn), turns(69, 90));
+  assert.equal(drawn.before, "0:68");
 });

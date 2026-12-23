@@ -136,3 +136,29 @@ export async function retried<T>(go: () => Promise<T>, waits = [1000, 2000, 4000
   }
   return go();
 }
+
+/** The conversation as far as it is read, and the cursor of what is before it. */
+export type Page = { items: Msg[]; before: string | null };
+
+/** What tells a page from another: an approval card goes along at the end of the newest one. */
+const idsOf = (items: Msg[]) => new Set(items.filter((m) => m.role !== "card").map((m) => m.id));
+
+/** The newest page, and as many before it as it takes to reach something `drawn`: more turns than a
+ * page holds, or a new session of the channel, leave no hole between the two. */
+export async function newest(read: (before?: string) => Promise<Page>, drawn: Msg[]): Promise<Page> {
+  const ids = idsOf(drawn);
+  let page = await read();
+  // shortcut: at most 10 pages; further behind, the conversation starts over from what was read.
+  for (let n = 0; n < 10 && ids.size && page.before && !page.items.some((m) => ids.has(m.id)); n++) {
+    const r = await read(page.before);
+    page = { items: [...r.items, ...page.items], before: r.before };
+  }
+  return page;
+}
+
+/** What is drawn, with the newest page in the place of its end. */
+export function joined(drawn: Page | undefined, page: Page): Page {
+  const ids = idsOf(page.items);
+  const at = drawn?.items.findIndex((m) => ids.has(m.id)) ?? -1;
+  return drawn && at > 0 ? { items: [...drawn.items.slice(0, at), ...page.items], before: drawn.before } : page;
+}
