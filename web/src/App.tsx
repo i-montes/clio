@@ -5,6 +5,7 @@ import { SWRConfig } from "swr";
 
 import { api, ApiError, offline, reads, useClioState } from "./api/client";
 import { OkSchema } from "./api/schemas";
+import { Boundary } from "./components/boundary";
 import { Closed } from "./components/closed";
 import { Layout } from "./components/layout";
 import { Notices, PushAsk } from "./components/notices";
@@ -92,9 +93,11 @@ function Shell() {
           path="memory"
           element={
             <div className="h-full pt-[60px] pb-[84px] md:pb-0">
-              <Suspense fallback={null}>
-                <Memory />
-              </Suspense>
+              <Boundary>
+                <Suspense fallback={null}>
+                  <Memory />
+                </Suspense>
+              </Boundary>
             </div>
           }
         />

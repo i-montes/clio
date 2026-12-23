@@ -390,6 +390,11 @@ const es = {
     refused: "Ese código ya no sirve: se usa una vez y durante 2 minutos. Vuelve a ejecutar clio web.",
   },
   error: { title: "Algo no cuadra", body: "La respuesta de Clio no es la esperada:" },
+  broken: {
+    title: "Esta parte de la página falló",
+    body: "Puede que Clio se haya actualizado con la página abierta, o que se haya cortado la conexión. Al recargar llega la versión de ahora.",
+    reload: "Recargar",
+  },
   state: {
     title: "Estado",
     subtitle: "Cómo está Clio ahora. Se actualiza cada 5 segundos.",
@@ -1256,6 +1261,11 @@ const en: Words = {
     refused: "That code no longer works: it is good once and for 2 minutes. Run clio web again.",
   },
   error: { title: "Something does not fit", body: "Clio's answer is not what the page expects:" },
+  broken: {
+    title: "This part of the page failed",
+    body: "Clio may have been updated with the page open, or the connection was cut. Reloading brings the current version.",
+    reload: "Reload",
+  },
   state: {
     title: "Status",
     subtitle: "How Clio stands now. Refreshed every 5 seconds.",

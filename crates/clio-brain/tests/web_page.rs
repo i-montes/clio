@@ -708,6 +708,9 @@ fn the_page_installs_and_its_service_worker_never_keeps_the_api() {
         assert!(!u.starts_with("api") && !u.starts_with("login"), "{u}");
         assert_eq!(w.get(&format!("/{u}")).status, 200, "{u}");
     }
+    // An update takes over at once: else a reload gives the page of before, whose map is gone.
+    assert!(js.contains("self.skipWaiting()"), "{js}");
+    assert!(!js.contains("SKIP_WAITING"), "{js}");
     // One route only, the page's navigations, and never one under /api: no runtime cache.
     assert_eq!(js.matches("registerRoute(").count(), 1, "{js}");
     assert!(js.contains("NavigationRoute("), "{js}");

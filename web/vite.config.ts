@@ -48,6 +48,9 @@ export default defineConfig({
         // The API is never cached: without `clio web` the page says to open it.
         navigateFallbackDenylist: [/^\/api\//],
         cleanupOutdatedCaches: true,
+        // An update takes over at once, so a reload brings the new page; without this, only once
+        // every tab of Clio is closed (`autoUpdate` sets it only with another `injectRegister`).
+        skipWaiting: true,
       },
     }),
   ],
