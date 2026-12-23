@@ -4,8 +4,8 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* The palette of the design (Iván's prototype). Muted, seal and ok are a shade darker than
-   there, so small text keeps a 4.5:1 contrast on its backgrounds. */
+/* The palette of the design (Iván's prototype). Muted, seal, ok and warning are darker than
+   there, so small text keeps a 4.5:1 contrast on its backgrounds, a label's own wash included. */
 :root {
   --radius: 0.75rem;
   --background: #ffffff;
@@ -20,9 +20,9 @@
   --muted-foreground: #686f73;
   --accent: #f1f2f2;
   --accent-foreground: #1b1d1f;
-  --destructive: #c8442c;
-  --warning: oklch(0.666 0.179 58);
-  --success: #4f7d5b;
+  --destructive: #b53a24;
+  --warning: oklch(0.5 0.13 58);
+  --success: #416a4c;
   --brand: oklch(0.769 0.188 70);
   --border: #e9ecec;
   --control: #e9ecec;
@@ -33,7 +33,7 @@
   --hover: color-mix(in srgb, var(--foreground) 7%, transparent);
   --chosen: color-mix(in srgb, var(--foreground) 11%, transparent);
   --ink2: #4a4f53;
-  --seal: #c8442c;
+  --seal: #b53a24;
   --blue: #6b8fb5;
   --glass: #ffffffb8;
   --shade: #0000000f;
