@@ -9,6 +9,7 @@ import { Button } from "../../components/ui/button";
 import { Card, CardContent } from "../../components/ui/card";
 import { fill, useT } from "../../i18n";
 import { took, when } from "../../lib/format";
+import { Log } from "../parts/common";
 import { Failed, Loading } from "./tabs";
 
 /** How rounds are set and the last ones, newest first, with what each told. */
@@ -16,10 +17,10 @@ export function Rounds() {
   const e = useT().estado;
   const t = e.round;
   const { data, error } = useLive("/api/rounds", RoundsSchema);
-  const [limit, setLimit] = useState(10);
+  const [limit, setLimit] = useState(3);
   return (
     <section className="flex flex-col gap-3">
-      <h2 className="text-lg font-semibold">{t.title}</h2>
+      <h3 className="font-medium">{t.title}</h3>
       {error ? (
         <Failed error={error} />
       ) : !data ? (
@@ -60,9 +61,7 @@ export function Rounds() {
                             <Hand /> {fill(t.aside, { n: String(r.aside) })}
                           </Badge>
                         )}
-                        {r.run && <span className="ml-auto font-mono text-xs text-muted-foreground">{r.run}</span>}
                       </div>
-                      <p className="text-sm text-muted-foreground">{r.outcome}</p>
                       {r.notices.length === 0 && !r.raw ? (
                         <p className="text-sm text-muted-foreground">{t.nothing}</p>
                       ) : (
@@ -75,14 +74,7 @@ export function Rounds() {
                           ))}
                         </ul>
                       )}
-                      {r.raw && (
-                        <details>
-                          <summary className="cursor-pointer text-sm text-muted-foreground">{t.raw}</summary>
-                          <pre className="mt-2 max-h-80 overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-xs break-words whitespace-pre-wrap">
-                            {r.raw}
-                          </pre>
-                        </details>
-                      )}
+                      <Log lines={[r.outcome, r.raw ?? ""]} />
                     </CardContent>
                   </Card>
                 </li>

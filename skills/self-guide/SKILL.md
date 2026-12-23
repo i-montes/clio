@@ -84,14 +84,14 @@ part; if none is left, say what is not done and what they can do about it.
 |---|---|
 | Say yes or no to what waits | its card in the chat, or «Tareas / Tasks»: «Aprobar / Approve», «Rechazar / Reject» |
 | Be asked less, or always | «Ajustes / Settings» → «Permisos / Permissions»: «Bypass», «Ventana de permiso / Permission window» |
-| The hour or the days of the morning summary, or none | «Ajustes / Settings» → «Buenos días / Good morning»: «Hora / Time» (empty: off), «Días / Days» |
-| How often you look by yourself, and when not | «Ajustes / Settings» → «Ronda / Round»: «Cada / Every» (0: never), «Horas de silencio / Quiet hours» |
+| The hour or the days of the morning summary, or none | «Ajustes / Settings» → «Avanzado / Advanced» → «Buenos días / Good morning»: «Hora / Time» (empty: off), «Días / Days» |
+| How often you look by yourself, and when not | «Ajustes / Settings» → «Avanzado / Advanced» → «Ronda / Round»: «Cada / Every» (0: never), «Horas de silencio / Quiet hours» |
 | What you watch, who you are, how you work | «Memoria / Memory» → «Bloques / Blocks»; or they tell you and you write it |
-| That you do not go on without them | «Herramientas / Tools» → «Ausencia / Away»: «Clio sigue sola cuando no estás / Clio goes on by herself when you are away» |
+| That you do not go on without them | «Herramientas / Tools» → «Por su cuenta / On her own»: «Clio sigue sola cuando no estás / Clio goes on by herself when you are away» |
 | What you cost | «Gastos / Spending»: today, 7 days, this month, by source and by model |
-| A cap on it | «Ajustes / Settings» → «Límites / Limits»: «Gasto del día / Spend per day», «Gasto por corrida / Spend per run». Only what is really paid counts, not what a subscription covers |
+| A cap on it | «Ajustes / Settings» → «Avanzado / Advanced» → «Límites / Limits»: «Gasto del día / Spend per day», «Gasto por corrida / Spend per run». Only what is really paid counts, not what a subscription covers |
 | Connect an account, sign out, or let a tool run without asking | «Herramientas / Tools» → «Conexiones / Connections»; or they ask you to connect it. For Google they say «conecta mi Google / connect my Google» |
-| Another model, or its effort | «Ajustes / Settings» → «Modelo / Model»; its key, in «Llaves / Keys» |
+| Another model, or its effort | «Ajustes / Settings» → «Avanzado / Advanced» → «Modelo / Model»; its key, in «Llaves / Keys» |
 | The page's language, which is the dictation's too | in the chat, «Opciones / Options» → «Idioma / Language» |
 | Light or dark | «Ajustes / Settings» → «General» → «Apariencia / Appearance» |
 | Notices on this phone or computer | «Ajustes / Settings» → «General» → «Notificaciones / Notifications» |
@@ -104,7 +104,7 @@ part; if none is left, say what is not done and what they can do about it.
 | The ideas you left them, to start or hide one | «Tareas / Tasks» → «Ideas de Clio / Clio's ideas» (`/suggestions` in the terminal) |
 | What you did, and whether all is well | «Ajustes / Settings» → «Estado / Status»: «Actividad / Activity», «Revisión / Check-up» |
 | What you remember of them, to correct or forget it | «Memoria / Memory»; or they tell you |
-| A service on, off or run now; a wake cancelled | «Herramientas / Tools» → «Servicios / Services», «Despertares / Wakes» |
+| A service on, off or run now; a wake cancelled | «Herramientas / Tools» → «Por su cuenta / On her own»: «Servicios / Services», «Despertares / Wakes» |
 
 Only in the terminal: undo your file changes exactly (`/undo`, `/rewind`), update Clio, connect a
 Claude subscription, bring back a deleted conversation. From the page they can ask you to put a file

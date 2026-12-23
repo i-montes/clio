@@ -17,10 +17,7 @@ import { Failed, Loading, StatePage, TabRow } from "../state/tabs";
 const tabs = [
   { to: "/parts", key: "mcp" },
   { to: "/parts/skills", key: "skills" },
-  { to: "/parts/services", key: "services" },
-  { to: "/parts/wakes", key: "wakes" },
-  { to: "/parts/round", key: "round" },
-  { to: "/parts/away", key: "away" },
+  { to: "/parts/auto", key: "auto" },
 ] as const;
 
 /** A Herramientas page: its tabs, its title and what it holds. */
@@ -38,6 +35,29 @@ export function PartsPage(props: {
     />
   );
   return <StatePage nav={nav} {...props} />;
+}
+
+/** A part of «Por su cuenta»; `id` is what the addresses of before land on. */
+export function Part({
+  id,
+  title,
+  subtitle,
+  children,
+}: {
+  id: string;
+  title: string;
+  subtitle: string;
+  children: ReactNode;
+}) {
+  return (
+    <section id={id} className="flex scroll-mt-12 flex-col gap-4 border-t pt-6">
+      <div className="flex flex-col gap-1">
+        <h2 className="text-lg font-semibold">{title}</h2>
+        <p className="text-sm text-muted-foreground">{subtitle}</p>
+      </div>
+      {children}
+    </section>
+  );
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -142,6 +162,16 @@ export function Lines({
     >
       {lines.join("\n")}
     </pre>
+  );
+}
+
+/** The same lines, folded under «Registro»: what the page says in its own words is over it. */
+export function Log({ lines }: { lines: string[] }) {
+  return (
+    <details>
+      <summary className="w-fit text-sm text-muted-foreground">{useT().piezas.logs}</summary>
+      <Lines lines={lines} className="mt-2" />
+    </details>
   );
 }
 

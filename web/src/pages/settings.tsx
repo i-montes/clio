@@ -3,6 +3,7 @@ import {
   Activity,
   Bot,
   Brain,
+  ChevronDown,
   CircleAlert,
   Copy,
   Cpu,
@@ -25,7 +26,7 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Controller, type Resolver, useForm, useWatch } from "react-hook-form";
-import { Navigate, NavLink, Outlet, useParams } from "react-router";
+import { Navigate, NavLink, Outlet, useMatch, useParams } from "react-router";
 import { useSWRConfig } from "swr";
 import { z } from "zod";
 
@@ -333,6 +334,10 @@ function Control({ f, value, onChange, invalid, id, w, connectors, provider, cur
   }
 }
 
+/** An entry of Ajustes' menu. */
+const item =
+  "flex shrink-0 items-center gap-2.5 rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground";
+
 type Pending = { body: Record<string, unknown>; fields: { f: Field; from: unknown; to: unknown }[] };
 
 function SectionForm({
@@ -586,22 +591,23 @@ function SectionForm({
   );
 }
 
-/** Ajustes: its menu (its own pages, then config.json's sections) and the page chosen. */
+/** Ajustes: its menu (its own pages, then config.json's sections, folded) and the page chosen. */
 export function Settings() {
   const t = useT();
   const w = t.settings;
   const sections = useConfig().data?.sections ?? [];
-  const nav = useOwnInSight(sections.length);
+  const at = useMatch("/settings/:section")?.params.section;
+  // Folded but on one of its sections; what the person folds or opens holds until they go to another.
+  const [fold, setFold] = useState<{ at?: string; open: boolean }>();
+  const open = fold && fold.at === at ? fold.open : sections.some((s) => s.id === at);
+  const nav = useOwnInSight(open ? sections.length : 0);
   const entry = (to: string, Icon: LucideIcon, label: string) => (
     <NavLink
       key={to}
       to={to}
       end={to === "/settings"}
       className={({ isActive }) =>
-        cn(
-          "flex shrink-0 items-center gap-2.5 rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground",
-          isActive && "bg-accent text-accent-foreground",
-        )
+        cn(item, isActive && "bg-accent text-accent-foreground")
       }
     >
       <Icon className="size-4" />
@@ -613,17 +619,29 @@ export function Settings() {
       <nav
         ref={nav}
         aria-label={w.title}
-        className="-mx-[18px] flex gap-1 overflow-x-auto px-[18px] pb-1 @3xl:sticky @3xl:top-0 @3xl:mx-0 @3xl:max-h-[calc(100svh-74px)] @3xl:flex-col @3xl:px-0"
+        className="flex flex-col gap-1 @3xl:sticky @3xl:top-0 @3xl:max-h-[calc(100svh-74px)] @3xl:overflow-y-auto"
       >
-        {entry("/settings", SlidersHorizontal, w.menu.general)}
-        {entry("/settings/permissions", ShieldAlert, w.menu.permissions)}
-        {entry("/settings/keys", KeyRound, w.menu.keys)}
-        {entry("/settings/state", Activity, w.menu.state)}
-        <h2 className="shrink-0 self-center px-3 text-[11px] font-medium tracking-[0.1em] text-muted-foreground uppercase @3xl:mt-4 @3xl:mb-1 @3xl:self-start">
-          {w.menu.advanced}
-        </h2>
-        {sections.map((s) =>
-          entry(`/settings/${s.id}`, icons[s.id] ?? Server, w.sections[s.id as keyof Words["sections"]]?.[0] ?? s.id),
+        <div className="flex flex-wrap gap-1 @3xl:flex-col">
+          {entry("/settings", SlidersHorizontal, w.menu.general)}
+          {entry("/settings/permissions", ShieldAlert, w.menu.permissions)}
+          {entry("/settings/keys", KeyRound, w.menu.keys)}
+          {entry("/settings/state", Activity, w.menu.state)}
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => setFold({ at, open: !open })}
+            className={item}
+          >
+            <ChevronDown className={cn("size-4 transition-transform", !open && "-rotate-90")} />
+            {w.menu.advanced}
+          </button>
+        </div>
+        {open && (
+          <div className="-mx-[18px] flex gap-1 overflow-x-auto px-[18px] pb-1 @3xl:mx-0 @3xl:flex-col @3xl:overflow-visible @3xl:px-0 @3xl:pl-3">
+            {sections.map((s) =>
+              entry(`/settings/${s.id}`, icons[s.id] ?? Server, w.sections[s.id as keyof Words["sections"]]?.[0] ?? s.id),
+            )}
+          </div>
         )}
       </nav>
       <div className="@container min-w-0">

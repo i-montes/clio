@@ -56,7 +56,7 @@ export function Page({ children, wide }: { children: ReactNode; wide?: boolean }
 }
 
 /**
- * The one frame of every page: the top bar (the menu and the title), the page, the floating tab
+ * The one frame of every page: the top bar (the menu and, in the chat, the channel), the page, the floating tab
  * bar and the drawer with the pages and the channels. On a wide screen the drawer is fixed at the
  * left, so there is no tab bar.
  */
@@ -67,9 +67,7 @@ export function Frame() {
   const channel = useUi((s) => s.channel);
   const channels = useChannels().data?.channels;
   const waiting = useClioState().data?.waiting ?? 0;
-  const tab = tabs.find((x) => (x.to === "/" ? path === "/" : path.startsWith(x.to)))?.key;
   const here = channels?.find((c) => c.key === channel);
-  const title = tab === "chat" ? (here?.name ?? "Principal") : tab ? t.tabs[tab] : "Clio";
   const unread = channels?.some((c) => c.key !== channel && !c.archived && c.unread);
   return (
     <div className="flex h-svh overflow-hidden bg-background">
@@ -111,34 +109,37 @@ export function Frame() {
             )}
           </button>
           <div className="flex min-w-0 items-center">
-            <button
-              type="button"
-              onClick={() => setDrawer(true)}
-              className={cn(
-                "pointer-events-auto flex h-[42px] max-w-[210px] items-center gap-[5px] rounded-[22px] px-2.5 text-[17px] font-semibold max-md:glass max-md:hover:bg-soft",
-                "md:pointer-events-none md:max-w-full md:min-w-0 md:px-1 md:text-[15px]",
-                // The others say their name in the page itself.
-                tab !== "chat" && "md:hidden",
-                press,
-              )}
-            >
-              {tab === "chat" && here && (
-                <ChannelIcon
-                  icon={here.icon}
-                  color={colorOf(here)}
-                  className="size-[26px] rounded-lg md:bg-transparent"
-                  size="size-[15px]"
-                />
-              )}
-              <span className="truncate font-display">{title}</span>
-              {tab === "chat" && here?.purpose && (
-                <span className="ml-1.5 hidden truncate text-[13px] font-normal text-muted-foreground md:block">
-                  {here.purpose}
-                </span>
-              )}
-              {tab === "chat" && <ChevronDown className="size-3.5 text-muted-foreground md:hidden" strokeWidth={1.7} />}
-            </button>
-            {tab === "chat" && here && <ChannelMenu c={here} className="pointer-events-auto max-md:hidden" />}
+            {/* The other pages say their name themselves. */}
+            {path === "/" && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setDrawer(true)}
+                  className={cn(
+                    "pointer-events-auto flex h-[42px] max-w-[210px] items-center gap-[5px] rounded-[22px] px-2.5 text-[17px] font-semibold max-md:glass max-md:hover:bg-soft",
+                    "md:pointer-events-none md:max-w-full md:min-w-0 md:px-1 md:text-[15px]",
+                    press,
+                  )}
+                >
+                  {here && (
+                    <ChannelIcon
+                      icon={here.icon}
+                      color={colorOf(here)}
+                      className="size-[26px] rounded-lg md:bg-transparent"
+                      size="size-[15px]"
+                    />
+                  )}
+                  <span className="truncate font-display">{here?.name ?? "Principal"}</span>
+                  {here?.purpose && (
+                    <span className="ml-1.5 hidden truncate text-[13px] font-normal text-muted-foreground md:block">
+                      {here.purpose}
+                    </span>
+                  )}
+                  <ChevronDown className="size-3.5 text-muted-foreground md:hidden" strokeWidth={1.7} />
+                </button>
+                {here && <ChannelMenu c={here} className="pointer-events-auto max-md:hidden" />}
+              </>
+            )}
           </div>
         </header>
         <main className="absolute inset-0">

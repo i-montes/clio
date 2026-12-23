@@ -7,18 +7,21 @@ import { Button } from "../../components/ui/button";
 import { Card, CardContent } from "../../components/ui/card";
 import { Switch } from "../../components/ui/switch";
 import { useT } from "../../i18n";
+import { told } from "../../lib/away";
 import { Failed, Loading } from "../state/tabs";
-import { Confirm, Lines, PartsPage, useAct } from "./common";
+import { Confirm, Log, Part, useAct } from "./common";
 
 const LIST = "/api/parts/away";
 
-export function AwayPage() {
-  const w = useT().piezas.away;
+/** Whether Clio goes on without the person, and what she last did so. */
+export function Away() {
+  const t = useT().piezas;
+  const w = t.away;
   const { data, error } = useLive(LIST, AwaySchema);
   const { busy, run } = useAct();
   const [stop, setStop] = useState(false);
   return (
-    <PartsPage title={w.title} subtitle={w.subtitle}>
+    <Part id="away" title={w.title} subtitle={w.subtitle}>
       {error ? (
         <Failed error={error} />
       ) : !data ? (
@@ -53,10 +56,19 @@ export function AwayPage() {
               </Button>
             </CardContent>
           </Card>
-          <section className="flex flex-col gap-2">
-            <h2 className="text-lg font-semibold">{w.runs}</h2>
-            <Lines lines={data.lines} />
-          </section>
+          <h3 className="font-medium">{w.runs}</h3>
+          <Card>
+            <CardContent className="flex flex-col gap-3">
+              <ul className="flex flex-col gap-1.5 text-sm">
+                {told(data.lines, w.quiet).map((l, n) => (
+                  <li key={n} className="break-words">
+                    {l}
+                  </li>
+                ))}
+              </ul>
+              <Log lines={data.lines} />
+            </CardContent>
+          </Card>
         </>
       )}
       <Confirm
@@ -72,6 +84,6 @@ export function AwayPage() {
           void run(`${LIST}/stop`, {}, [LIST]);
         }}
       />
-    </PartsPage>
+    </Part>
   );
 }

@@ -1,8 +1,11 @@
 import { CircleAlert } from "lucide-react";
 import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { NavLink, useLocation } from "react-router";
+import { useSWRConfig } from "swr";
 
+import { ApiError } from "../../api/client";
 import { Alert, AlertDescription, AlertTitle } from "../../components/ui/alert";
+import { Button } from "../../components/ui/button";
 import { Skeleton } from "../../components/ui/skeleton";
 import { useT } from "../../i18n";
 import { cn } from "../../lib/utils";
@@ -95,14 +98,29 @@ export const Loading = () => (
   </div>
 );
 
-/** What a failed read says: the page's own error words and the reason. */
+/** What a failed read says, in the page's own words, and another try; the server's are folded. */
 export function Failed({ error }: { error: unknown }) {
   const t = useT();
+  const { mutate } = useSWRConfig();
+  const why = error instanceof Error ? error.message : String(error);
+  // No answer, or one this page does not read: the reason is already in the page's words.
+  const own = error instanceof ApiError && error.status <= 0;
   return (
     <Alert variant="destructive">
       <CircleAlert />
       <AlertTitle>{t.error.title}</AlertTitle>
-      <AlertDescription className="break-all">{error instanceof Error ? error.message : String(error)}</AlertDescription>
+      <AlertDescription className="gap-2">
+        <p>{own ? why : t.error.body}</p>
+        <Button variant="outline" size="sm" className="text-foreground" onClick={() => void mutate(() => true)}>
+          {t.closed.retry}
+        </Button>
+        {!own && (
+          <details>
+            <summary className="text-xs">{t.piezas.details}</summary>
+            <p className="mt-1 font-mono text-xs break-all">{why}</p>
+          </details>
+        )}
+      </AlertDescription>
     </Alert>
   );
 }

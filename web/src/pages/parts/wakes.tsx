@@ -6,19 +6,20 @@ import { WakesSchema } from "../../api/schemas";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent } from "../../components/ui/card";
-import { fill, useT } from "../../i18n";
+import { useT } from "../../i18n";
 import { Failed, Loading } from "../state/tabs";
-import { Confirm, Empty, PartsPage, useAct } from "./common";
+import { Confirm, Empty, Part, useAct } from "./common";
 
 const LIST = "/api/parts/wakes";
 
-export function WakesPage() {
+/** When Clio said she would come back to a conversation. */
+export function Wakes() {
   const w = useT().piezas.wakes;
   const { data, error } = useLive(LIST, WakesSchema);
   const { busy, run } = useAct();
   const [cancel, setCancel] = useState<string | null>(null);
   return (
-    <PartsPage title={w.title} subtitle={w.subtitle}>
+    <Part id="wakes" title={w.title} subtitle={w.subtitle}>
       {error ? (
         <Failed error={error} />
       ) : !data ? (
@@ -34,7 +35,8 @@ export function WakesPage() {
                   <Badge variant={k.waiting ? "warning" : "secondary"}>
                     {k.waiting ? w.waiting : w.settled}
                   </Badge>
-                  <span className="text-sm break-words">{k.line}</span>
+                  {/* Without its code, which the line starts with. */}
+                  <span className="text-sm break-words">{k.line.replace(`${k.id} · `, "")}</span>
                 </div>
                 {k.note && (
                   <p className="text-sm whitespace-pre-wrap text-muted-foreground">
@@ -59,7 +61,7 @@ export function WakesPage() {
       <Confirm
         open={cancel !== null}
         onClose={() => setCancel(null)}
-        title={fill(w.cancelTitle, { id: cancel ?? "" })}
+        title={w.cancelTitle}
         description={w.cancelHelp}
         yes={w.cancel}
         destructive
@@ -71,6 +73,6 @@ export function WakesPage() {
             void run(`${LIST}/${encodeURIComponent(id)}/cancel`, {}, [LIST]);
         }}
       />
-    </PartsPage>
+    </Part>
   );
 }
