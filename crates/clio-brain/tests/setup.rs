@@ -308,7 +308,7 @@ esac
         let mut pins: Value =
             serde_json::from_slice(&std::fs::read(self.p("pins.json")).unwrap()).unwrap();
         pins["judge"] = pins["model"].clone();
-        pins["judge"]["dir"] = json!(".cache/clio-models/temis-0.2.0");
+        pins["judge"]["dir"] = json!(clio_memory::setup::TEMIS.dir);
         write(&self.p("pins.json"), pins.to_string().as_bytes());
     }
 

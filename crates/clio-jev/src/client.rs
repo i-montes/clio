@@ -670,7 +670,7 @@ mod tests {
 
     fn reply() -> Result<Value, String> {
         Ok(
-            json!({"model": "temis-0.2.0", "answers": {"x": {"type":"noul","noul":0.7}},
+            json!({"model": "temis-0.3.0", "answers": {"x": {"type":"noul","noul":0.7}},
             "usage": {"input_tokens": 9, "output_tokens": 0}}),
         )
     }
@@ -683,7 +683,7 @@ mod tests {
     fn a_local_answer_comes_back_as_it_is() {
         let j = local(Duration::from_secs(3), |_| reply());
         assert_eq!(ask_local(&j).unwrap().noul("x"), Some(0.7));
-        assert_eq!(j.model().as_deref(), Some("temis-0.2.0"));
+        assert_eq!(j.model().as_deref(), Some("temis-0.3.0"));
         let bad = local(Duration::from_secs(3), |_| Err("no model here".into()));
         assert_eq!(
             ask_local(&bad),
