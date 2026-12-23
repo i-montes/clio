@@ -840,7 +840,7 @@ type Closing = Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>;
 
 /// The summary of a conversation just closed, saved by a `clio close-session` with no terminal
 /// (`child::command`: a session of its own): the person never waits for it.
-fn hand_summary(reference: &str) {
+pub(crate) fn hand_summary(reference: &str) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };

@@ -1081,6 +1081,34 @@ fn mark(d: &Dirs, run: &str, boot: &str, pid: u32, resumes: u8) {
     .unwrap();
 }
 
+// The page renews a conversation by the terminal's rule: over the cap (a fraction of the window),
+// with nothing that waits for the person and no cut turn to go on with.
+#[test]
+fn the_page_renews_by_the_terminals_cap_and_never_while_something_waits() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let mut fake = Fake::new(endless());
+    let is = |fake: &Fake, tokens: Option<u64>, window: u64| {
+        let context = ContextUsage {
+            tokens,
+            window,
+            percent: None,
+        };
+        renews(&d, "r1", fake, Some(context), 0.5)
+    };
+    assert!(is(&fake, Some(100_001), 200_000));
+    assert!(!is(&fake, Some(100_000), 200_000));
+    assert!(!is(&fake, None, 200_000), "just compacted");
+    // With no window known, the fixed cap.
+    assert!(is(&fake, Some(200_001), 0) && !is(&fake, Some(200_000), 0));
+    assert!(!renews(&d, "r1", &fake, None, 0.5));
+    fake.waiting = 1;
+    assert!(!is(&fake, Some(100_001), 200_000), "an approval waits");
+    fake.waiting = 0;
+    mark(&d, "r1", OTHER_BOOT, 0, 0);
+    assert!(!is(&fake, Some(100_001), 200_000), "a turn was cut");
+}
+
 fn bypass(d: &Dirs) {
     clio_toolhost::grant::bypass_on(&crate::cli::pending::state(d)).unwrap();
 }

@@ -3544,6 +3544,11 @@ impl Session for ChatSession {
                 .is_some_and(|a| a.iter().any(is_taint));
         let all = entries["entries"].as_array().map_or(&[][..], Vec::as_slice);
         stats.usage = self.ledger.session(all);
+        if let Some(c) = &mut stats.context {
+            c.tokens = c
+                .tokens
+                .map(|t| t.max(crate::cli::tui::chat::last_charged(&entries).unwrap_or(0)));
+        }
         let masked = masked_total(all);
         let egress_denied = self
             .pi

@@ -4770,6 +4770,69 @@ fn a_conversation_the_page_renews_keeps_its_wakes_its_tasks_and_its_list() {
     );
 }
 
+// A conversation the page finds over the cap (half the model's window, as in the terminal) goes on
+// in a new session before its turn, once: the person's words go there with the last turns, the
+// page says so, the old session's summary is asked for, and the next message renews nothing.
+#[test]
+fn the_page_renews_a_conversation_over_the_cap_before_its_turn() {
+    if can_run("page_cap", true).is_none() {
+        return;
+    }
+    // The fake model's window is 128 000 tokens: the cap is 64 000.
+    let script = json!([
+        {"text": "primera respuesta", "usage": [90_000, 10]},
+        {"text": "en la nueva", "usage": [900, 10]},
+        {"text": "nada que guardar", "usage": [10, 2]},
+        {"text": "otra vez", "usage": [900, 10]},
+    ]);
+    let (w, _vault, _jev, id) = wake_world(script, json!({}), "check-build", "mira el build");
+    let data = w.home().join(".local/share/clio");
+    let said = page_said(page_says(&w, "hola"));
+    assert!(said.contains("away: done"), "{said}");
+    let new = renewed_runs(&w);
+    assert_eq!(new.len(), 1, "{new:?}");
+    let wake = clio_toolhost::wakes::get(&data.join("wakes"), "w1").unwrap();
+    assert_eq!(wake.run, new[0]);
+    let users = |n: usize| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let asked = w._provider.requests();
+            if asked.len() >= n || std::time::Instant::now() > until {
+                return asked;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    // The summary of the old session, asked by a `clio close-session` of its own.
+    let asked = users(3);
+    let last = |i: usize| asked[i]["last_user"].as_str().unwrap();
+    assert!(
+        last(1).contains("Clio: primera respuesta") && last(1).contains("hola"),
+        "{}",
+        last(1)
+    );
+    assert!(!last(1).contains("the person closed this session"));
+    assert!(
+        last(2).contains("the person closed this session"),
+        "{}",
+        last(2)
+    );
+    let main = clio_toolhost::channels::MAIN;
+    let events =
+        std::fs::read_to_string(data.join(format!("web/chat/{main}.events.jsonl"))).unwrap();
+    assert!(events.contains("Session renewed"), "{events}");
+    assert!(events.contains("en la nu"), "{events}");
+    let closer = data.join("runs").join(&id).join("closer.pid");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while closer.exists() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let said = page_said(page_says(&w, "sigue"));
+    assert!(said.contains("away: done"), "{said}");
+    assert_eq!(renewed_runs(&w), new, "not twice in a row");
+    assert_eq!(users(4).len(), 4);
+}
+
 // S-82, S-81: a wake that is due when the person has its conversation open is fired by the chat
 // itself, as Clio's own turn, ONCE: the chat says so, the model gets Clio's fixed request with the
 // note after it as data, the wake is fired, and a later look at the wakes (the chat looks every

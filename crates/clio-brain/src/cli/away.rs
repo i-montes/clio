@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use clio_brain::control::Stop;
 use clio_brain::pi::launch::valid_id;
 use clio_brain::pi::preprompt::{NEWS_ASK, NOTE_ASK, RESUME_ASK, WAKE_ASK};
-use clio_brain::pi::rpc::{Cancel, Event, RunSummary};
+use clio_brain::pi::rpc::{Cancel, ContextUsage, Event, RunSummary};
 use clio_toolhost::wakes::{self, Wake, WakeState};
 use serde::{Deserialize, Serialize};
 
@@ -1880,12 +1880,25 @@ pub(crate) fn start_web(d: &Dirs, key: &str) -> Res<()> {
     )
 }
 
+/// Session `s` of `run`, just opened, holds more than the terminal's cap (`home::context_cap`), and
+/// nothing keeps it: no turn cut there to tell of or go on with, nothing that waits for the person.
+fn renews(d: &Dirs, run: &str, s: &dyn Session, context: Option<ContextUsage>, ratio: f64) -> bool {
+    let Some((tokens, window)) = context.and_then(|c| Some((c.tokens?, c.window))) else {
+        return false;
+    };
+    tokens > super::home::context_cap((window > 0).then_some(window), ratio)
+        && turn_mark::read(&d.runs.join(run)).is_none()
+        && s.waiting().is_empty()
+}
+
 /// `clio away web <key>`: what the page left for channel `key` (`web::chat`) goes as the person's
 /// words in one away run in the channel's conversation (its first session, when it has none), with
 /// its events written for the page. A conversation another holds gives the messages back. A
-/// session the model can no longer be reached from (`local::stuck`) is renewed once, as the
-/// terminal renews it (`meta.previous`, the last turns carried), and the words go again there.
+/// session over the cap when it opens, or one the model can no longer be reached from
+/// (`local::stuck`), is renewed, once a message, as the terminal renews it (`meta.previous`, the
+/// last turns carried), and the words go there.
 fn web(d: &Dirs, key: &str) -> Res<Outcome> {
+    use super::chat::carry;
     use super::web::chat;
     let Some(taken) = chat::take(d, key)? else {
         return Ok(Outcome::Busy);
@@ -1894,7 +1907,9 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
         signal_hook::flag::register(sig, turn_mark::LEAVING_BY_SIGNAL.clone())
             .map_err(|e| format!("signals: {e}"))?;
     }
-    let cfg = Config::load(d).map(|c| c.away).unwrap_or_default();
+    let (cfg, ratio) = Config::load(d)
+        .map(|c| (c.away, c.session.context_cap_ratio))
+        .unwrap_or((AwayCfg::default(), super::home::CONTEXT_CAP_RATIO));
     let dirs = Arc::new(d.clone());
     let scrub = super::debug::scrubber(d);
     let sink = |e: &Event| {
@@ -1919,19 +1934,24 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
         }
     };
     let mut renew = false;
+    // The cap is looked at once a message; `full` is the session it closed.
+    let (mut look, mut full) = (true, None::<(String, String)>);
     let o = loop {
         let head = super::chat::local::channel_head(d, key);
         let (run, target, carried) = match &head {
             Some((_, reference)) if renew => {
-                let next =
-                    super::chat::carry::from_file(reference, super::chat::carry::Why::Cap, &[])
-                        .and_then(|lines| {
-                            let (id, _) =
-                                LocalSource::new(dirs.clone()).next_run(reference, false)?;
-                            Ok((id, lines))
-                        });
+                let next = carry::from_file(reference, carry::Why::Cap, &[]).and_then(|lines| {
+                    let (id, _) = LocalSource::new(dirs.clone()).next_run(reference, false)?;
+                    Ok((id, lines))
+                });
                 match next {
                     Ok((id, lines)) => (id.clone(), Target::First { id }, Some(lines)),
+                    // Only large: her words still go, in the session as it is.
+                    Err(e) if full.take().is_some() => {
+                        eprintln!("clio away: the session was not renewed: {e}");
+                        renew = false;
+                        continue;
+                    }
                     Err(e) => break Ok(Outcome::NotRun(e)),
                 }
             }
@@ -1950,10 +1970,17 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
                 }
             },
         };
+        let over = std::cell::Cell::new(false);
         let open = || -> Result<Arc<dyn Session>, String> {
             let o = LocalSource::new(dirs.clone()).web().open(&target)?;
+            let context = o.refresh.as_ref().and_then(|r| r.stats.context);
             if let Some(lines) = &carried {
                 o.session.carry(lines.clone(), false);
+            } else if look && renews(d, &run, &*o.session, context, ratio) {
+                o.session.shutdown();
+                over.set(true);
+                // As one another holds: nothing ran in it, and nothing is said of it.
+                return Err(OPEN_ELSEWHERE.into());
             }
             Ok(o.session)
         };
@@ -1977,6 +2004,11 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
                 turned: Some(&turned),
             },
         );
+        look = false;
+        if over.get() {
+            (renew, full) = (true, head);
+            continue;
+        }
         if !renew
             && head.is_some()
             && matches!(&o, Ok(Outcome::Failed(e)) if super::chat::local::stuck(e))
@@ -1986,6 +2018,14 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
         }
         break o;
     };
+    // The new session answered: the old one closes as in the terminal, its summary saved apart.
+    if let Some((old, reference)) = full
+        && super::chat::local::channel_head(d, key).is_some_and(|(run, _)| run != old)
+    {
+        super::tui::hand_summary(&reference);
+        let text = super::tui::app::rotated_note(carry::Why::Cap, "", "", &old);
+        chat::push(d, key, serde_json::json!({"kind": "note", "text": text}));
+    }
     match &o {
         Ok(o) => chat::ended(d, key, taken, o),
         Err(e) => chat::ended(d, key, taken, &Outcome::NotRun(e.clone())),
