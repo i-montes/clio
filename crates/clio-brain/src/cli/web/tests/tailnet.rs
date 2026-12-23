@@ -600,7 +600,7 @@ fn start_on(d: &Dirs, tailnet: Option<tailnet::Run>, stop: Arc<AtomicBool>) -> R
         tailnet,
         proc: FAKE_PROC,
         stop,
-        turn: |_, _| Ok(()),
+        turn: |_, _, _| Ok(()),
         push: |_, _| Err("no push in tests".into()),
     };
     let d = d.clone();
@@ -1032,4 +1032,58 @@ fn the_owner_from_this_machine_itself_does_not_come_in() {
         stop.store(true, Ordering::SeqCst);
         assert_eq!(stopped(r), Stop::Signal);
     }
+}
+
+// A phone that stops taking the voice model holds its own download and nothing else: with four
+// like it the page still answers, a fifth download is told to wait, and their places come back.
+#[test]
+fn a_stuck_download_of_the_voice_model_does_not_hold_the_page() {
+    use std::io::{Read, Write};
+    const PIECE: &str = "/api/voice/file?name=weights-000.bin&at=0";
+    let _one = ONE.lock().unwrap();
+    let d = dirs();
+    let model = d
+        .home
+        .join(".cache/clio-models/cohere-transcribe-2-nano-g128");
+    std::fs::create_dir_all(&model).unwrap();
+    std::fs::write(model.join("weights-000.bin"), vec![7u8; 3 << 20]).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let r = start_on(&d, Some(free), stop.clone());
+    assert!(on_tailnet(&d));
+    let ask = [("Origin", ORIGIN), JSON];
+    let (cookie, csrf) = session_of(&via(&d, "POST", "/api/login", Some(OWNER), &ask, "{}"));
+    let with = [("Cookie", cookie.as_str()), (auth::HEADER, csrf.as_str())];
+    let get = |path: &str| via(&d, "GET", path, Some(OWNER), &with, "").status;
+
+    let stuck: Vec<_> = (0..4)
+        .map(|_| {
+            let mut s = std::os::unix::net::UnixStream::connect(sock(&d)).unwrap();
+            write!(
+                s,
+                "GET {PIECE} HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-Host: {NAME}\r\n\
+                 X-Forwarded-For: {PEER_IP}\r\n{}: {OWNER}\r\nCookie: {cookie}\r\n{}: {csrf}\r\n\r\n",
+                tailnet::LOGIN,
+                auth::HEADER
+            )
+            .unwrap();
+            // Its answer began, and it takes no more of it.
+            let mut head = [0u8; 12];
+            s.read_exact(&mut head).unwrap();
+            assert_eq!(&head, b"HTTP/1.1 200");
+            s
+        })
+        .collect();
+    let from = std::time::Instant::now();
+    assert_eq!(get("/api/state"), 200);
+    assert!(from.elapsed() < Duration::from_secs(10));
+    assert_eq!(get(PIECE), 503);
+
+    drop(stuck);
+    let back = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        get(PIECE) == 200
+    });
+    assert!(back, "the places did not come back");
+    stop.store(true, Ordering::SeqCst);
+    assert_eq!(stopped(r), Stop::Signal);
 }

@@ -9,7 +9,7 @@ use clio_brain::connector::{CONNECTORS, by_provider};
 use clio_brain::pi::launch::THINKING;
 use serde_json::{Map, Value, json};
 
-use super::super::home::{Config, Dirs};
+use super::super::home::{BRIEF_DAYS, Config, Dirs};
 use super::super::{connect, tui};
 use crate::tr;
 
@@ -119,6 +119,7 @@ const SECTIONS: &[&str] = &[
     "approvals",
     "jev",
     "away",
+    "brief",
     "round",
     "review",
     "subagent",
@@ -221,6 +222,13 @@ const FIELDS: &[Field] = &[
     f("away", "max_seconds", Kind::Int,
         ["Duración", "Length"],
         ["Lo más que dura una ausencia desde que empieza.", "The longest one away run lasts, from its start."]).unit("seconds"),
+    f("brief", "at", Kind::Text,
+        ["Hora", "Time"],
+        ["A qué hora te da los buenos días, como 08:00, en la hora de esta máquina; si entonces no puede, en cuanto pueda en las cuatro horas siguientes. Vacío: apagado, y Clio tampoco sigue sola en los canales donde no escribes.",
+         "When she says good morning, as 08:00, in this machine's time; when she cannot then, as soon as she can in the four hours after. Empty: off, and Clio does not go on by herself either in the channels you do not write in."]),
+    f("brief", "days", Kind::Choice(BRIEF_DAYS),
+        ["Días", "Days"],
+        ["mon-fri: de lunes a viernes. mon-sun: todos los días.", "mon-fri: Monday to Friday. mon-sun: every day."]),
     f("round", "every_hours", Kind::Int,
         ["Cada", "Every"],
         ["Una ronda cada tantas horas, con el temporizador de servicios. 0: nunca.",

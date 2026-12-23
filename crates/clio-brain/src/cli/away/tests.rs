@@ -14,7 +14,7 @@ use crate::cli::services::tests::dirs_in;
 type Turn = Box<dyn Fn(usize, &Cancel, &mut dyn FnMut(&Event)) -> RunSummary + Send + Sync>;
 
 /// A conversation with no Pi: each turn as `turn` says, and what the driver asked of it.
-struct Fake {
+pub(super) struct Fake {
     turn: Turn,
     turns: AtomicUsize,
     judged: Result<String, String>,
@@ -42,7 +42,7 @@ struct Fake {
 }
 
 impl Fake {
-    fn new(turn: Turn) -> Self {
+    pub(super) fn new(turn: Turn) -> Self {
         Self {
             turn,
             turns: AtomicUsize::new(0),
@@ -172,7 +172,7 @@ impl Session for Fake {
 }
 
 /// The checklist event the chat reads: `open` items not done.
-fn list(open: bool) -> Event {
+pub(super) fn list(open: bool) -> Event {
     Event::ExtensionUiRequest {
         id: "1".into(),
         method: "setWidget".into(),
@@ -184,7 +184,7 @@ fn list(open: bool) -> Event {
     }
 }
 
-fn said(text: &str) -> RunSummary {
+pub(super) fn said(text: &str) -> RunSummary {
     RunSummary {
         text: text.into(),
         ..RunSummary::default()
@@ -214,7 +214,7 @@ fn until_cancelled(c: &Cancel) -> RunSummary {
 
 /// Clio's folders in `t` with everything an away run needs but the vault: the judge on and run
 /// `r1`, a host-mode conversation. No setup answer is noted: away needs none.
-fn world(t: &Path) -> Dirs {
+pub(super) fn world(t: &Path) -> Dirs {
     let d = dirs_in(t);
     let mut cfg = Config::default_with(vec!["pi".into()]);
     cfg.jev.enabled = true;
@@ -223,7 +223,7 @@ fn world(t: &Path) -> Dirs {
     d
 }
 
-fn host_run(d: &Dirs, run: &str) {
+pub(super) fn host_run(d: &Dirs, run: &str) {
     let dir = d.runs.join(run);
     std::fs::create_dir_all(dir.join("toolhost")).unwrap();
     let meta = json!({"id": run, "workspace": d.home, "instruction": "Pi session",
@@ -231,7 +231,7 @@ fn host_run(d: &Dirs, run: &str) {
     std::fs::write(dir.join("meta.json"), meta.to_string()).unwrap();
 }
 
-fn ctx<'a>(open: &'a dyn Fn() -> Result<Arc<dyn Session>, String>) -> Ctx<'a> {
+pub(super) fn ctx<'a>(open: &'a dyn Fn() -> Result<Arc<dyn Session>, String>) -> Ctx<'a> {
     Ctx {
         ready: Ok(()),
         open,
@@ -1110,12 +1110,12 @@ fn the_page_renews_by_the_terminals_cap_and_never_while_something_waits() {
     assert!(!is(&fake, Some(100_001), 200_000), "a turn was cut");
 }
 
-fn bypass(d: &Dirs) {
+pub(super) fn bypass(d: &Dirs) {
     clio_toolhost::grant::bypass_on(&crate::cli::pending::state(d)).unwrap();
 }
 
 /// What the outside tool's double was asked, one line each.
-fn sent(tool: &Path) -> Vec<String> {
+pub(super) fn sent(tool: &Path) -> Vec<String> {
     crate::cli::services::tests::logged(tool)
         .lines()
         .map(str::to_owned)
@@ -1493,7 +1493,7 @@ fn told(d: &Dirs) -> Vec<String> {
     notices(d).into_iter().map(|n| n.text).collect()
 }
 
-fn marked(d: &Dirs, what: &str) {
+pub(super) fn marked(d: &Dirs, what: &str) {
     std::fs::write(
         d.runs.join("r1/toolhost/tainted.json"),
         format!(r#"{{"s":["{what}"]}}"#),
@@ -1808,7 +1808,7 @@ fn the_wake_ask_quotes_nothing() {
 }
 
 /// `r1` read `text`, for which its judge did not answer: marked, and the text kept.
-fn unread_text(d: &Dirs, text: &str) {
+pub(super) fn unread_text(d: &Dirs, text: &str) {
     let dir = d.runs.join("r1/toolhost");
     std::fs::create_dir_all(dir.join("unjudged")).unwrap();
     std::fs::write(
@@ -1821,7 +1821,7 @@ fn unread_text(d: &Dirs, text: &str) {
 }
 
 /// `ready` where nothing but an unread text holds a conversation back.
-fn all_but_read(d: &Dirs) -> impl Fn(&str) -> Result<(), String> + '_ {
+pub(super) fn all_but_read(d: &Dirs) -> impl Fn(&str) -> Result<(), String> + '_ {
     |r| match super::super::pending::marks_of(d, r).silent {
         true => Err(UNREAD.into()),
         false => Ok(()),
@@ -1855,7 +1855,10 @@ impl clio_toolhost::MemoryPort for Reads {
 }
 
 /// `clio away run r1 read` with that judge.
-fn read_by(d: &Dirs, judge: impl Fn(&str) -> TextVerdict + Send + Sync + 'static) -> Outcome {
+pub(super) fn read_by(
+    d: &Dirs,
+    judge: impl Fn(&str) -> TextVerdict + Send + Sync + 'static,
+) -> Outcome {
     let port = Arc::new(Reads(Box::new(judge)));
     read_with(d, "r1", port, Duration::from_secs(60)).unwrap()
 }
@@ -2256,7 +2259,7 @@ fn try_at(n: u8) -> i64 {
 }
 
 /// A turn whose model failed (its quota is spent): nothing said, `tools` run before.
-fn quota(tools: u32) -> RunSummary {
+pub(super) fn quota(tools: u32) -> RunSummary {
     RunSummary {
         errors: vec!["429 usage limit reached".into()],
         tool_calls: tools,
@@ -2932,7 +2935,7 @@ fn the_wake_note_case_is_active_and_refused() {
 use clio_brain::pi::preprompt::NEWS_ASK;
 
 /// `run`'s Pi session in the person's home, so that `clio` would reopen it (`last_run`).
-fn pi_session(d: &Dirs, run: &str) {
+pub(super) fn pi_session(d: &Dirs, run: &str) {
     let dir = crate::cli::pi::paths(d).sessions_dir();
     std::fs::create_dir_all(&dir).unwrap();
     let header = json!({"type": "session", "version": 3, "id": run,
@@ -2961,7 +2964,7 @@ fn look_news(d: &Dirs, tool: &Path) -> Vec<String> {
 }
 
 /// Another away run works now (this very process).
-fn another_works(d: &Dirs) {
+pub(super) fn another_works(d: &Dirs) {
     let me = std::process::id();
     let running = Running {
         run: "r9".into(),

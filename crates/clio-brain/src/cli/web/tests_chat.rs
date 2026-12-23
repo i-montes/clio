@@ -22,7 +22,7 @@ use super::*;
 /// The turns the tests' server started, by data folder and channel.
 static STARTED: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
 
-fn record(d: &Dirs, key: &str) -> Res<()> {
+fn record(d: &Dirs, key: &str, _: &super::super::away::AwayWhy) -> Res<()> {
     STARTED
         .lock()
         .unwrap()
@@ -30,7 +30,7 @@ fn record(d: &Dirs, key: &str) -> Res<()> {
     Ok(())
 }
 
-fn refuse(_: &Dirs, _: &str) -> Res<()> {
+fn refuse(_: &Dirs, _: &str, _: &super::super::away::AwayWhy) -> Res<()> {
     Err("no service manager here".into())
 }
 

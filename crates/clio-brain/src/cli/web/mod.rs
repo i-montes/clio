@@ -21,6 +21,7 @@ mod parts;
 pub(crate) mod push;
 mod status;
 mod tailnet;
+mod voice;
 
 #[cfg(test)]
 mod tests;
@@ -35,6 +36,7 @@ mod tests_push;
 #[cfg(test)]
 mod tests_status;
 
+use std::collections::HashMap;
 use std::io::{IsTerminal, Read, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::os::unix::net::UnixListener;
@@ -47,6 +49,7 @@ use tiny_http::{Header, Method, Request, Response};
 
 use super::doctor::{self, Report};
 use super::home::{Config, Dirs};
+use super::setup::fetch;
 use super::tui::sanitize;
 use super::{Args, Res, mcp_login, mkdir_private, words, write_private};
 use crate::tr;
@@ -401,7 +404,7 @@ fn service(dirs: &Dirs) -> Res<i32> {
         tailnet: cfg.tailnet.then_some(tailnet::tailscale as tailnet::Run),
         proc: tailnet::PROC,
         stop,
-        turn: super::away::start_web,
+        turn: super::away::start_apart,
         push: push::node,
     };
     let why = match serve(listener, dirs.clone(), &opts)? {
@@ -445,6 +448,14 @@ fn listen(port: u16) -> Res<TcpListener> {
             "port {port} of 127.0.0.1 is not free ({e}): another clio web? Change it with web.port in config.json"
         )
     })
+}
+
+/// An answer whose reader takes nothing for 30 seconds is dropped, with its connection: each one
+/// `l` accepts inherits this. (The tailnet's socket cannot: there it is `tailscaled` that closes
+/// the connection of a device that is gone.)
+fn give_up(l: &TcpListener) {
+    use rustix::net::sockopt::{Timeout, set_socket_timeout};
+    let _ = set_socket_timeout(l, Timeout::Send, Some(Duration::from_secs(30)));
 }
 
 pub(crate) struct Opts {
@@ -584,12 +595,14 @@ struct Server {
     parts: parts::Live,
     push: push::Push,
     pusher: push::Run,
+    voice: voice::Voice,
 }
 
 /// Serves until the page asks to stop or a signal comes. With `opts.tailnet` the page goes on the
 /// tailnet too, through its own socket, tried again while Tailscale is not up yet, and comes off
 /// it when this ends, however it ends.
 pub(crate) fn serve(listener: TcpListener, dirs: Dirs, opts: &Opts) -> Res<Stop> {
+    give_up(&listener);
     let http = tiny_http::Server::from_listener(listener, None).map_err(|e| e.to_string())?;
     let mut try_tailnet = opts.tailnet;
     let unix = match try_tailnet.map(|_| listen_tailnet(&dirs)) {
@@ -622,7 +635,10 @@ pub(crate) fn serve(listener: TcpListener, dirs: Dirs, opts: &Opts) -> Res<Stop>
         .map_err(Clone::clone)
         .and_then(|l| l.local_addr().map_err(|e| e.to_string()));
     let tcp = match fallback {
-        Ok(l) => Some(tiny_http::Server::from_listener(l, None).map_err(|e| e.to_string())?),
+        Ok(l) => {
+            give_up(&l);
+            Some(tiny_http::Server::from_listener(l, None).map_err(|e| e.to_string())?)
+        }
         Err(_) => None,
     };
     let model = (opts.model)(&dirs);
@@ -643,6 +659,7 @@ pub(crate) fn serve(listener: TcpListener, dirs: Dirs, opts: &Opts) -> Res<Stop>
         parts: parts::Live::default(),
         push: push::Push::default(),
         pusher: opts.push,
+        voice: voice::Voice::new(fetch::Pins::from_env()),
     };
     // Each listener hands its requests over, marked with the one they came through, until this
     // ends.
@@ -689,13 +706,15 @@ impl Server {
         let now = std::time::Instant::now;
         let (mut next_try, mut next_owner) = (now(), now());
         let mut down: Option<Down> = None;
-        let mut kicked = std::collections::HashMap::new();
+        let (mut kicked, mut begun) = (HashMap::new(), HashMap::new());
         // Why the page is not on the tailnet, as last said: said again only when it changes.
         let mut said: Option<tailnet::Off> = None;
         loop {
             // The page's messages: a turn started for a channel where they wait and nothing
-            // holds it.
-            chat::tick(&self.dirs, &mut kicked, opts.turn);
+            // holds it. With none, a new channel begins by itself (S-92).
+            if chat::tick(&self.dirs, &mut kicked, opts.turn) {
+                super::away::initiative::tick(&self.dirs, &mut begun, opts.turn);
+            }
             self.push.tick(&self.dirs, opts.push);
             if let Some(run) = try_tailnet
                 && now() >= next_try
@@ -736,7 +755,11 @@ impl Server {
                 sanitize::line(&path),
                 reply.status
             ));
-            let _ = rq.respond(reply.into_response());
+            if path == voice::FILE && reply.status == 200 {
+                self.voice.send(rq, reply);
+            } else {
+                let _ = rq.respond(reply.into_response());
+            }
             if let Some(stop) = stop {
                 return stop;
             }
@@ -932,6 +955,10 @@ impl Server {
                 let query = rq.url().split_once('?').map_or("", |(_, q)| q);
                 let query = query.split('#').next().unwrap_or("");
                 (self.memory.answer(&self.dirs, m, p, query, &body), None)
+            }
+            (m, p) if p == "/api/voice" || p.starts_with("/api/voice/") => {
+                let query = rq.url().split_once('?').map_or("", |(_, q)| q);
+                (self.voice.answer(&self.dirs, m, p, query, &body), None)
             }
             (m, _) => {
                 // A key, a passphrase or a secret's value: taken out of the body, which is then

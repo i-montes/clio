@@ -1218,6 +1218,8 @@ fn remove(
             memory: None,
             model: None,
             judge: None,
+            voice: None,
+            voice_here: None,
             browser: None,
         },
         opts,
@@ -1444,6 +1446,8 @@ fn run_on<'a>(home: &Path, sys: Sys, ui: &'a mut FakeUi) -> super::steps::Run<'a
         memory: None,
         model: None,
         judge: None,
+        voice: None,
+        voice_here: None,
         browser: None,
     };
     super::run_with(&dirs(home), Lang::En, sys, pins, opts, ui)
@@ -2083,6 +2087,8 @@ fn web_search_comes_ticked_and_its_token_is_asked_only_when_the_vault_lacks_it()
             memory: None,
             model: None,
             judge: None,
+            voice: None,
+            voice_here: None,
             browser: None,
         };
         let mut r = super::run_with(&dirs(t.path()), Lang::En, sys, pins, opts, &mut ui);

@@ -19,9 +19,15 @@ use super::super::auth;
 use super::super::tests_parts::Page;
 use super::{LOG, call, get, json_post};
 
-const READS: [&str; 2] = ["/api/keys", "/api/vault"];
+const READS: [&str; 5] = [
+    "/api/keys",
+    "/api/vault",
+    "/api/voice",
+    "/api/voice/file?name=manifest.json&at=0",
+    "/api/voice/write?id=1",
+];
 
-const WRITES: [&str; 13] = [
+const WRITES: [&str; 16] = [
     "/api/pending/approve",
     "/api/pending/p1/approve",
     "/api/pending/p1/reject",
@@ -35,6 +41,9 @@ const WRITES: [&str; 13] = [
     "/api/vault/put",
     "/api/vault/forget",
     "/api/vault/nothing",
+    "/api/voice/get",
+    "/api/voice/here",
+    "/api/voice/write",
 ];
 
 fn with_cfg(d: &Dirs, hours: u64, judge: bool) {

@@ -371,6 +371,7 @@ const USAGE: &str = "clio channels [list [--all] | new <name> [--purpose <text>]
 pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
+        ["new", name, ..] if name.starts_with("--") => return Err(USAGE.into()),
         ["new", name] => println!("{}", act(d, &["new", name])?.0),
         ["new", name, "--purpose", purpose @ ..] if !purpose.is_empty() => {
             let mut a = vec!["new", name];

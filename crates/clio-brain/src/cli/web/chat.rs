@@ -54,14 +54,15 @@ const TURNS: usize = 20;
 const MAX_TURNS: usize = 40;
 /// How long `tick` waits before it starts a turn again for the same message (its process takes the
 /// queue at once; one that has not yet is starting, and one that gave it back found it held).
-const KICK_AGAIN: Duration = Duration::from_secs(15);
+pub(crate) const KICK_AGAIN: Duration = Duration::from_secs(15);
 
 /// Turns in a row that may die before their words went to the model: then these are left as not
 /// sent.
 const MAX_DEATHS: u8 = 3;
 
-/// Starts the turn of channel `key` apart (`clio away web <key>`; a test's own).
-pub(crate) type Start = fn(&Dirs, &str) -> Res<()>;
+/// Starts a turn of channel `key` apart: the page's (`clio away web <key>`) or Clio's own; a test's
+/// own.
+pub(crate) type Start = fn(&Dirs, &str, &away::AwayWhy) -> Res<()>;
 
 /// A message waiting for its turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +116,9 @@ struct State {
     /// (`clio_toolhost::notify::on_page` reads it).
     #[serde(default)]
     page: bool,
+    /// When the person last said something in the channel, from the page or the terminal.
+    #[serde(default)]
+    word_ms: i64,
 }
 
 /// A turn that took messages and has not ended.
@@ -217,6 +221,12 @@ fn write_events(d: &Dirs, key: &str, out: &str) -> std::io::Result<()> {
     f.write_all(format!("{nl}{out}").as_bytes())
 }
 
+/// Whether the person's words wait in channel `key`, and when their last ones there were (0: none
+/// known). A state that cannot be read counts as words that wait.
+pub(crate) fn said_in(d: &Dirs, key: &str) -> (bool, i64) {
+    with_state(d, key, |s| (waits(s).is_some(), s.word_ms)).unwrap_or((true, 0))
+}
+
 /// Adds `ev` to the channel's events with the next `seq` (`s` is the state, under its lock).
 fn append(s: &mut State, mut ev: Value) {
     s.seq += 1;
@@ -281,6 +291,7 @@ pub(crate) fn take(d: &Dirs, key: &str) -> Res<Option<Taken>> {
         let turn = s.next_turn.max(1);
         s.next_turn = turn + 1;
         s.page = true;
+        s.word_ms = now_ms();
         let t = Taken {
             turn,
             queued: std::mem::take(&mut s.queue),
@@ -409,6 +420,7 @@ pub(crate) fn begin(d: &Dirs, key: &str, text: &str) -> Res<Taken> {
         let mut ev = json!({"kind": "turn_start", "turn": turn, "client_ids": []});
         if !text.trim().is_empty() {
             s.page = false;
+            s.word_ms = now_ms();
             ev["text"] = json!(text);
         }
         append(s, ev);
@@ -640,7 +652,7 @@ fn events_after(d: &Dirs, key: &str, after: u64) -> (Vec<Value>, bool) {
 }
 
 /// Whether the run folder's session lock is held now (looked at, not kept).
-fn held(d: &Dirs, run: &str) -> bool {
+pub(crate) fn held(d: &Dirs, run: &str) -> bool {
     fs::File::open(d.runs.join(run).join("session.lock")).is_ok_and(|f| !super::super::lock_now(&f))
 }
 
@@ -663,13 +675,17 @@ fn waits(s: &mut State) -> Option<Queued> {
 /// The page's turns: for each channel whose messages wait, its turn started apart when nothing
 /// else holds its conversation (another away run, the terminal) and it was not started just now
 /// for the same first message (`kicked`; the same one sent again is another). One at a time, as
-/// away runs are. A start that fails says why and drops what waited.
-pub(crate) fn tick(d: &Dirs, kicked: &mut HashMap<String, (Instant, Queued)>, start: Start) {
-    let Ok(entries) = fs::read_dir(dir(d)) else {
-        return;
-    };
+/// away runs are. A start that fails says why and drops what waited. A turn Clio began herself gives
+/// way to them. Whether nothing waits nor works: a new channel may begin (`away::initiative`).
+pub(crate) fn tick(
+    d: &Dirs,
+    kicked: &mut HashMap<String, (Instant, Queued)>,
+    start: Start,
+) -> bool {
     // Every channel is looked at, also while a turn runs: one that died is closed now.
-    let waiting: Vec<(String, Queued)> = entries
+    let waiting: Vec<(String, Queued)> = fs::read_dir(dir(d))
+        .into_iter()
+        .flatten()
         .flatten()
         .filter_map(|e| {
             let n = e.file_name().into_string().ok()?;
@@ -680,8 +696,14 @@ pub(crate) fn tick(d: &Dirs, kicked: &mut HashMap<String, (Instant, Queued)>, st
             Some((key.to_owned(), first))
         })
         .collect();
-    if waiting.is_empty() || away::working_now(d).is_some() {
-        return;
+    if away::working_now(d).is_some() {
+        if !waiting.is_empty() {
+            away::initiative::give_way(d);
+        }
+        return false;
+    }
+    if waiting.is_empty() {
+        return true;
     }
     for (key, first) in waiting {
         if (kicked.get(&key)).is_some_and(|(t, q)| *q == first && t.elapsed() < KICK_AGAIN)
@@ -692,7 +714,7 @@ pub(crate) fn tick(d: &Dirs, kicked: &mut HashMap<String, (Instant, Queued)>, st
             continue;
         }
         kicked.insert(key.clone(), (Instant::now(), first));
-        if let Err(e) = start(d, &key) {
+        if let Err(e) = start(d, &key, &away::AwayWhy::Web) {
             let dropped = with_state(d, &key, |s| Taken {
                 turn: s.next_turn.max(1),
                 queued: std::mem::take(&mut s.queue),
@@ -701,8 +723,9 @@ pub(crate) fn tick(d: &Dirs, kicked: &mut HashMap<String, (Instant, Queued)>, st
                 failed(d, &key, &t, &e);
             }
         }
-        return;
+        return false;
     }
+    false
 }
 
 // ---- the API ----------------------------------------------------------------------------------

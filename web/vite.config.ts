@@ -81,8 +81,9 @@ export default defineConfig({
         // Clio's notifications (`public/push-sw.js`).
         importScripts: ["/push-sw.js"],
         globPatterns: ["**/*.{js,css,html,png,svg,webmanifest}"],
-        // The memory's map comes when it is opened, not on the first visit.
-        globIgnores: ["assets/memory-*", "assets/layout.worker-*"],
+        // The memory's map comes when it is opened, and the microphone when it is used: not on the
+        // first visit.
+        globIgnores: ["assets/memory-*", "assets/layout.worker-*", "assets/voice.worker-*", "assets/clio.worker-*", "assets/tap.worklet-*"],
         navigateFallback: "/index.html",
         // The API is never cached: without `clio web` the page says to open it.
         navigateFallbackDenylist: [/^\/api\//],
