@@ -1020,7 +1020,7 @@ fn opening_a_conversation_a_restart_cut_goes_on_by_itself() {
     let w = World::new_with(&script.to_string(), &["--log-body"]);
     let v = w.pty_with(
         "resume_restart",
-        json!({"answer": "resumed answer"}),
+        json!({"answer": "resumed answer", "log": w._provider.log}),
         &[],
         &decoy(),
     );

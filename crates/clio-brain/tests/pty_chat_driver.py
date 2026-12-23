@@ -912,11 +912,15 @@ elif scenario == "resume_restart":
     send(fd, ENTER)
     out["working"] = wait_screen(fd, "working", 30)
     end = time.time() + 15
-    while time.time() < end and not marks():
+    # The model has it too: it hangs in this turn, not in the one that resumes.
+    while time.time() < end and not (marks() and "algo lento" in open(cfg["log"]).read()):
         pump(fd)
     os.kill(pid, signal.SIGSTOP)
     for p, _ in pi_procs():
-        os.kill(p, signal.SIGKILL)
+        try:
+            os.kill(p, signal.SIGKILL)
+        except ProcessLookupError:
+            pass  # it exited on its own after it was listed
     os.kill(pid, signal.SIGTERM)
     os.kill(pid, signal.SIGCONT)
     out["code1"] = wait_exit(fd, pid, 15)
