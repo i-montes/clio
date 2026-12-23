@@ -17,10 +17,17 @@ const NoticesSchema = z.object({
   notices: z.array(z.object({ channel: z.string(), name: z.string(), text: z.string() })),
 });
 
+/** When the person last touched the page. */
+let touched = Date.now();
+const touch = () => {
+  touched = Date.now();
+};
+const TOUCHES = ["pointermove", "pointerdown", "keydown", "wheel", "touchmove", "focus"];
+
 /**
  * What Clio notifies while the page is looked at: a toast that opens its channel, nothing for the
- * channel on the screen. Asked only while the page is visible: that is how the server knows, and
- * with no page looked at it sends them to the person's devices.
+ * channel on the screen. Asked only while the page is visible, with how long ago it was touched:
+ * that is how the server knows, and with no page looked at it sends them to the person's devices.
  */
 export function Notices() {
   const chatting = useLocation().pathname === "/";
@@ -29,9 +36,22 @@ export function Notices() {
   const { data } = useSWR(
     "/api/notices",
     async (p: string) =>
-      document.hidden ? { notices: [] } : api(p, NoticesSchema, { method: "POST" }),
+      document.hidden
+        ? { notices: [] }
+        : api(p, NoticesSchema, {
+            method: "POST",
+            body: { open: chatting ? channel : null, idle_ms: Date.now() - touched },
+          }),
     { refreshInterval: 5000, compare: Object.is },
   );
+  useEffect(() => {
+    for (const e of TOUCHES) window.addEventListener(e, touch, { passive: true });
+    document.addEventListener("visibilitychange", touch);
+    return () => {
+      for (const e of TOUCHES) window.removeEventListener(e, touch);
+      document.removeEventListener("visibilitychange", touch);
+    };
+  }, []);
   useEffect(() => {
     const go = (key: string) => {
       setChannel(key);

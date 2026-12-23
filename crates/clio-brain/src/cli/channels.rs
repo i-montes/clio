@@ -128,14 +128,21 @@ pub fn tell(d: &Dirs, run: &str, what: &str) {
     let _ = super::write_private(&d.runs.join(run).join(TOLD), what.as_bytes());
 }
 
+/// What waited for the first session of channel `key`, taken: it goes once.
+pub fn first_notes(d: &Dirs, key: &str) -> Vec<String> {
+    if key == MAIN {
+        return vec![];
+    }
+    channels::take_notes(&dir(d), key)
+}
+
 /// What a fresh session of channel `key` is told in its first message (S-90): `None` for
-/// `principal`. What waited for its first session is taken here (it goes once).
-pub fn intro(d: &Dirs, key: &str) -> Option<(String, Vec<String>)> {
+/// `principal`. `notes`: what waited for its first session (`first_notes`).
+pub fn intro(d: &Dirs, key: &str, notes: &[String]) -> Option<(String, Vec<String>)> {
     if key == MAIN {
         return None;
     }
     let c = channels::get(&dir(d), key)?;
-    let notes = channels::take_notes(&dir(d), key);
     let mut lines = vec![format!("channel «{}»: {}", c.name, c.purpose)];
     lines.extend(notes.iter().map(|n| format!("left by principal: {n}")));
     let ask = channel_ask(&c.key, !notes.is_empty());
@@ -433,7 +440,12 @@ mod tests {
         assert!(news(&d, "r1", false).unwrap().0.contains("no instructions"));
         assert_eq!(news(&d, "r2", true), None, "principal");
         edit("Con citas.");
-        assert!(intro(&d, "contador").unwrap().0.contains("«Con citas.»"));
+        assert!(
+            intro(&d, "contador", &[])
+                .unwrap()
+                .0
+                .contains("«Con citas.»")
+        );
         // Clio's draft goes among the data; saved by the person, it is theirs.
         let draft = channels::Edit {
             instructions: Some("Con tablas."),
@@ -451,7 +463,12 @@ mod tests {
         edit("Con tablas.");
         let (ask, ..) = news(&d, "r1", false).expect("saved as it was: told again");
         assert!(ask.contains("«Con tablas.»"), "{ask}");
-        assert!(intro(&d, "contador").unwrap().0.contains("«Con tablas.»"));
+        assert!(
+            intro(&d, "contador", &[])
+                .unwrap()
+                .0
+                .contains("«Con tablas.»")
+        );
     }
 
     // S-90: a channel's first session gets its purpose and what principal left, once; principal
@@ -461,8 +478,10 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let d = dirs_in(t.path());
         channels::create(&dir(&d), "contador", "las facturas", "IVA trimestral", 1).unwrap();
-        assert_eq!(intro(&d, MAIN), None);
-        let (ask, lines) = intro(&d, "contador").unwrap();
+        assert!(first_notes(&d, MAIN).is_empty());
+        assert_eq!(intro(&d, MAIN, &[]), None);
+        let notes = first_notes(&d, "contador");
+        let (ask, lines) = intro(&d, "contador", &notes).unwrap();
         assert!(
             ask.contains("«contador»") && ask.contains("memory_save"),
             "{ask}"
@@ -474,7 +493,15 @@ mod tests {
                 "left by principal: IVA trimestral"
             ]
         );
-        let (ask, lines) = intro(&d, "contador").unwrap();
+        // Changed by the person before its first message: as it is now, with what waited.
+        let e = channels::Edit {
+            instructions: Some("En pesos."),
+            ..channels::Edit::default()
+        };
+        channels::edit(&dir(&d), "contador", e).unwrap();
+        let (ask, lines) = intro(&d, "contador", &notes).unwrap();
+        assert!(ask.contains("«En pesos.»") && lines.len() == 2, "{ask}");
+        let (ask, lines) = intro(&d, "contador", &first_notes(&d, "contador")).unwrap();
         assert!(!ask.contains("memory_save") && lines.len() == 1, "{ask}");
         // Refused before any session of it goes to the trash.
         let e = delete(&d, "principal").unwrap_err();

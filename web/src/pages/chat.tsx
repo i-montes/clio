@@ -3,8 +3,8 @@ import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "re
 import useSWR from "swr";
 
 import { events, readMessages, send, stop, useChannels } from "../api/channels";
-import { useLive } from "../api/client";
-import type { Msg } from "../api/contract";
+import { ApiError, useLive } from "../api/client";
+import { MAIN, type Msg } from "../api/contract";
 import { PendingSchema } from "../api/schemas";
 import { AttachedRow, SentFiles, useAttached } from "../components/attach";
 import { colorClass, colorOf } from "../components/channel-style";
@@ -92,6 +92,9 @@ function Line({ m, channel, color }: { m: Item; channel: string; color?: string 
   );
 }
 
+/** Whether the error says the channel is not there. */
+const gone = (e: unknown) => e instanceof ApiError && e.status === 404;
+
 /** One channel's conversation: its messages, the running turn as it comes, and the composer. */
 function Conversation({ channel }: { channel: string }) {
   const words = useT();
@@ -117,6 +120,12 @@ function Conversation({ channel }: { channel: string }) {
   const live = useRef({ after: null as number | null, running: false, sent: 0 });
   const poke = useRef(() => {});
   const ready = !!data && !error;
+  const setChannel = useUi((s) => s.setChannel);
+
+  // Deleted (a notification of it tapped, or it was open here): the main chat.
+  useEffect(() => {
+    if (gone(error) && channel !== MAIN) setChannel(MAIN);
+  }, [error, channel, setChannel]);
 
   // The channel's events: every second while a turn runs or messages wait (or one was just
   // sent), every 5 s if not.
@@ -146,8 +155,9 @@ function Conversation({ channel }: { channel: string }) {
         }
         l.running = r.running;
         setRunning(r.running);
-      } catch {
-        // The next tick tries again.
+      } catch (e) {
+        // The next tick tries again. A channel deleted since: its messages say so.
+        if (gone(e)) void mutate();
       } finally {
         busy = false;
       }
