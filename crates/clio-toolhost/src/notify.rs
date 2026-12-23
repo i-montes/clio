@@ -16,6 +16,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use regex::Regex;
@@ -67,8 +68,11 @@ pub fn on_page(web: &Path, key: &str) -> bool {
 
 /// Leaves `text` for the page, which shows it or sends it to the person's devices.
 pub fn leave(web: &Path, key: &str, text: &str) -> Result<(), String> {
+    // Two in one millisecond are two files, in the order they came.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let now = now_ms();
-    let file = format!("push/new/{now:013}-{}.json", std::process::id());
+    let file = format!("push/new/{now:013}-{}-{n:06}.json", std::process::id());
     let n = serde_json::json!({"at_ms": now, "channel": key, "text": plain(text)});
     crate::pending::write_private(&web.join(file), &n.to_string())
 }
@@ -330,6 +334,28 @@ impl ToolHost {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    // S-83: each notification has its own file, also when several are left in one millisecond.
+    #[test]
+    fn notifications_left_at_once_are_all_kept() {
+        let t = tempfile::tempdir().unwrap();
+        for n in 0..50 {
+            leave(t.path(), "principal", &n.to_string()).unwrap();
+        }
+        let mut files: Vec<_> = fs::read_dir(t.path().join("push/new"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        files.sort();
+        let texts: Vec<_> = files
+            .iter()
+            .map(|f| {
+                serde_json::from_slice::<Value>(&fs::read(f).unwrap()).unwrap()["text"].clone()
+            })
+            .collect();
+        let want: Vec<_> = (0..50).map(|n| Value::from(n.to_string())).collect();
+        assert_eq!(texts, want, "each one, in order");
+    }
 
     // S-83 on macOS: whatever the text says (quotes, a new line, AppleScript of its own), the
     // script before `--` is always the same and the text is only its argument, with the
