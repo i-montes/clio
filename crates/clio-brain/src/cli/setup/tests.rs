@@ -753,10 +753,16 @@ fn memory_row(t: &Path, model: fetch::ModelPin, judge: fetch::ModelPin) -> Optio
     ui.rows.get(&0).cloned()
 }
 
-// The judge comes with the memory's model, in the same step.
+// The judge comes with the memory's model, in the same step; the one before it goes once it is
+// in place.
 #[test]
 fn the_memory_step_brings_the_judge() {
     let t = tempfile::tempdir().unwrap();
+    let before = t
+        .path()
+        .join("home")
+        .join(clio_memory::setup::TEMIS_BEFORE_DIR);
+    write(&before.join("decisor.int8.onnx"), b"old");
     let model = local_model(t.path(), "granite", Some(b"weights"));
     let judge = local_model(t.path(), "temis", Some(b"verdict"));
     assert!(matches!(
@@ -766,6 +772,7 @@ fn the_memory_step_brings_the_judge() {
     let home = t.path().join("home");
     assert!(home.join(".cache/clio-models/granite/model.onnx").exists());
     assert!(home.join(".cache/clio-models/temis/model.onnx").exists());
+    assert!(!before.exists());
 }
 
 // A judge that cannot be downloaded is said and left for the next update; nothing failed.
@@ -774,11 +781,18 @@ fn a_judge_that_cannot_download_only_warns() {
     let t = tempfile::tempdir().unwrap();
     let model = local_model(t.path(), "granite", Some(b"weights"));
     let judge = local_model(t.path(), "temis", None);
+    // The judge before it stays: a failed download never leaves the person with none.
+    let before = t
+        .path()
+        .join("home")
+        .join(clio_memory::setup::TEMIS_BEFORE_DIR);
+    write(&before.join("decisor.int8.onnx"), b"old");
     assert_eq!(
         memory_row(t.path(), model, judge),
         Some(St::Warn(M::NoteJudgeLater.get(Lang::En).into()))
     );
     assert!(!t.path().join("home/.cache/clio-models/temis").exists());
+    assert!(before.join("decisor.int8.onnx").exists());
 }
 
 // When neither comes, both are said.
@@ -821,7 +835,7 @@ fn judge_step(
         questions::note(&d, vec![("judge", Record::new("remote"))]);
     }
     let pin = fetch::ModelPin {
-        dir: ".cache/clio-models/temis-0.2.0".into(),
+        dir: clio_memory::setup::TEMIS.dir.into(),
         files: ["decisor.int8.onnx", "tokenizer.json"]
             .iter()
             .map(|n| fetch::ModelFile {
