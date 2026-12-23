@@ -97,7 +97,7 @@ function step(key: string, l: Live) {
     .filter((e) => e.kind === "text_delta" && e.seq > (l.events.findLast((x) => x.kind === "turn_start")?.seq ?? 0))
     .map((e) => e.text)
     .join("");
-  messages[key]?.push(msg(`c${l.seq}`, "clio", text, 0));
+  messages[key]?.push(msg(`t${l.seq}`, "tool", "memory_search", 0), msg(`c${l.seq}`, "clio", text, 0));
   push(l, { kind: "turn_end", turn: l.turn, outcome: "done" });
 }
 

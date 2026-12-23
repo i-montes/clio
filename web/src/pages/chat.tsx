@@ -147,7 +147,10 @@ function Conversation({ channel }: { channel: string }) {
         if (r.gap || first) {
           // Old events were cut, or this is the first read: the history has what ended, and
           // only a turn still running is drawn from its events.
-          if (r.gap) await mutate();
+          const end = r.events.at(-1);
+          // It ended just now, maybe after the history was read, which left it out while it ran.
+          const late = end?.kind === "turn_end" && Date.now() - (end.at_ms ?? 0) < 10_000;
+          if (r.gap || late) await mutate();
           setExtra((x) => apply(x.filter((m) => m.role === "person"), r.running ? current(r.events) : []));
         } else if (r.events.length) {
           if (r.events.some((e) => e.kind === "turn_end")) await mutate();

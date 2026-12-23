@@ -7,8 +7,7 @@ import type { ChatEvent, Msg } from "../api/contract";
  * and notes.
  */
 export type Item = Omit<Msg, "role"> & {
-  role: Msg["role"] | "note" | "tool";
-  failed?: boolean;
+  role: Msg["role"] | "note";
   client_id?: string;
   turn?: number;
 };

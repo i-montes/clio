@@ -10,7 +10,7 @@
 //! turn; every turn of the terminal writes the same events (`begin`, `push`, `ended`), and a
 //! terminal that opens the channel while the page's turn runs shows it as it goes (`follow`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -862,15 +862,21 @@ fn messages(d: &Dirs, key: &str, query: &str) -> Out {
         super::super::chat::local::drop_resent(d, file, &mut h.entries);
     }
     let s = Scrubber::default();
-    let mut items: Vec<Value> = h.entries.iter().filter_map(|e| msg(e, &s)).collect();
-    // The turn running now draws the person's words from its `turn_start`: not twice.
-    if param(query, "before").is_none()
-        && let Some(words) = running_words(d, key)
-        && items
-            .last()
-            .is_some_and(|m| m["role"] == "person" && m["text"] == words.trim())
-    {
-        items.pop();
+    let failed: HashSet<&str> = h
+        .entries
+        .iter()
+        .map(|e| &e["message"])
+        .filter(|m| m["role"] == "toolResult" && m["isError"] == true)
+        .filter_map(|m| m["toolCallId"].as_str())
+        .collect();
+    let mut items: Vec<Value> = h
+        .entries
+        .iter()
+        .flat_map(|e| msgs(e, &failed, &s))
+        .collect();
+    // The turn running now is drawn from its events, whole: what Pi wrote of it, not twice.
+    if let Some(began) = running_since(d, key) {
+        items.retain(|m| m["ts"].as_i64().is_none_or(|t| t < began));
     }
     let next = if h.more {
         Some(format!("{run}:{}", h.first))
@@ -900,36 +906,49 @@ fn messages(d: &Dirs, key: &str, query: &str) -> Out {
     (200, json!({ "items": items, "before": next }))
 }
 
-/// The person's words of the turn running in channel `key` now (its `turn_start`'s), if any.
-fn running_words(d: &Dirs, key: &str) -> Option<String> {
+/// When the turn running in channel `key` now began (its `turn_start`), if one runs.
+fn running_since(d: &Dirs, key: &str) -> Option<i64> {
     let open = with_state(d, key, |s| s.open).ok().filter(|o| *o > 0)?;
     if !where_is(d, key).1 {
         return None;
     }
     let first = events_after(d, key, open - 1).0.into_iter().next()?;
     (first["kind"] == "turn_start")
-        .then(|| first["text"].as_str().map(str::to_owned))
+        .then(|| first["at_ms"].as_i64())
         .flatten()
 }
 
 /// One history entry as the page shows it: the person's words (no envelope, nothing Clio
-/// appended) or Clio's text, as Markdown the page renders safely; nothing else.
-fn msg(entry: &Value, s: &Scrubber) -> Option<Value> {
-    if entry["type"] != "message" {
-        return None;
-    }
+/// appended), or Clio's text, as Markdown the page renders safely, and the tools she called, each
+/// by its name and whether it `failed` (the ids of those), never its arguments nor what it gave
+/// (S-88); nothing else.
+fn msgs(entry: &Value, failed: &HashSet<&str>, s: &Scrubber) -> Vec<Value> {
     let m = &entry["message"];
-    let text = content_text(&m["content"]);
-    let (role, text) = match m["role"].as_str()? {
-        "user" => ("person", person_words(&text).to_owned()),
-        "assistant" => ("clio", s.scrub(text.trim())),
-        _ => return None,
-    };
-    if text.is_empty() {
-        return None;
+    if entry["type"] != "message" {
+        return vec![];
     }
+    let text = content_text(&m["content"]);
+    let (role, text) = match m["role"].as_str() {
+        Some("user") => ("person", person_words(&text).to_owned()),
+        Some("assistant") => ("clio", s.scrub(text.trim())),
+        _ => return vec![],
+    };
     let ts = m["timestamp"]
         .as_i64()
         .or_else(|| entry["timestamp"].as_str().and_then(parse_iso_ms));
-    Some(json!({ "id": entry["id"], "role": role, "text": text, "ts": ts }))
+    let mut out = vec![];
+    if !text.is_empty() {
+        out.push(json!({ "id": entry["id"], "role": role, "text": text, "ts": ts }));
+    }
+    let calls = m["content"].as_array().into_iter().flatten();
+    for (n, c) in calls.filter(|b| b["type"] == "toolCall").enumerate() {
+        out.push(json!({
+            "id": format!("{}:{n}", entry["id"].as_str().unwrap_or("")),
+            "role": "tool",
+            "text": sanitize::line(c["name"].as_str().unwrap_or("?")),
+            "failed": c["id"].as_str().is_some_and(|i| failed.contains(i)),
+            "ts": ts,
+        }));
+    }
+    out
 }
