@@ -197,6 +197,17 @@ fn env(c: &mut Command, home: &Path, run: &Path) {
         .env_remove("CLAUDE_CODE_OAUTH_TOKEN");
 }
 
+/// A free port for a page that starts later. Never one the system gives to connections (from 32768
+/// on Linux, 49152 on macOS): another test's could take it before the page does.
+fn free_port() -> u16 {
+    use std::sync::atomic::{AtomicU16, Ordering};
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let from = 20_000 + (std::process::id() % 1_000) as u16 * 10;
+    std::iter::repeat_with(|| from + NEXT.fetch_add(1, Ordering::Relaxed))
+        .find(|p| TcpListener::bind(("127.0.0.1", *p)).is_ok())
+        .unwrap()
+}
+
 impl Web {
     fn home(&self) -> PathBuf {
         self.tmp.path().join("home")
@@ -230,11 +241,7 @@ impl Web {
             .output()
             .unwrap();
         assert!(o.status.success(), "{o:?}");
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = free_port();
         let cfg_path = home.join(".config/clio/config.json");
         let mut cfg: Value =
             serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
@@ -288,7 +295,12 @@ impl Web {
             .output()
             .unwrap();
         self.seen = String::from_utf8_lossy(&o.stdout).replace('\r', "");
-        assert!(o.status.success(), "{}", self.seen);
+        assert!(
+            o.status.success(),
+            "{}\nthe page said: {}",
+            self.seen,
+            std::fs::read_to_string(self.sys.join("out")).unwrap_or_default()
+        );
         if self.tailscale.is_some() {
             assert!(
                 self.seen.contains("\n  https://box.tail0.ts.net:8443\n")
@@ -1081,6 +1093,10 @@ fn the_vault_restarts_from_the_page_only_with_its_passphrase() {
         let waits = t.spawn(|| restart(PASS));
         std::thread::sleep(Duration::from_secs(1));
         assert!(kill("-KILL", &third));
+        // Gone, not only told to go: until then it may still take the connection meant for the other.
+        while kill("-0", &third) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let person = run.join("vault-person.sock");
         let other = Command::new(w.tmp.path().join("clio-vault"))
             .arg("serve")
