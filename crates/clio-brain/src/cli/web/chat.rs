@@ -8,7 +8,8 @@
 //! the turn writes as it goes, one JSON line per event with its `seq`. The server only reads and
 //! writes these files: the turn is a process of its own, started by `tick` when nothing else holds
 //! the channel's conversation.
-//! A sign-in that ended on the page waits there too (`signed`), for a turn Clio starts by herself.
+//! A sign-in that ended on the page waits there too (`signed`), and so does what the person answered
+//! on it (`answered`, S-94), for a turn Clio starts by herself.
 //! While the terminal holds it, the terminal takes what waits (`taken_by`) and runs it as its next
 //! turn; every turn of the terminal writes the same events (`begin`, `push`, `ended`), and a
 //! terminal that opens the channel while the page's turn runs shows it as it goes (`follow`).
@@ -28,6 +29,7 @@ use clio_brain::pi::preprompt::{
 use clio_brain::pi::rpc::Event;
 use clio_brain::pi::sessions::{parse_iso_ms, read_history, read_turns};
 use clio_toolhost::channels::{self, MAIN};
+use clio_toolhost::pending::{Pending, State::Waiting, list as set_aside};
 use clio_toolhost::wakes::{self, Claimant};
 use clio_vault::Scrubber;
 use serde::{Deserialize, Serialize};
@@ -61,6 +63,9 @@ const TURNS: usize = 20;
 const MAX_TURNS: usize = 40;
 /// How long a sign-in's button stays in a chat: what an approval waits.
 const SIGN_IN_KEPT_MS: i64 = 24 * 3600 * 1000;
+/// How long after the person's last yes its turn waits for the other cards of the conversation
+/// (`answering`): several answers in a row make one turn.
+const MORE_ANSWERS_MS: i64 = 20_000;
 /// How long `tick` waits before it starts a turn again for the same message (its process takes the
 /// queue at once; one that has not yet is starting, and one that gave it back found it held).
 pub(crate) const KICK_AGAIN: Duration = Duration::from_secs(15);
@@ -73,7 +78,7 @@ const MAX_DEATHS: u8 = 3;
 /// own.
 pub(crate) type Start = fn(&Dirs, &str, &away::AwayWhy) -> Res<()>;
 
-/// A message waiting for its turn, or the end of a sign-in (`signed`).
+/// A message waiting for its turn, the end of a sign-in (`signed`) or an answer (`answered`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Queued {
     pub client_id: String,
@@ -85,6 +90,21 @@ pub struct Queued {
     /// hears of it in Clio's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<String>,
+    /// The item the person answered on the page, by its id: no words of theirs, the model hears
+    /// what came of it (`Session::answered`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+    /// Of an answer: it starts no turn by itself, it goes with the next one (a no, a call that could
+    /// not run, or a yes whose own turn could not).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
+}
+
+impl Queued {
+    /// The person's yes on the page, which starts a turn.
+    fn yes(&self) -> bool {
+        self.answer.is_some() && !self.quiet
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -132,7 +152,7 @@ struct State {
     #[serde(default)]
     page: bool,
     /// When the person last said something in the channel, from the page or the terminal, or ended
-    /// on the page a sign-in it waited on.
+    /// on the page a sign-in it waited on, or answered there what waited for them.
     #[serde(default)]
     word_ms: i64,
     /// The session the person left for a new conversation (`new_session`), and one starting then,
@@ -178,9 +198,15 @@ impl Taken {
         self.queued.iter().filter_map(|q| q.sign_in.as_deref())
     }
 
-    /// It took no message of the person's, only other items (ends of sign-ins).
+    /// It took no message of the person's, only other items (ends of sign-ins, answers).
     pub(crate) fn no_words(&self) -> bool {
         !self.queued.is_empty() && self.queued.iter().all(|q| q.text.is_empty())
+    }
+
+    /// The turn starts from the person's yes on the page, with no words of theirs (S-94): Clio's
+    /// own turn, which goes on with something they asked for.
+    pub(crate) fn after_yes(&self) -> bool {
+        self.no_words() && self.queued.iter().any(Queued::yes)
     }
 
     fn ids(&self) -> Vec<&str> {
@@ -327,15 +353,17 @@ pub(crate) fn sign_ins(d: &Dirs, key: &str, names: &[String]) {
     }
 }
 
-/// The person approved `p` on the page: the sign-in its server waits for now, a button in the chat
-/// it came from. Nothing for a conversation a marked text holds, nor one a terminal has open, which
-/// opens it there itself (`HostSide::sign_ins_due`, `outside_news`).
-pub(crate) fn approved(d: &Dirs, p: &clio_toolhost::pending::Pending) {
-    let Some((name, _)) = super::super::chat::local::sign_in_of(p) else {
-        return;
+/// The person approved `p` on the page: Clio goes on with what came of it (`answered`). When its
+/// server waits for a sign-in now, that is what comes first: a button in the chat it came from.
+/// None for a conversation a marked text holds, nor one a terminal has open, which opens it there
+/// itself (`HostSide::sign_ins_due`, `outside_news`).
+pub(crate) fn approved(d: &Dirs, p: &Pending) {
+    let name = super::super::chat::local::sign_in_of(p).map(|(name, _)| name);
+    let Some(name) = name.filter(|n| mcp_login::can_start(d, n)) else {
+        // A call that could not run starts no turn, as in the chat.
+        return answered(d, p, !clio_toolhost::pending::not_run(p));
     };
-    if mcp_login::can_start(d, &name)
-        && !marked(d, &p.run)
+    if !marked(d, &p.run)
         && (!held(d, &p.run) || away::working_in(d, &p.run).is_some())
         && let Some((key, _)) = person_channels::of_run(d, &p.run)
     {
@@ -343,7 +371,76 @@ pub(crate) fn approved(d: &Dirs, p: &clio_toolhost::pending::Pending) {
     }
 }
 
-/// Whether a mark of the judge holds conversation `run`: nothing of a sign-in goes on in it (S-70).
+/// The person answered `p` on the page (`yes`: it was done; else their no), S-94: what came of it
+/// waits for the conversation it was set aside in, for a turn Clio starts by herself (`tick`, or the
+/// terminal that holds it) or their next message, whichever is first; a no starts none. Nothing
+/// for a conversation a mark holds, one the person left, or one the channel is no longer in.
+pub(crate) fn answered(d: &Dirs, p: &Pending, yes: bool) {
+    let Some(key) = channel_of(d, &p.run) else {
+        return;
+    };
+    if is_left(d, &key, &p.run) || marked(d, &p.run) {
+        return;
+    }
+    let r = with_state(d, &key, |s| {
+        // The person is at the page: they answered it there now.
+        s.page = true;
+        s.word_ms = now_ms();
+        s.queue.push(Queued {
+            client_id: format!("answer:{}", p.id),
+            text: String::new(),
+            at_ms: s.word_ms,
+            sign_in: None,
+            answer: Some(p.id.clone()),
+            quiet: !yes,
+        });
+    });
+    if let Err(e) = r {
+        eprintln!("clio: the page's answer was not told to Clio: {e}");
+    }
+}
+
+/// Of `items`, the ids of the answers to what conversation `run` set aside: what came of them is
+/// for it alone.
+pub(crate) fn answers_of<'a>(d: &Dirs, items: &'a [Queued], run: &str) -> Vec<&'a str> {
+    let ids: Vec<&str> = items.iter().filter_map(|q| q.answer.as_deref()).collect();
+    if ids.is_empty() {
+        return ids;
+    }
+    let all = set_aside(&pending::state(d));
+    let here = |id: &&str| all.iter().any(|p| p.id == **id && p.run == run);
+    ids.into_iter().filter(here).collect()
+}
+
+/// The answers that wait in the channel of conversation `run`: told by the turn that takes them,
+/// never as approved elsewhere (`outside_news`).
+pub(crate) fn answers_waiting(d: &Dirs, run: &str) -> Vec<String> {
+    let ids = |s: &mut State| s.queue.iter().filter_map(|q| q.answer.clone()).collect();
+    person_channels::of_run(d, run)
+        .and_then(|(key, _)| with_state(d, &key, ids).ok())
+        .unwrap_or_default()
+}
+
+/// The person is still answering the cards of conversation `run`: only answers wait, their last yes
+/// is recent and another item of it waits, or runs.
+fn answering(d: &Dirs, run: &str, queue: &[Queued]) -> bool {
+    let now = now_ms();
+    let yes = (queue.iter().filter(|q| q.yes()).map(|q| q.at_ms)).max();
+    queue.iter().all(|q| q.answer.is_some())
+        && yes.is_some_and(|at| (0..MORE_ANSWERS_MS).contains(&(now - at)))
+        && (set_aside(&pending::state(d)).iter())
+            .any(|p| p.run == run && p.state == Waiting && now < p.expires_ms)
+}
+
+/// The answers among `items`, whose turn does not run, wait for the person's next message.
+fn keep_answers(s: &mut State, items: &[Queued]) {
+    let answers = items.iter().filter(|q| q.answer.is_some()).cloned();
+    s.queue
+        .splice(0..0, answers.map(|q| Queued { quiet: true, ..q }));
+}
+
+/// Whether a mark of the judge holds conversation `run`: nothing of a sign-in goes on in it (S-70),
+/// nor of an answer (S-94).
 pub(crate) fn marked(d: &Dirs, run: &str) -> bool {
     pending::suspect_run(d, run) || pending::unjudged_run(d, run)
 }
@@ -397,6 +494,8 @@ pub(crate) fn signed(d: &Dirs, name: &str, before: Vec<(String, String)>) {
                 text: String::new(),
                 at_ms: s.word_ms,
                 sign_in: Some(name.to_owned()),
+                answer: None,
+                quiet: false,
             });
         });
         if let Err(e) = r {
@@ -405,15 +504,20 @@ pub(crate) fn signed(d: &Dirs, name: &str, before: Vec<(String, String)>) {
     }
 }
 
-/// The terminal holds conversation `run`: the sign-ins that ended on the page for it, taken for its
-/// own turn (`Session::signed_in`). A page's turn takes them with its messages (`take`).
-pub(crate) fn signed_here(d: &Dirs, run: &str) -> Vec<String> {
+/// The terminal holds conversation `run`: the sign-ins that ended on the page for it and what the
+/// person answered there, taken for its own turn (`Session::signed_in`, `Session::answered`). A
+/// page's turn takes them with its messages (`take`).
+pub(crate) fn signed_here(d: &Dirs, run: &str) -> Vec<Queued> {
     let Some((key, _)) = person_channels::of_run(d, run) else {
         return vec![];
     };
-    let ends = |s: &mut State| -> Vec<String> {
+    let ends = |s: &mut State| -> Vec<Queued> {
         recover(s);
-        s.queue.iter().filter_map(|q| q.sign_in.clone()).collect()
+        if answering(d, run, &s.queue) {
+            return vec![];
+        }
+        let wordless = s.queue.iter().filter(|q| q.text.is_empty());
+        wordless.cloned().collect()
     };
     // Looked at first, as in `taken_by`.
     if with_state(d, &key, ends).is_ok_and(|e| e.is_empty()) || channel_of(d, run).is_none() {
@@ -421,7 +525,7 @@ pub(crate) fn signed_here(d: &Dirs, run: &str) -> Vec<String> {
     }
     with_state(d, &key, |s| {
         let all = ends(s);
-        s.queue.retain(|q| q.sign_in.is_none());
+        s.queue.retain(|q| !all.contains(q));
         all
     })
     .unwrap_or_default()
@@ -454,6 +558,8 @@ pub(crate) fn queue(d: &Dirs, key: &str, text: &str, client_id: &str) -> Result<
             text: text.to_owned(),
             at_ms: now_ms(),
             sign_in: None,
+            answer: None,
+            quiet: false,
         });
         Ok((s.next_turn.max(1), s.seq))
     });
@@ -464,10 +570,7 @@ pub(crate) fn queue(d: &Dirs, key: &str, text: &str, client_id: &str) -> Result<
 /// event); `None` when nothing waits. The events file is cut here when it grew too big.
 pub(crate) fn take(d: &Dirs, key: &str) -> Res<Option<Taken>> {
     with_state(d, key, |s| {
-        recover(s);
-        if s.queue.is_empty() {
-            return None;
-        }
+        waits(s)?;
         trim(d, key);
         let turn = s.next_turn.max(1);
         s.next_turn = turn + 1;
@@ -565,13 +668,14 @@ fn recover(s: &mut State) {
             append(s, not_sent(&t, why));
         }
         forget(s, &t);
+        keep_answers(s, &t.queued);
         append(
             s,
             json!({"kind": "turn_end", "turn": t.turn, "outcome": "not_run"}),
         );
     }
     s.queue
-        .retain(|q| !q.text.is_empty() || q.sign_in.is_some());
+        .retain(|q| !q.text.is_empty() || q.sign_in.is_some() || q.answer.is_some());
 }
 
 /// The messages of `t` never reached the model: sent again with their ids, they are taken.
@@ -806,6 +910,7 @@ pub(crate) fn ended(d: &Dirs, key: &str, t: Taken, o: &away::Outcome) {
         over(s, &t);
         if outcome == "not_run" {
             forget(s, &t);
+            keep_answers(s, &t.queued);
         }
         append(
             s,
@@ -821,7 +926,7 @@ pub(crate) fn ended(d: &Dirs, key: &str, t: Taken, o: &away::Outcome) {
 /// of the person's there is nothing for them to send again, and only the log says it.
 fn failed(d: &Dirs, key: &str, t: &Taken, why: &str) {
     if t.no_words() {
-        eprintln!("clio: a sign-in that ended was not told to Clio: {why}");
+        eprintln!("clio: what the person did on the page was not told to Clio: {why}");
         return;
     }
     push(d, key, not_sent(t, why));
@@ -876,19 +981,20 @@ fn theirs(s: &State) -> usize {
     s.queue.iter().filter(|q| !q.text.is_empty()).count()
 }
 
-/// The first message that waits for a turn, those of a turn that died among them.
+/// The first message that waits for a turn, those of a turn that died among them. None when all that
+/// waits starts no turn by itself (`Queued::quiet`).
 fn waits(s: &mut State) -> Option<Queued> {
     recover(s);
-    s.queue.first().cloned()
+    s.queue.iter().find(|q| !q.quiet).cloned()
 }
 
 /// The page's turns: for each channel whose messages wait, its turn started apart when nothing
 /// else holds its conversation (another away run, the terminal) and it was not started just now
 /// for the same first message (`kicked`; the same one sent again is another). One at a time, as
 /// away runs are. A start that fails says why and drops what waited. A turn Clio began herself gives
-/// way to them, not to the end of a sign-in, which is told once that turn ends, or, after a limit cut
-/// one there, with the person's next message. Whether nothing waits nor works: a new channel may
-/// begin (`away::initiative`).
+/// way to them and to the person's yes, not to the end of a sign-in, which is told once that turn
+/// ends. After a limit cut one there, a sign-in's end and a yes go with the person's next message.
+/// Whether nothing waits nor works: a new channel may begin (`away::initiative`).
 pub(crate) fn tick(
     d: &Dirs,
     kicked: &mut HashMap<String, (Instant, Queued)>,
@@ -896,15 +1002,17 @@ pub(crate) fn tick(
 ) -> bool {
     // Every channel is looked at, also while a turn runs: one that died is closed now.
     let mut words = false;
-    let waiting: Vec<(String, Queued)> = keys(d)
+    let waiting: Vec<(String, Queued, Vec<Queued>)> = keys(d)
         .into_iter()
         .filter_map(|key| {
-            let (first, said) = with_state(d, &key, |s| (waits(s), theirs(s) > 0)).ok()?;
-            words |= said;
+            let look = |s: &mut State| (waits(s), theirs(s) > 0, s.queue.clone());
+            let (first, said, queue) = with_state(d, &key, look).ok()?;
             let held = !said
                 && channel_head(d, &key)
                     .is_some_and(|(run, _)| d.runs.join(run).join(STOPPED).exists());
-            Some((key, first.filter(|_| !held)?))
+            let first = first.filter(|_| !held)?;
+            words |= said || queue.iter().any(Queued::yes);
+            Some((key, first, queue))
         })
         .collect();
     if away::working_now(d).is_some() {
@@ -916,12 +1024,13 @@ pub(crate) fn tick(
     if waiting.is_empty() {
         return true;
     }
-    for (key, first) in waiting {
+    for (key, first, queue) in waiting {
         if (kicked.get(&key)).is_some_and(|(t, q)| *q == first && t.elapsed() < KICK_AGAIN)
             || channel_head(d, &key).is_some_and(|(run, _)| {
                 // One left behind whose summary is being saved keeps nobody waiting.
-                held(d, &run)
-                    && !(closer_alive(&d.runs.join(&run)) && is_left(d, &key, &run))
+                (held(d, &run)
+                    && !(closer_alive(&d.runs.join(&run)) && is_left(d, &key, &run)))
+                    || answering(d, &run, &queue)
             })
             // A session of the channel that the terminal is starting, not listed yet.
             || starting(d, &key).is_some()
@@ -930,9 +1039,13 @@ pub(crate) fn tick(
         }
         kicked.insert(key.clone(), (Instant::now(), first));
         if let Err(e) = start(d, &key, &away::AwayWhy::Web) {
-            let dropped = with_state(d, &key, |s| Taken {
-                turn: s.next_turn.max(1),
-                queued: std::mem::take(&mut s.queue),
+            let dropped = with_state(d, &key, |s| {
+                let queued = std::mem::take(&mut s.queue);
+                keep_answers(s, &queued);
+                Taken {
+                    turn: s.next_turn.max(1),
+                    queued,
+                }
             });
             if let Ok(t) = dropped {
                 failed(d, &key, &t, &e);
@@ -1049,7 +1162,7 @@ pub(super) fn new_session(d: &Dirs, key: &str, hand: &dyn Fn(&str)) -> Out {
         }
         s.left = std::iter::once(run.clone()).chain(new).collect();
         s.sign_ins.clear();
-        // Of a sign-in the conversation left waited on.
+        // Of a sign-in the conversation left waited on, or an answer to what it set aside.
         s.queue.clear();
         // The end of no turn: every page open on the channel reads its messages again, with the line
         // under them.
@@ -1231,7 +1344,7 @@ fn delete(d: &Dirs, key: &str, body: &Value) -> Out {
     let busy = running
         || starting(d, key).is_some()
         || head.is_some_and(|(run, _)| held(d, &run))
-        || with_state(d, key, |s| !(s.queue.is_empty() && s.taken.is_empty())).unwrap_or(true);
+        || with_state(d, key, |s| waits(s).is_some() || !s.taken.is_empty()).unwrap_or(true);
     if busy {
         return err(
             409,
@@ -1365,10 +1478,15 @@ fn events(d: &Dirs, key: &str, after: u64) -> Out {
     )
 }
 
-/// `POST /api/channels/<key>/stop`: what waits is dropped and the turn working in the channel now
-/// is cut: an away run's (`away::cut`), or the terminal's, which looks while it runs (`stoppable`).
+/// `POST /api/channels/<key>/stop`: what waits is dropped (an answer goes with the person's next
+/// message) and the turn working in the channel now is cut: an away run's (`away::cut`), or the
+/// terminal's, which looks while it runs (`stoppable`).
 fn stop(d: &Dirs, key: &str) -> Out {
-    let dropped = with_state(d, key, |s| std::mem::take(&mut s.queue).len());
+    let dropped = with_state(d, key, |s| {
+        let queued = std::mem::take(&mut s.queue);
+        keep_answers(s, &queued);
+        queued.len() - s.queue.len()
+    });
     let stopped = match run_where(d, key, |r| away::working_in(d, r).is_some()) {
         Some(run) => away::cut(d, &run).is_ok(),
         None => {

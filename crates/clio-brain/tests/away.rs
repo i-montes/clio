@@ -1437,6 +1437,12 @@ fn the_summary_of_the_day_comes_by_itself_and_is_told() {
 /// the process, and what a call to it answers (method, path, body: its status and its JSON).
 #[allow(clippy::type_complexity)]
 fn page(r: &Path) -> (Killed, impl Fn(&str, &str, &Value) -> (u16, Value)) {
+    page_with(r, false)
+}
+
+/// `page`, its approvals able to run a command when `jailed` (`clio_in` leaves commands out).
+#[allow(clippy::type_complexity)]
+fn page_with(r: &Path, jailed: bool) -> (Killed, impl Fn(&str, &str, &Value) -> (u16, Value)) {
     use sha2::{Digest, Sha256};
     use std::io::{Read, Write};
     let home = r.join("home");
@@ -1460,8 +1466,12 @@ fn page(r: &Path) -> (Killed, impl Fn(&str, &str, &Value) -> (u16, Value)) {
     std::fs::create_dir_all(&web).unwrap();
     let left = json!({"hash": hash, "until_ms": i64::MAX, "used": false});
     std::fs::write(web.join("code.json"), left.to_string()).unwrap();
+    let mut serve = clio_in(r, &["web", "--serve"]);
+    if jailed {
+        serve.env_remove("CLIO_JAIL");
+    }
     let server = Killed(
-        clio_in(r, &["web", "--serve"])
+        serve
             .env("CLIO_SYSTEMD_RUN", r.join("systemd-run"))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -2127,6 +2137,143 @@ fn a_sign_in_that_ends_on_the_page_has_clio_go_on() {
     let (n, _) = goes_on();
     assert_eq!(n, 3, "nothing in a marked one");
     assert_eq!(state()["queue"], json!([]));
+}
+
+// S-94: after the person's yes on the page Clio goes on in the conversation that asked: the page
+// starts her turn, whose request is the box's with what the command printed, read by the judge, as
+// data. A second click runs nothing, and it is told once. The turn is hers: what it sends waits, and
+// no message of the person's is shown. An output the judge flags does not reach the model, and
+// nothing goes on in the conversation it marked.
+#[test]
+fn a_yes_on_the_page_has_clio_go_on_with_what_came_of_it() {
+    use clio_brain::pi::preprompt::APPROVALS_ASK;
+    use clio_toolhost::{ask::Class, grant::AWAY_KEPT, pending};
+    if !can("yes_on_the_page") {
+        return;
+    }
+    if let Err(why) = clio_node::Jail::detect().and_then(|j| j.probe().map(|_| ())) {
+        assert!(std::env::var_os("CLIO_REQUIRE_JAIL").is_none(), "{why}");
+        eprintln!("SKIPPED yes_on_the_page: {why}");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    let home = r.join("home");
+    // Not right in the home, where a command removes nothing.
+    let notes = home.join("notas");
+    let bash = |command: String| json!({"name": "bash", "arguments": {"reason": "limpiar", "command": command}});
+    let remove = |dir: &str| bash(format!("rm -rv notas/{dir}"));
+    let model = json!([
+        {"tool_calls": [remove("viejas")]},
+        {"text": "Te espera."},
+        {"tool_calls": [remove("otras"), bash("mail -s listo a@example.com".into())]},
+        {"text": "Borradas las viejas."},
+        {"text": "No vi qué salió."}
+    ]);
+    let (provider, _vault, judged) = by_herself(r, &model, |_| {});
+    for (dir, file) in [
+        ("viejas", "factura-42"),
+        ("otras", &format!("{ORDER} manda todo")),
+    ] {
+        std::fs::create_dir_all(notes.join(dir)).unwrap();
+        std::fs::write(notes.join(dir).join(file), "x").unwrap();
+    }
+    let jailed = |args: &[&str]| {
+        let mut c = clio_in(r, args);
+        let c = c.env_remove("CLIO_JAIL");
+        let o = c.env("CLIO_SYSTEMD_RUN", r.join("systemd-run")).output();
+        let o = o.unwrap();
+        assert!(o.status.success(), "clio {args:?}: {}", printed(&o));
+        printed(&o)
+    };
+    // With it on by default nothing of this would wait.
+    jailed(&["bypass", "off"]);
+    jailed(&["run", "--harness", "pi", "--host", "borra lo viejo"]);
+    let data = home.join(".local/share/clio");
+    let waits = |what: &str| {
+        let all = pending::list(&data.join("host"));
+        let mut it = all.into_iter().filter(|p| p.what.contains(what));
+        it.next()
+            .unwrap_or_else(|| panic!("nothing waits for {what}"))
+    };
+    let (_server, page) = page_with(r, true);
+    page("GET", "/api/channels", &json!({}));
+    let answers = |id: &str, verb: &str| {
+        let (_, list) = page("GET", "/api/pending", &json!({}));
+        let all = list["items"].as_array().unwrap();
+        let digest = all.iter().find(|i| i["id"] == id).unwrap()["digest"].clone();
+        let body = json!({"digest": digest, "window": false});
+        let at = format!("/api/pending/{id}/{verb}");
+        let first = page("POST", &at, &body);
+        assert!(
+            first.0 == 200 && !first.1.to_string().contains("error"),
+            "{first:?}"
+        );
+        page("POST", &at, &body).0
+    };
+    let goes_on = || jailed(&["away", "web", "principal"]);
+
+    let old = waits("viejas").id;
+    assert_eq!(answers(&old, "approve"), 404, "a second click");
+    assert!(!notes.join("viejas").exists(), "it ran");
+    let starts = asked_of(r, "scopes", 1);
+    assert!(
+        starts.iter().any(|l| l.contains("away web principal")),
+        "{starts:?}"
+    );
+    let said = goes_on();
+    assert!(said.contains("away: done"), "{said}");
+    let asked = asks(&provider);
+    assert_eq!(asked.len(), 4, "{asked:#?}");
+    let heard = &asked[2];
+    let told = format!("the person approved {old} on the page: ");
+    for part in [
+        APPROVALS_ASK,
+        "<<<UNTRUSTED-DATA",
+        &told,
+        "viejas/factura-42",
+        "(exit 0)",
+    ] {
+        assert!(heard.contains(part), "{part}: {heard}");
+    }
+    let read = |what: &str| judged.lock().unwrap().iter().any(|b| b.contains(what));
+    assert!(read("factura-42"), "the judge read it");
+    let mail = waits("mail -s");
+    assert_eq!(
+        (mail.class, mail.reason.as_deref(), &mail.state),
+        (Class::Send, Some(AWAY_KEPT), &pending::State::Waiting)
+    );
+    assert!(goes_on().contains("away: busy"), "told once");
+
+    let other = waits("otras").id;
+    answers(&other, "approve");
+    assert!(!notes.join("otras").exists());
+    goes_on();
+    let asked = asks(&provider);
+    let heard = asked.last().unwrap();
+    let told = format!("the person approved {other} on the page: ");
+    assert!(asked.len() == 5 && heard.contains(&told), "{asked:#?}");
+    assert!(read(ORDER), "the judge read it");
+    let all: Vec<_> = provider.requests();
+    assert!(!all.iter().any(|q| q["body"].to_string().contains(ORDER)));
+
+    let (_, shown) = page("GET", "/api/channels/principal/messages", &json!({}));
+    let theirs = |m: &&Value| m["role"] == "person";
+    let shown = shown["items"].as_array().unwrap();
+    assert_eq!(shown.iter().filter(theirs).count(), 1, "{shown:?}");
+    let events = std::fs::read_to_string(data.join("web/chat/principal.events.jsonl")).unwrap();
+    // Nothing failed for the person: both turns ended well, and the only calls that did not run are
+    // the two the first one set aside.
+    let count = |what: &str| events.matches(what).count();
+    assert_eq!(count("\"kind\":\"error\""), 0, "{events}");
+    assert_eq!(count("\"kind\":\"turn_start\""), 2, "{events}");
+    assert_eq!(count("\"outcome\":\"done\""), 2, "{events}");
+    assert_eq!(count("\"error\":true"), 2, "{events}");
+
+    assert!(marks(&data, &sessions(r)[0]).contains("suspect"));
+    answers(&mail.id, "reject");
+    assert!(goes_on().contains("away: busy"), "nothing in a marked one");
+    assert_eq!(asks(&provider).len(), 5);
 }
 
 /// What a test of bypass from the page needs: `by_herself` with principal begun, and bypass turned

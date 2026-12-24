@@ -780,11 +780,20 @@ pub(crate) fn signed(
     }
 }
 
-/// The sign-ins the person ended on the page for conversation `run`, which `s` holds here: told as
-/// one Clio opened in this chat (`signed`). None for a conversation a mark holds.
+/// What the person did on the page for conversation `run`, which `s` holds here: a sign-in that
+/// ended is told as one Clio opened in this chat (`signed`), an answer to an item as one given in
+/// its box (S-94). None for a conversation a mark holds.
 pub(crate) fn signed_on_page(d: &Dirs, s: &dyn Session, run: &str, tx: &Sender<Input>) {
     use super::web::chat;
-    for name in chat::signed_here(d, run) {
+    let done = chat::signed_here(d, run);
+    let answers = chat::answers_of(d, &done, run).into_iter();
+    for (note, yes) in answers
+        .filter(|_| !chat::marked(d, run))
+        .filter_map(|id| s.answered(id))
+    {
+        let _ = tx.send(Input::Bg(Bg::ChatAnswered(Ok(note), yes)));
+    }
+    for name in done.iter().filter_map(|q| q.sign_in.clone()) {
         let on = super::mcp_login::is_on(d, &name);
         let done = if on {
             Ok(crate::tr!(

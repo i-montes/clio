@@ -253,6 +253,7 @@ pub(super) fn ctx<'a>(open: &'a dyn Fn() -> Result<Arc<dyn Session>, String>) ->
         turned: None,
         acted: None,
         sending: None,
+        after_yes: false,
     }
 }
 
@@ -3538,6 +3539,29 @@ fn the_pages_turn_carries_the_persons_words_and_its_events() {
     assert_eq!(turned.load(Ordering::SeqCst), 2);
     assert!(notices(&d).is_empty());
     assert_eq!(log(&d)[0].why, "web");
+}
+
+// S-94, S-81: the page's turn that starts from the person's yes alone has no words of theirs: it is
+// Clio's own for the tool host, which keeps for them what it sends or spends, from before it begins
+// to its end. One that does not take it so runs none.
+#[test]
+fn the_turn_a_yes_on_the_page_starts_is_clios_own() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let fake = Arc::new(Fake::new(Box::new(|_, _, _| said("listo"))));
+    let after_yes = |c: &mut Ctx<'_>| c.after_yes = true;
+    assert_eq!(drive_web(&d, &fake, "", after_yes), Outcome::Done);
+    let did = fake.said();
+    assert_eq!(
+        (did[0].as_str(), did[1].as_str()),
+        ("own_turn true", "turn 1")
+    );
+    assert!(!did.contains(&"own_turn false".to_owned()), "{did:?}");
+    let mut no = Fake::new(Box::new(|_, _, _| said("listo")));
+    no.own_ok = false;
+    let no = Arc::new(no);
+    let o = drive_web(&d, &no, "", after_yes);
+    assert!(matches!(o, Outcome::NotRun(_)) && no.turns() == 0, "{o:?}");
 }
 
 // A turn the machine's restart cut waits for the chat or the resume, never for a wake; but what the

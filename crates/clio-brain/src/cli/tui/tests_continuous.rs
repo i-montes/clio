@@ -913,6 +913,8 @@ fn web_taken(ids: &[&str], text: &str) -> crate::cli::web::chat::Taken {
                 text: text.into(),
                 at_ms: 0,
                 sign_in: None,
+                answer: None,
+                quiet: false,
             })
             .collect(),
     }

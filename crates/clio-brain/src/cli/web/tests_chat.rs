@@ -19,6 +19,9 @@ use super::super::{Res, lock_now, tasks};
 use super::tests::{Got, Running, call, get, login};
 use super::*;
 
+#[path = "tests_answers.rs"]
+mod answers;
+
 /// The turns the tests' server started, by data folder and channel.
 static STARTED: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
 

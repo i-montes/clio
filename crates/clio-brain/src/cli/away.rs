@@ -232,6 +232,9 @@ struct Ctx<'a> {
     /// The page's turn: keeps that its words go to the model now, right before they do; whether
     /// they may.
     sending: Option<&'a dyn Fn() -> bool>,
+    /// The page's turn starts from the person's yes alone (`web::chat::Taken::after_yes`, S-94): it
+    /// goes on with what they asked for, and it is Clio's own, so what it sends or spends waits.
+    after_yes: bool,
 }
 
 /// What the page's turn does at each turn's end (`Ctx::turned`).
@@ -728,6 +731,7 @@ pub fn run(
             turned: None,
             acted: None,
             sending: None,
+            after_yes: false,
         },
     )
 }
@@ -839,9 +843,9 @@ fn run_with(
             .then(|| turn_mark::read(&dir).and_then(|m| m.chain))
             .flatten()
     });
-    // The page's turn is the person's, as one they type in the chat.
+    // The page's turn is the person's, as one they type in the chat; not the one their yes starts.
     let web = *why == AwayWhy::Web;
-    if web {
+    if web && !c.after_yes {
         s.own_turn(false);
     } else if !onward::own_turn(&*s, chain) {
         s.shutdown();
@@ -2443,7 +2447,8 @@ fn went_on(d: &Dirs, key: &str, old: &str) -> bool {
 /// (`local::stuck`), is renewed, once a message, as the terminal renews it (`meta.previous`, the
 /// last turns carried), and the words go there; one whose marks nothing ends, clean (`place`). A
 /// sign-in that ended on the page (`web::chat::signed`) goes with them, or in a turn Clio starts by
-/// herself when nothing else waited, as the terminal's chat starts one.
+/// herself when nothing else waited, as the terminal's chat starts one; and so does what came of what
+/// the person answered there (`web::chat::answered`, S-94).
 fn web(d: &Dirs, key: &str) -> Res<Outcome> {
     use super::chat::carry;
     use super::web::chat;
@@ -2496,10 +2501,15 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
     let mut spent = None::<String>;
     let o = loop {
         let head = super::chat::local::channel_head(d, key);
-        // How a sign-in ended is only for the conversation that waited on it, while no mark holds it.
+        // How a sign-in ended is only for the conversation that waited on it, while no mark holds it;
+        // what came of an answer, for the one that set the item aside.
         let tells = (head.as_ref())
             .is_some_and(|(run, _)| !chat::is_left(d, key, run) && !chat::marked(d, run));
-        if taken.no_words() && !tells {
+        let answers = (head.as_ref())
+            .filter(|_| tells)
+            .map_or_else(Vec::new, |(run, _)| chat::answers_of(d, &taken.queued, run));
+        let signed = tells && taken.sign_ins().next().is_some();
+        if taken.no_words() && answers.is_empty() && !signed {
             break Ok(Outcome::Done);
         }
         let mut clean = false;
@@ -2556,6 +2566,9 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
             for name in taken.sign_ins().filter(|_| tells) {
                 (o.session).signed_in(name, super::mcp_login::is_on(d, name), true);
             }
+            for id in &answers {
+                o.session.answered(id);
+            }
             // As a chat that opens (S-72, S-88): before the person's words go, so it counts for them.
             // Back after a flag that turned it off (before 2026-12-23), nothing is said of it.
             let quiet = grant::Kind::Bypass
@@ -2592,6 +2605,7 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
                 turned: Some(&turned),
                 acted: Some(&|s: &dyn Session| chat::sign_ins(d, key, &s.sign_ins_due())),
                 sending: Some(&sending),
+                after_yes: taken.after_yes(),
             },
         );
         look = false;
