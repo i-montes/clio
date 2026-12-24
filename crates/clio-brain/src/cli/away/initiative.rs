@@ -683,6 +683,13 @@ fn facts(d: &Dirs, now: Now, since: i64) -> (String, Vec<Channel>) {
     ];
     let day = days[usize::try_from(now.weekday()).unwrap_or(0) % 7];
     let mut out = vec![format!("now: {day} {}", now.stamp())];
+    let wrote = |c: &Channel| {
+        let ms = chat::said_in(d, &c.key).1;
+        Now { ms, ..now }.day() == now.day()
+    };
+    if person_channels::all(d).iter().any(wrote) {
+        out.push("the person already wrote to you today".into());
+    }
     let mut list = |title: &str, all: Vec<String>| {
         if all.is_empty() {
             return out.push(format!("{title}: none"));
@@ -735,6 +742,8 @@ fn facts(d: &Dirs, now: Now, since: i64) -> (String, Vec<Channel>) {
                 .iter()
                 .any(|w| w.label() == r.why)
         })
+        // A turn that had nothing for them is not told here either.
+        .filter(|r| !(is_nothing(&r.first_line) && r.outcome.starts_with("done")))
         .map(|r| {
             format!(
                 "{} · channel {} · {} · {}",
@@ -792,7 +801,7 @@ fn today(d: &Dirs, c: &Channel, o: &Own, now: Now, quiet: bool) -> String {
         return "you could not begin it: it waits for the person's first message".into();
     }
     if o.done && o.day == now.day() {
-        return "you worked there today".into();
+        return "you had your turn there today".into();
     }
     "you go on there another day".into()
 }

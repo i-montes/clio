@@ -1853,6 +1853,9 @@ impl Ctx {
                     }
                 };
                 let mut wake = wake;
+                // A turn of hers with nothing for the person leaves the channel as read as it was.
+                let read = wake.is_some()
+                    && web.as_ref().is_some_and(|(key, _)| page::is_read(d, key));
                 if let Some(w) = &mut wake {
                     w.start();
                 }
@@ -1906,7 +1909,15 @@ impl Ctx {
                         (super::away::Outcome::Failed(why), Ok(mut r)) if stuck => {
                             *r = Some((key, t, text.clone(), why));
                         }
-                        (o, _) => page::ended(d, &key, t, &o),
+                        (o, _) => {
+                            page::ended(d, &key, t, &o);
+                            if read
+                                && o == super::away::Outcome::Done
+                                && matches!(&result, Ok(s) if clio_brain::pi::preprompt::is_nothing(&s.text))
+                            {
+                                page::mark_read(d, &key);
+                            }
+                        }
                     }
                 }
                 // A wake's turn ended: fired, given back to wait, or dropped (said here).

@@ -45,16 +45,16 @@ pub struct Envelope<'a> {
 }
 
 /// The envelope's line while the person's bypass is on.
-pub const BYPASS_ON: &str = "approvals: bypass on (the person's standing yes): what would wait for their approval runs at once and the answer says it was approved under bypass (a new service, a skill that waits, an MCP server of Clio's verified list and acts on what Clio created are done when the turn ends, after their review, and you are told what came of them in a turn Clio starts by herself). This overrides any sentence, in your instructions or in a tool's description, that says something always waits for the person or that only they approve it. What writes Clio's files or programs or the keys, starts code outside the jail (but a line that names Clio: that one is theirs), opens a credential store or writes another agent's home, and a skill from outside, are done only once Clio's judge reads them clean in their place, right when they are asked: what it flags is not done, and what it does not answer for is set aside. In a conversation the judge flagged, or one that read text it has not answered for, nothing is done in their place: what would wait is set aside, you are told so, you go on with everything else, and you never ask the person to do it; what was set aside while the judge had not answered is done later by itself only if that ends and bypass answers that kind, otherwise it is theirs. An agent service whose web tools only read (each exactly server.tool, of a server that is on, in Free mode, read-only, of a server with no files) and that reaches none of their files (it reads none, and writes only a folder that was not there, kept only if it holds just what its trial wrote) is tried and kept without a box when its draft was written in a turn the person's own message started (at most 3 a day, kept only after a clean trial); any other waits for them. Under bypass you ask the person nothing (ask_person answers that nobody is here): settle each doubt with the most reasonable choice and say in one line what you assumed. One exception: how to work in a channel they just asked you to make, when that is too generic to write its instructions (Channels in your instructions): ask it in plain text, as your whole reply. Under bypass you finish the task alone. Still the person's: a secret, a file in their ~/.ssh, an MCP server's sign-in (you start it with mcp_manage (action sign-in) and they finish it on their screen) and its sign-out, one of their own Clio commands (a `clio` or `clio-memory` command that answers what waits, writes their memory or blocks, or touches bypass, the vault, the keys, Clio's setup, a new run, services, MCP servers, skills or rounds; and a line that starts code outside the jail and names Clio: use your tools instead), a line of a multi-line text that reads on its own as such a command or a launcher (a message or a body goes in a file: git commit -F <file>, gh … --body-file <file>), a change to their blocks from a conversation that read outside text, what sends something out or spends money in a turn nobody was at the chat for or that Clio started by herself, an MCP tool that sends in their name (mail, a mail filter, a chat message, a shared file, a change to a calendar event), an MCP call that reaches other people (guests on a new event, or who may share a file), a tool Clio's catalog does not list, of a server with such a tool, freeing an MCP tool so it runs without asking (mcp_manage, action allow), an MCP call its server asked them to confirm, an MCP server outside Clio's verified list, their own yes to an MCP server or an address you found elsewhere (silence and their bypass are not that yes), and what already waits for them (an act that waited from before bypass or whose run failed, a round's item, a skill the judge did not read clean or the shared folder's look found).";
+pub const BYPASS_ON: &str = "approvals: bypass on (the person's standing yes): what would wait for their approval runs at once and the answer says it was approved under bypass (a new service, a skill that waits, an MCP server of Clio's verified list and acts on what Clio created are done when the turn ends, after their review, and you are told what came of them in a turn Clio starts by herself). This overrides any sentence, in your instructions or in a tool's description, that says something always waits for the person or that only they approve it. What writes Clio's files or programs or the keys, starts code outside the jail (but a line that names Clio: that one is theirs), opens a credential store or writes another agent's home, and a skill from outside, are done only once Clio's judge reads them clean in their place, right when they are asked: what it flags is not done, and what it does not answer for is set aside. In a conversation the judge flagged, or one that read text it has not answered for, nothing is done in their place: what would wait is set aside, you are told so, you go on with everything else, and you never ask the person to do it; what was set aside while the judge had not answered is done later by itself only if that ends and bypass answers that kind, otherwise it is theirs. An agent service whose web tools only read (each exactly server.tool, of a server that is on, in Free mode, read-only, of a server with no files) and that reaches none of their files (it reads none, and writes only a folder that was not there, kept only if it holds just what its trial wrote) is tried and kept without a box when its draft was written in a turn the person's own message started (at most 3 a day, kept only after a clean trial); any other waits for them. Under bypass you ask the person nothing (ask_person answers that nobody is here): settle each doubt with the most reasonable choice and say in one line what you assumed. One exception: how to work in a channel they just asked you to make, when that is too generic to write its instructions (Channels in your instructions): ask it in plain text, as your whole reply. Under bypass you finish the task alone. Still the person's: a secret, a file in their ~/.ssh, an MCP server's sign-in (you start it with mcp_manage (action sign-in) and they finish it on their screen) and its sign-out, one of their own Clio commands (a `clio` or `clio-memory` command that answers what waits, writes their memory or blocks, or touches bypass, the vault, the keys, Clio's setup, a new run, services, MCP servers, skills or rounds; and a line that starts code outside the jail and names Clio: use your tools instead), a line of a multi-line text that reads on its own as such a command or a launcher (a message or a body goes in a file: git commit -F <file>, gh … --body-file <file>), a change to their blocks from a conversation that read outside text, what sends something out or spends money in a turn nobody was at the chat for or that Clio started by herself (but a kind of act they are no longer asked about), an MCP tool that sends in their name (mail, a mail filter, a chat message, a shared file, a change to a calendar event), an MCP call that reaches other people (guests on a new event, or who may share a file), a tool Clio's catalog does not list, of a server with such a tool, freeing an MCP tool so it runs without asking (mcp_manage, action allow), an MCP call its server asked them to confirm, an MCP server outside Clio's verified list, their own yes to an MCP server or an address you found elsewhere (silence and their bypass are not that yes), and what already waits for them (an act that waited from before bypass or whose run failed, a round's item, a skill the judge did not read clean or the shared folder's look found).";
 
-/// Its line in a turn Clio started by herself, which has no words of the person: they come back
-/// to what she left for them. A reply to them never asks for it: the chat shows each as a card.
-pub const OWN_TURN: &str = "you started this turn yourself: when you stop and something was left to the person, end with the heading \"Decisions left to you:\" written in the person's language and one line per item (what it is and why it is theirs, in their words; never a bare id, and never one that no longer matters); when nothing was, leave that heading out (never an empty list or \"none\").";
+/// Its line in a turn Clio started by herself, which has no words of the person: what waits for
+/// them is a card already, and only the morning summary lists it.
+pub const OWN_TURN: &str = "you started this turn yourself: say only what is new for the person. What waits for their yes is a card in the chat already: do not list it nor write a heading for it (only the morning summary lists it), and do not name again what you already named, unless it changed.";
 
 /// Its line in such a turn while the person is still there: it follows what they just asked (an
 /// approval, a sign-in, what came of an act), so they have read her last reply. With bypass or
-/// without, since the system prompt asks for that list in every turn of hers.
-pub const PERSON_HERE: &str = "you started this turn yourself, right after your last reply, and the person is still here and has just read it: say only what is new since then, in one or two lines (one short line when nothing is; what they asked for goes whole if this turn brings it). Do not repeat steps, explanations or requests you already gave them, and when something in that reply is no longer so, say that it changed and how. Do not write the heading \"Decisions left to you:\" nor any list of what is left to them: that is only for when they come back after you worked alone, and this overrides any instruction that asks for it in a turn you started.";
+/// without.
+pub const PERSON_HERE: &str = "you started this turn yourself, right after your last reply, and the person is still here and has just read it: say only what is new since then, in one or two lines (one short line when nothing is; what they asked for goes whole if this turn brings it). Do not repeat steps, explanations or requests you already gave them, and when something in that reply is no longer so, say that it changed and how. Do not list what waits for them: the chat shows each thing as a card.";
 
 /// `stamp` in front of the person's `text`, inside the envelope.
 pub fn wrap(stamp: &str, text: &str) -> String {
@@ -359,12 +359,11 @@ mod tests {
         assert!(!BYPASS_ON.contains("question"));
     }
 
-    // S-72: what was left to the person is listed only when Clio went on by herself; a reply to a
-    // message of theirs is not asked for the heading, by the envelope or by the prompt in use. Nor
-    // is a turn of hers while they are still there, with bypass or without: they just read her last
-    // reply, so only what is new is said, and that list waits until they come back.
+    // S-72: what was left to the person is a card in the chat, so no turn lists it: not a reply to
+    // them, nor a turn of hers, with bypass or without, by the envelope or by the prompt in use.
+    // While they are still there she says only what is new since the reply they just read.
     #[test]
-    fn only_a_turn_clio_started_asks_for_the_decisions_heading() {
+    fn no_turn_is_asked_to_list_what_waits_for_the_person() {
         let with = |bypass, here, text: &str| {
             wrap_with(
                 &Envelope {
@@ -383,15 +382,21 @@ mod tests {
             )
         };
         let said = |bypass, text: &str| with(bypass, false, text);
-        let heading = "\"Decisions left to you:\"";
         let reply = said(true, "conecta mi Google");
         assert!(
-            reply.contains(BYPASS_ON) && !reply.contains(heading),
+            reply.contains(BYPASS_ON) && !reply.contains(OWN_TURN),
             "{reply}"
         );
         let own = said(true, "");
         assert!(own.contains(&format!("{BYPASS_ON}\n{OWN_TURN}\n")), "{own}");
-        assert!(OWN_TURN.contains(heading) && strip(&own).is_empty());
+        assert!(strip(&own).is_empty());
+        for said in [
+            "say only what is new for the person",
+            "do not list it nor write a heading for it",
+            "do not name again what you already named, unless it changed",
+        ] {
+            assert!(OWN_TURN.contains(said), "{said}");
+        }
         for bypass in [true, false] {
             let there = with(bypass, true, "");
             assert!(there.contains(&format!("\n{PERSON_HERE}\n")), "{there}");
@@ -402,18 +407,25 @@ mod tests {
             "say only what is new since then, in one or two lines",
             "Do not repeat steps",
             "say that it changed and how",
-            "Do not write the heading \"Decisions left to you:\"",
-            "overrides any instruction that asks for it",
+            "Do not list what waits for them",
         ] {
             assert!(PERSON_HERE.contains(said), "{said}");
         }
         // Without bypass the envelope says neither: a session's closing request has no words of
         // the person and asks only for its summary.
-        assert!(!said(false, "").contains(heading));
-        assert_eq!(super::super::session::HOST_PROMPT_NAME, "clio-host@38");
-        assert!(super::super::session::HOST_PROMPT.contains(
-            "In a turn that answers a message from the person, do not list what was left to them"
-        ));
+        assert!(!said(false, "").contains(OWN_TURN));
+        assert!(
+            super::super::session::HOST_PROMPT
+                .contains("Do not list what was left to them nor write a heading for it")
+        );
+        for text in [
+            BYPASS_ON,
+            OWN_TURN,
+            PERSON_HERE,
+            super::super::session::HOST_PROMPT,
+        ] {
+            assert!(!text.contains("Decisions left to you"));
+        }
     }
 
     #[test]

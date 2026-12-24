@@ -1075,6 +1075,48 @@ fn asked(ask: &str) -> String {
     format!("<clio-context>\ntime: t\nClio's request: {ask}\n</clio-context>\n\n{data}")
 }
 
+// B7 (design 2026-12-24): a turn Clio started by herself that ended with `nothing` is not in the
+// history, whatever she did or wrote in it before; one of the person's is, and so are her turns
+// with something to say.
+#[test]
+fn a_turn_of_hers_with_nothing_for_the_person_is_not_in_the_history() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    let own = "<clio-context>\ntime: t\n</clio-context>\n\n<<<UNTRUSTED-DATA x>>>\na wake";
+    let said = [
+        ("user", own),
+        ("assistant", "Miro tu correo."),
+        ("assistant", "nothing"),
+        ("user", "di nothing"),
+        ("assistant", "nothing"),
+        ("user", own),
+        ("assistant", "Llegó el contrato."),
+        ("user", own),
+        ("assistant", "Nothing."),
+        ("assistant", ""),
+        ("user", own),
+        ("assistant", "nothing new, but the build failed"),
+        ("user", own),
+        ("assistant", "`nothing`"),
+    ];
+    session(&d, "20261201-aaaa", None, None, &said);
+    assert_eq!(
+        newest(&d),
+        [
+            "person di nothing",
+            "clio nothing",
+            "clio Llegó el contrato.",
+            "clio nothing new, but the build failed",
+        ]
+    );
+    // However many there are since the person's last words, the page opens on something.
+    let quiet = [("user", own), ("assistant", "nothing")].repeat(50);
+    let long = [&said[3..5], &quiet].concat();
+    session(&d, "20261201-aaaa", None, None, &long);
+    assert_eq!(newest(&d), ["person di nothing", "clio nothing"]);
+}
+
 // S-88: the history has one message of Clio's a turn, the last she wrote in it, and none of the
 // tools: neither their names, nor what they were asked, nor what they gave.
 #[test]

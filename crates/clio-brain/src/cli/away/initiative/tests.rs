@@ -975,6 +975,11 @@ fn the_summary_is_given_what_clio_already_knows() {
         run(clock(-1, 7, 0), "wake w1", "algo viejo"),
         run(clock(0, 6, 15), "wake w2", "Revisé el build."),
         run(clock(0, 7, 0), "web", "le respondí"),
+        run(clock(0, 7, 5), "wake w3", "nothing"),
+        AwayRun {
+            outcome: "stopped: a limit cut her turn".into(),
+            ..run(clock(0, 7, 10), "wake w4", "nothing")
+        },
     ];
     fs::create_dir_all(root(&d)).unwrap();
     fs::write(root(&d).join(LOG), serde_json::to_vec(&log).unwrap()).unwrap();
@@ -993,7 +998,9 @@ fn the_summary_is_given_what_clio_already_knows() {
         "leer el contrato",
         "other open tasks (1):",
         "buscar vuelos",
+        "what you did by yourself since the last summary (2):",
         "- 06:15 · channel principal · done · Revisé el build.",
+        "- 07:10 · channel principal · stopped",
         "- Contenido · you begin it today · purpose: guiones",
     ] {
         assert!(said.contains(line), "{line}\n{said}");
@@ -1002,6 +1009,34 @@ fn the_summary_is_given_what_clio_already_knows() {
         !said.contains("algo viejo") && !said.contains("le respondí"),
         "{said}"
     );
+    // B7: it does not greet the person twice in a day.
+    let wrote = "the person already wrote to you today";
+    word(&d, "contenido", clock(-1, 23, 0));
+    assert!(!facts(&d, clock(0, 8, 0), 0).0.contains(wrote));
+    word(&d, "contenido", clock(0, 0, 30));
+    assert!(facts(&d, clock(0, 8, 0), 0).0.contains(wrote));
+}
+
+// S-92, B7: `nothing` is a word of hers: a turn cut after it is not tried again.
+#[test]
+fn a_turn_that_said_nothing_new_is_not_owed() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    fs::create_dir_all(root(&d)).unwrap();
+    let cut = Outcome::Stopped(SIGNAL.into());
+    for (line, spoken) in [("", false), ("nothing", true)] {
+        let rec = AwayRun {
+            at_ms: 1,
+            run: "r1".into(),
+            why: "further".into(),
+            outcome: cut.said(),
+            turns: 1,
+            ms: 1,
+            first_line: line.into(),
+        };
+        keep(&d, rec).unwrap();
+        assert_eq!(spoke(&d, "r1", &cut), spoken, "{line:?}");
+    }
 }
 
 /// The person says something in channel `key` at `now`.
@@ -1046,7 +1081,7 @@ fn a_channel_goes_on_until_three_turns_have_no_answer() {
     assert!(further(&d, key, clock(1, 7, 30)).is_none(), "once a day");
     let state = |now| facts(&d, now, 0).0;
     assert!(
-        state(clock(1, 8, 0)).contains("Contenido · you worked there today"),
+        state(clock(1, 8, 0)).contains("Contenido · you had your turn there today"),
         "{}",
         state(clock(1, 8, 0))
     );

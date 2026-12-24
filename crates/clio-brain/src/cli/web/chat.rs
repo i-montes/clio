@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use clio_brain::pi::envelope;
 use clio_brain::pi::preprompt::{
-    CLOSING_ASK, COMPACTED_ASK, ONWARD_ASK, ONWARD_REPEATS_ASK, TASK_MISSING_ASK,
+    CLOSING_ASK, COMPACTED_ASK, ONWARD_ASK, ONWARD_REPEATS_ASK, TASK_MISSING_ASK, is_nothing,
 };
 use clio_brain::pi::rpc::Event;
 use clio_brain::pi::sessions::{parse_iso_ms, read_history, read_turns};
@@ -309,6 +309,30 @@ fn write_events(d: &Dirs, key: &str, out: &str) -> std::io::Result<()> {
 /// known). A state that cannot be read counts as words that wait.
 pub(crate) fn said_in(d: &Dirs, key: &str) -> (bool, i64) {
     with_state(d, key, |s| (waits(s).is_some(), s.word_ms)).unwrap_or((true, 0))
+}
+
+/// When something was last written in the session file at `path`.
+fn file_ms(path: &str) -> Option<i64> {
+    let t = fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    let ms = t.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
+    i64::try_from(ms).ok()
+}
+
+/// Whether the page shows channel `key` as read: nothing was said there since it was last opened.
+pub(crate) fn is_read(d: &Dirs, key: &str) -> bool {
+    let (read_ms, noted) =
+        with_state(d, key, |s| (s.read_ms, s.notes.last().map(|n| n.at_ms))).unwrap_or((0, None));
+    channel_head(d, key)
+        .and_then(|(_, f)| file_ms(&f))
+        .max(noted)
+        .is_none_or(|l| l <= read_ms)
+}
+
+/// What was said in channel `key` until now is nothing the person has to read.
+pub(crate) fn mark_read(d: &Dirs, key: &str) {
+    if let Err(e) = with_state(d, key, |s| s.read_ms = now_ms()) {
+        eprintln!("clio: a channel shows as new with nothing new in it: {e}");
+    }
 }
 
 /// Whether the person left `head`, channel `key`'s current session, for a new conversation: the
@@ -1247,16 +1271,11 @@ fn list(d: &Dirs) -> Value {
         .iter()
         .map(|c| {
             let (head, running) = where_is(d, &c.key);
-            let last_ms = head.as_ref().and_then(|(_, f)| {
-                let t = fs::metadata(f).and_then(|m| m.modified()).ok()?;
-                let ms = t.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
-                i64::try_from(ms).ok()
-            });
             let (read_ms, queued, noted) = with_state(d, &c.key, |s| {
                 (s.read_ms, theirs(s), s.notes.last().map(|n| n.at_ms))
             })
             .unwrap_or((0, 0, None));
-            let last_ms = last_ms.max(noted);
+            let last_ms = head.as_ref().and_then(|(_, f)| file_ms(f)).max(noted);
             // Principal's icon and colour are fixed (its icon, the ink).
             let main = c.key == MAIN;
             json!({
@@ -1601,6 +1620,7 @@ fn messages(d: &Dirs, key: &str, query: &str) -> Out {
         if let Some(began) = began {
             (h.entries).retain(|e| written_ms(e).is_none_or(|t| t < began));
         }
+        let quiet = drop_quiet(&mut h.entries);
         let earlier = chain.get(at + 1).map(|(r, _)| r.clone());
         let mut page = shown(&h.entries, &s);
         if !h.more && earlier.is_some() {
@@ -1619,10 +1639,15 @@ fn messages(d: &Dirs, key: &str, query: &str) -> Out {
         } else {
             earlier
         };
-        if h.more || left == 0 {
+        // A page of nothing but quiet turns would look like an empty channel: it goes on.
+        if left == 0 || (h.more && !(quiet && items.is_empty())) {
             break;
         }
-        (at, before) = (at + 1, None);
+        (at, before) = if h.more {
+            (at, Some(h.first))
+        } else {
+            (at + 1, None)
+        };
     }
     if param(query, "before").is_none() {
         // Each where it came; one older than this page is not shown.
@@ -1687,6 +1712,29 @@ fn running_since(d: &Dirs, key: &str) -> Option<i64> {
     (first["kind"] == "turn_start")
         .then(|| first["at_ms"].as_i64())
         .flatten()
+}
+
+/// Leaves out of `entries` each turn Clio started by herself that ended with nothing for the person
+/// (`is_nothing`), whole. A turn with words of theirs stays, whatever she answered. Whether there
+/// was one.
+fn drop_quiet(entries: &mut Vec<Value>) -> bool {
+    let all = entries.len();
+    let role = |e: &Value, r: &str| e["type"] == "message" && e["message"]["role"] == r;
+    let text = |e: &Value| content_text(&e["message"]["content"]);
+    let mut end = entries.len();
+    while let Some(at) = entries[..end].iter().rposition(|e| role(e, "user")) {
+        let last = entries[at..end]
+            .iter()
+            .rev()
+            .filter(|e| role(e, "assistant"))
+            .map(text)
+            .find(|t| !t.trim().is_empty());
+        if person_words(&text(&entries[at])).is_empty() && last.is_some_and(|t| is_nothing(&t)) {
+            entries.drain(at..end);
+        }
+        end = at;
+    }
+    entries.len() < all
 }
 
 /// When history entry `e` was written.
