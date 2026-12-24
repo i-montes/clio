@@ -58,8 +58,9 @@ archived ones are folded at the end.
   without its client has «Pedírselo a Clio / Ask Clio» and «Ya tengo el archivo del cliente / I have
   the client's file», to choose the file Google gave them. Below,
   «Disponibles / Available» with «Conectar / Connect». Notion, when it connects with a key, has
-  «Avisarme de tareas nuevas / Tell me of new tasks»: they choose who they are and where they are
-  assigned tasks, and get a notice minutes after someone else assigns them one. No model reads it.
+  «Avisarme de tareas nuevas / Tell me of new tasks»: a notice minutes after someone else assigns
+  them one. It turns itself on and finds where; «Cambiar / Change» chooses another place. No model
+  reads it.
 - «Skills»: what you know how to do from instructions. On, off, «Versión anterior / Previous version»,
   «Quitar / Remove», and «Añadir skills / Add skills» from a folder or from GitHub.
 - «Por su cuenta / On her own»: all you do with nobody asking. First «Temporizador / Timer»: with it

@@ -549,7 +549,7 @@ pub fn for_installed(m: &Manifest, root: &Path) -> Option<Entry> {
 }
 
 /// `text`'s words, lowercase and without accents: runs of letters and digits.
-fn words(text: &str) -> Vec<String> {
+pub fn words(text: &str) -> Vec<String> {
     let folded: String = text
         .chars()
         .flat_map(char::to_lowercase)

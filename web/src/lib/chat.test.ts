@@ -216,6 +216,9 @@ test("the mock tells of new tasks: what there is to choose, then what it looks a
   const watch = async () =>
     McpListSchema.parse(await get("/api/parts/mcp")).servers.find((s) => s.name === "notion")?.watch;
   assert.equal((await watch())?.on, false);
+  // Turned on, Clio finds it by herself; the person can change it.
+  await post(at, { on: true });
+  assert.deepEqual((await watch())?.places.map((p) => p.yours), [23]);
   await post(at, {});
   assert.equal(JobSchema.parse(await get(at)).running, true);
   const { people, places } = WatchOptionsSchema.parse(JSON.parse(JobSchema.parse(await get(at)).said ?? ""));

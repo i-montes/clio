@@ -29,9 +29,10 @@ const loose = (s: string) =>
 const keyOf = (p: { id: string; prop: string }) => `${p.id}:${p.prop}`;
 
 /**
- * The switch of being told of new tasks (S-93), in connection `s`'s card. Turning it on asks who
- * they are and where they are assigned tasks: the connection tells what there is to choose, on a
- * job of Clio's. On, it says what is looked at, and how many of theirs it found there.
+ * The switch of being told of new tasks (S-93), in connection `s`'s card. Clio turns it on by
+ * herself; when she cannot tell who they are or where they are assigned tasks, turning it on asks
+ * them. On, it says what is looked at, and how many of theirs it found there, and lets them change
+ * it.
  */
 export function Watch({
   s,
@@ -53,8 +54,8 @@ export function Watch({
   const [going, setGoing] = useState<"look" | "start" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [options, setOptions] = useState<Options | null>(null);
-  const [person, setPerson] = useState(watch.person);
-  const [places, setPlaces] = useState(() => watch.places.map(keyOf));
+  const [person, setPerson] = useState("");
+  const [places, setPlaces] = useState<string[]>([]);
   const [find, setFind] = useState("");
 
   /** Asks Clio for `body`, and waits for what came of it. */
@@ -80,10 +81,17 @@ export function Watch({
       setGoing(null);
     }
   };
-  const look = () =>
-    void ask("look", {}, (said) =>
-      setOptions(WatchOptionsSchema.parse(JSON.parse(said))),
-    );
+  const choose = (said: string) => {
+    const o = WatchOptionsSchema.parse(JSON.parse(said));
+    const now = watch.places.length
+      ? watch.places
+      : o.places.filter((p) => p.task);
+    setPerson(o.people.length === 1 ? (o.people[0]?.id ?? "") : watch.person);
+    setPlaces(now.map(keyOf));
+    setOptions(o);
+    setOpen(true);
+  };
+  const look = () => void ask("look", {}, choose);
   const chosen = options?.places.filter((p) => places.includes(keyOf(p))) ?? [];
   const known = options?.people.some((p) => p.id === person);
   const start = () =>
@@ -93,8 +101,10 @@ export function Watch({
     });
   const turn = (on: boolean) => {
     if (!on) return void run(path, { on: false }, [list]);
-    setOpen(true);
-    look();
+    // What there is to choose comes back only when Clio could not tell.
+    void ask("start", { on: true }, (said) =>
+      said ? choose(said) : void mutate(list),
+    );
   };
 
   const empty = watch.places.filter((p) => p.yours === 0);
@@ -114,6 +124,24 @@ export function Watch({
               )
               .join(", "),
           });
+  const notes = (
+    <>
+      {going && (
+        <p
+          role="status"
+          className="flex items-center gap-2 text-sm text-muted-foreground"
+        >
+          <LoaderCircle className="size-4 animate-spin" />
+          {w.reading}
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+    </>
+  );
   return (
     <div className="flex items-start justify-between gap-3 border-t pt-3">
       <div className="flex min-w-0 flex-col gap-0.5">
@@ -123,6 +151,17 @@ export function Watch({
         >
           {says}
         </span>
+        {watch.on && (
+          <button
+            type="button"
+            className="self-start rounded py-1 text-xs font-medium text-brand hover:underline disabled:opacity-50"
+            disabled={going !== null}
+            onClick={look}
+          >
+            {w.change}
+          </button>
+        )}
+        {!open && notes}
       </div>
       <Switch
         checked={watch.on}
@@ -136,58 +175,52 @@ export function Watch({
         title={w.title}
         closeLabel={t.close}
         footer={
-          options ? (
-            <Button
-              disabled={going !== null || !known || chosen.length === 0}
-              onClick={start}
-            >
-              {going === "start" && <LoaderCircle className="animate-spin" />}
-              {w.start}
-            </Button>
-          ) : (
-            error && (
-              <Button disabled={going !== null} onClick={look}>
-                {w.again}
-              </Button>
-            )
-          )
+          <Button
+            disabled={going !== null || !known || chosen.length === 0}
+            onClick={start}
+          >
+            {going === "start" && <LoaderCircle className="animate-spin" />}
+            {w.start}
+          </Button>
         }
       >
         {options && (
           <>
-            <div className="flex flex-col gap-2">
-              <label htmlFor="watch-person" className="text-sm font-medium">
-                {w.who}
-              </label>
-              {options.people.length > MANY && (
-                <Input
-                  type="search"
-                  value={find}
-                  placeholder={w.find}
-                  aria-label={w.find}
-                  onChange={(e) => setFind(e.target.value)}
-                />
-              )}
-              <Select
-                id="watch-person"
-                value={known ? person : ""}
-                onChange={(e) => setPerson(e.target.value)}
-              >
-                <option value="" disabled>
-                  {w.pick}
-                </option>
-                {options.people
-                  .filter(
-                    (p) =>
-                      p.id === person || loose(p.name).includes(loose(find)),
-                  )
-                  .map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-              </Select>
-            </div>
+            {options.people.length > 1 && (
+              <div className="flex flex-col gap-2">
+                <label htmlFor="watch-person" className="text-sm font-medium">
+                  {w.who}
+                </label>
+                {options.people.length > MANY && (
+                  <Input
+                    type="search"
+                    value={find}
+                    placeholder={w.find}
+                    aria-label={w.find}
+                    onChange={(e) => setFind(e.target.value)}
+                  />
+                )}
+                <Select
+                  id="watch-person"
+                  value={known ? person : ""}
+                  onChange={(e) => setPerson(e.target.value)}
+                >
+                  <option value="" disabled>
+                    {w.pick}
+                  </option>
+                  {options.people
+                    .filter(
+                      (p) =>
+                        p.id === person || loose(p.name).includes(loose(find)),
+                    )
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                </Select>
+              </div>
+            )}
             <fieldset className="flex flex-col gap-2">
               <legend className="mb-2 text-sm font-medium">{w.where}</legend>
               <div className="flex max-h-60 flex-col gap-2 overflow-y-auto">
@@ -215,20 +248,7 @@ export function Watch({
             </fieldset>
           </>
         )}
-        {going && (
-          <p
-            role="status"
-            className="flex items-center gap-2 text-sm text-muted-foreground"
-          >
-            <LoaderCircle className="size-4 animate-spin" />
-            {going === "look" ? w.reading : w.counting}
-          </p>
-        )}
-        {error && (
-          <p role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
-        )}
+        {notes}
       </Dialog>
     </div>
   );

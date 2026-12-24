@@ -40,8 +40,8 @@ if (mode === "badnames") tools.push({ name: "../evil", description: "x" }, { nam
 const notion = (name, a) => {
 	const task = (id, title) => ({ object: "page", id, last_edited_by: { id: "c0" }, properties: { Nombre: { type: "title", title: [{ plain_text: title }] } } });
 	if (name === "API-get-self") return { object: "user", id: "b0", type: "bot" };
-	if (name === "API-get-users") return a.start_cursor ? { object: "list", results: [{ id: "a1", type: "person", name: "Ana" }] } : { object: "list", results: [{ id: "a2", type: "person", name: "Zoe" }, { id: "b0", type: "bot", name: "Clio" }], next_cursor: "p2" };
-	if (name === "API-post-search") return { object: "list", results: [{ id: "d1", title: [{ plain_text: "Work" }], properties: { Owner: { id: "%3A1", type: "people" }, Notes: { id: "n", type: "rich_text" } } }] };
+	if (name === "API-get-users") return a.start_cursor ? { object: "list", results: [{ id: "a1", type: "person", name: "Ana Díaz" }] } : { object: "list", results: [{ id: "a2", type: "person", name: "Zoe Paz" }, { id: "b0", type: "bot", name: "Clio" }], next_cursor: "p2" };
+	if (name === "API-post-search") return { object: "list", results: [{ id: "d1", title: [{ plain_text: "Work" }], properties: { Owner: { id: "%3A1", type: "people" }, State: { id: "s", type: "status" } } }] };
 	const [mine, dated] = a.filter.and;
 	if (a.data_source_id !== "d1" || mine.property !== "%3A1" || mine.people.contains !== "a1") return { status: 400, object: "error", code: "validation_error", message: "bad query" };
 	return { object: "list", results: [task("e1", "One"), task("e2", "Two"), ...(dated ? [task("e3", "Three")] : [])], next_cursor: null };
