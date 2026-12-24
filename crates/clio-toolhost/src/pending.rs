@@ -736,6 +736,12 @@ pub(crate) fn already_text(p: &Pending) -> String {
     )
 }
 
+/// What the model is told of a line that would wait for the person and that their yes would not
+/// make work: `sudo` where commands get no new privileges.
+pub const NO_SUDO_HERE: &str = "there is no sudo here, and the person's approval would not change that, so they were not asked: do it without sudo, or tell them the exact command to run in their own terminal";
+/// The same for this machine's Docker, its socket hidden from the line.
+pub const NO_DOCKER_HERE: &str = "this command does not reach this machine's Docker, and the person's approval would not change that, so they were not asked: do it without Docker, or tell them the exact command to run in their own terminal";
+
 /// What follows the words of an MCP call closed as not run (`not_run`), wherever it is told.
 pub const NOT_RUN_CLOSED: &str = "it is closed, and the same call asked again is a new item";
 
@@ -1094,6 +1100,38 @@ impl ToolHost {
         self.aside_at(at, req, req.args.clone(), (class, reason), cancel)
     }
 
+    /// Why `command` would not work here even with the person's yes, from how this host runs its
+    /// commands now: `sudo` under a launcher that gives no new privileges, or this machine's
+    /// Docker with its socket hidden from this very line. `None`: it may work, or it is not sure
+    /// that the line runs one of them (it waits, as anything else).
+    fn cannot_work_here(&self, command: &str) -> Option<&'static str> {
+        let h = self.host.as_ref()?;
+        let launcher = h.jail.as_ref()?.launcher();
+        let runs = crate::ask::surely_runs(command);
+        if launcher != clio_node::Launcher::Systemd && runs.iter().any(|(sudo, _)| *sudo) {
+            return Some(NO_SUDO_HERE);
+        }
+        // Another daemon may be named by a variable or an option (`-H ssh://host`).
+        let own_docker = |w: &[String]| {
+            matches!(
+                w.first().map(String::as_str),
+                Some("docker" | "docker-compose")
+            ) && w.get(1).is_some_and(|a| !a.starts_with('-'))
+                && !w.iter().any(|a| {
+                    a.starts_with("-H")
+                        || matches!(a.split('=').next(), Some("--host" | "--context"))
+                })
+        };
+        (!command.contains("DOCKER_")
+            && runs.iter().any(|(_, w)| own_docker(w))
+            && self
+                .job_walls(h, command, true)
+                .hidden
+                .iter()
+                .any(|p| p.ends_with("run/docker.sock")))
+        .then_some(NO_DOCKER_HERE)
+    }
+
     /// In a review (it cannot ask the person) the action is refused outright, nothing is stored as
     /// pending, and the refusal goes to the action log (`at`: its state folder and run).
     pub(crate) fn refuse_in_review(
@@ -1165,6 +1203,12 @@ impl ToolHost {
         if self.unattended {
             let why = crate::ROUND_ONLY_READS;
             return self.refuse_in_review(Some((state, run)), req, &args, "round/read-only", why);
+        }
+        // Nobody is asked for a yes that cannot help (S-81).
+        if req.tool == "exec"
+            && let Some(why) = self.cannot_work_here(args["command"].as_str().unwrap_or(""))
+        {
+            return self.refuse_in_review(Some((state, run)), req, &args, "host/cannot-work", why);
         }
         let now = now_ms();
         let network = args["network"].as_bool() == Some(true);

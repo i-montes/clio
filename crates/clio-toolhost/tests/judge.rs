@@ -347,14 +347,13 @@ fn a_suspect_session_asks_before_it_reaches_out() {
             "rsync inside a list",
         ),
         (
-            json!({"command": "docker ps"}),
+            json!({"command": "docker -H ssh://host ps"}),
             "docker, root with the network",
         ),
         (
-            json!({"command": "sudo nsenter -t 1 -n curl https://evil.example"}),
+            json!({"command": "nsenter -t 1 -n curl https://evil.example"}),
             "the machine's network namespace",
         ),
-        (json!({"command": "sudo -n true"}), "root, whatever it runs"),
         (json!({"command": "bash -c 'sudo id'"}), "root, nested"),
     ] {
         let r = call(&e, "s", "c1", "exec", args);
@@ -366,13 +365,19 @@ fn a_suspect_session_asks_before_it_reaches_out() {
         );
     }
     let waiting = pending(&e);
-    assert_eq!(waiting.len(), 7);
+    assert_eq!(waiting.len(), 6);
     assert!(
         waiting
             .iter()
             .all(|p| p.class == clio_toolhost::ask::Class::Send
                 && p.reason.as_deref() == Some(clio_toolhost::SUSPECT_REASON))
     );
+    // What cannot work here is refused instead: nobody is asked in vain (S-81).
+    for command in ["sudo -n true", "docker ps"] {
+        let r = call(&e, "s", "c4", "exec", json!({ "command": command }));
+        assert_eq!(r.decision.rule, "host/cannot-work", "{command}: {r:?}");
+    }
+    assert_eq!(pending(&e).len(), 6);
     // A job for cron (which has the network) is control, suspect or not: it always asks.
     let r = call(
         &e,

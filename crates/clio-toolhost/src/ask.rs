@@ -2808,6 +2808,24 @@ fn takes_value(opt: &str, valued: &[&str]) -> bool {
                 .is_some_and(|c| valued.contains(&format!("-{c}").as_str())))
 }
 
+/// The simple commands `command` surely runs as written, each from its own program on, and whether
+/// `sudo` runs it. What is in quotes, or past where a here-document starts, is left out: a name
+/// there may be only text, and this says what a line does, not what it may.
+pub(crate) fn surely_runs(command: &str) -> Vec<(bool, Vec<String>)> {
+    let seen = unquoted(command);
+    split(seen.split("<<").next().unwrap_or(""))
+        .iter()
+        .map(|raw| {
+            let own = unwrap(raw);
+            let before = &raw[..raw.len() - own.len()];
+            // `command -v sudo` only says where it is.
+            let asked = before.iter().any(|a| matches!(a.as_str(), "-v" | "-V"));
+            let sudo = !asked && before.iter().chain(own.first()).any(|a| base(a) == "sudo");
+            (sudo, own.to_vec())
+        })
+        .collect()
+}
+
 fn unwrap(mut w: &[String]) -> &[String] {
     loop {
         let Some((first, rest)) = w.split_first() else {
@@ -4840,6 +4858,38 @@ mod tests {
         ] {
             assert!(r.uses_sudo(c), "{c}");
         }
+    }
+
+    // S-81: `sudo` and Docker as what a line runs, never as a text it holds: what cannot work here
+    // is refused only when it is surely run.
+    #[test]
+    fn what_surely_runs_is_told_from_what_is_only_named() {
+        let sudo = |c: &str| surely_runs(c).iter().any(|(s, _)| *s);
+        for c in [
+            "sudo -n du /x",
+            "cd /x && sudo rm -r y",
+            "if sudo -n true; then echo y; fi",
+            "LANG=C timeout 5 sudo -u x id",
+            "/usr/bin/sudo id",
+            "echo $(sudo id)",
+            "ls | xargs sudo rm",
+            "sudo tee /etc/x <<'E'\ntext\nE",
+        ] {
+            assert!(sudo(c), "{c}");
+        }
+        for c in [
+            "git commit -m 'add sudo' && git push origin main",
+            "git commit -m \"a\nsudo b\" && git push origin main",
+            "cat > x.sh <<'E'\nsudo id\nE\ngit push origin main",
+            "grep sudo x; rm -r y.bak",
+            "command -v sudo; rm -r y.bak",
+            "rm -r y.bak # sudo",
+        ] {
+            assert!(!sudo(c), "{c}");
+        }
+        let runs = surely_runs("cd x && sudo docker compose up -d; echo docker");
+        let programs: Vec<&String> = runs.iter().filter_map(|(_, w)| w.first()).collect();
+        assert_eq!(programs, ["cd", "docker", "echo"]);
     }
 
     // A redirection before the program does not hide it (S-72, S-81).

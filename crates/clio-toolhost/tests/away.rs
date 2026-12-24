@@ -394,26 +394,55 @@ fn own_turn_needs_the_brains_token() {
     assert!(r.ok && r.decision.rule == "bypass/approved", "{r:?}");
 }
 
-/// What reaches another machine by itself (`ask::REACH_OUT`) or uses `sudo`: with no class, and
+/// What reaches another machine by itself (`ask::REACH_OUT`) or may use `sudo`: with no class, and
 /// with one (`rm -r` is a `delete` here) that bypass would answer.
-const REACHING: [&str; 7] = [
+const REACHING: [&str; 8] = [
     "rsync -a dist/ prod:/srv",
     "ssh host 'x'",
     "scp a host:b",
-    "sudo true",
+    "bash -c 'sudo true'",
     "ssh host 'rm -r x'",
-    "sudo rm -r /x",
+    "bash -c 'sudo rm -r /x'",
     "tar c docs | ssh host 'cat >x; rm -r y'",
+    "docker -H ssh://otra ps",
 ];
 
-/// Each of `REACHING` waits with `AWAY_KEPT` as a send, its own class or not, and a build that
-/// only asks for the network runs.
+/// What the person's yes would not make work under `bwrap`: `sudo`, and this machine's Docker,
+/// its socket hidden.
+const IN_VAIN: [&str; 6] = [
+    "sudo -n du /x",
+    "sudo rm -r /x",
+    "cd proj && sudo -n true; echo $?",
+    "docker logs x",
+    "cd proj && docker compose up -d",
+    "docker volume rm x",
+];
+
+/// Each of `REACHING` waits with `AWAY_KEPT` as a send, its own class or not, each of `IN_VAIN` is
+/// refused with fixed words and waits for nobody, and a build that only asks for the network runs.
 fn reaching_waits(e: &Env, h: &ToolHost) {
     for (i, line) in REACHING.iter().enumerate() {
         let r = exec(h, &format!("r{i}"), line);
         kept_away(e, &r, line);
         assert_eq!(item(e, line).class, Class::Send);
     }
+    let waiting = pending::list(&e.state).len();
+    for (i, line) in IN_VAIN.iter().enumerate() {
+        let r = exec(h, &format!("v{i}"), line);
+        assert_eq!(r.decision.rule, "host/cannot-work", "{line}: {r:?}");
+        let why = if line.contains("sudo") {
+            pending::NO_SUDO_HERE
+        } else {
+            pending::NO_DOCKER_HERE
+        };
+        assert!(r.content.ends_with(why), "{line}: {r:?}");
+        assert!(outcomes(e, line).iter().all(|o| o == "deny"), "{line}");
+    }
+    assert_eq!(
+        pending::list(&e.state).len(),
+        waiting,
+        "nobody is asked in vain"
+    );
     let r = call(
         h,
         "s",
@@ -669,6 +698,43 @@ fn away_a_push_that_may_reach_the_main_branch_waits() {
     git(&e, "home/repo", &["config", "push.default", "matching"]);
     waits("cd repo && git push");
     assert_eq!(git(&e, "outside/origin.git", &["for-each-ref"]), before);
+}
+
+// S-81: what is refused is what cannot work on this host now, never `sudo` or Docker as such: with
+// the launcher that has `sudo` it waits as before; a line that only names it waits for what it
+// does; and in the person's turn what ran before runs, and only what would have waited is refused.
+#[test]
+fn only_what_a_yes_cannot_fix_is_refused_instead_of_asked() {
+    let e = env();
+    let h = host(&e, away);
+    if no_jail(&h) {
+        return;
+    }
+    for (i, line) in [
+        "git commit -m 'add sudo' && git push origin main",
+        "cat > x.sh <<'E'\nsudo id\nE\ngit push origin main",
+        "DOCKER_HOST=ssh://otra docker ps",
+    ]
+    .iter()
+    .enumerate()
+    {
+        kept_away(&e, &exec(&h, &format!("n{i}"), line), line);
+    }
+    let person = host(&e, |_| {});
+    let r = exec(&person, "p1", "sudo -n true");
+    assert_eq!(r.decision.outcome, "allow", "it runs, and fails: {r:?}");
+    let r = exec(&person, "p2", "docker volume rm x");
+    assert_eq!(r.decision.rule, "host/cannot-work", "{r:?}");
+    let systemd = host(&e, |c| {
+        away(c);
+        c.host.as_mut().unwrap().launcher = Some(clio_node::Launcher::Systemd);
+    });
+    if let Err(why) = systemd.exec_available() {
+        eprintln!("SKIPPED (the systemd launcher cannot run here): {why}");
+        return;
+    }
+    let r = exec(&systemd, "s1", "sudo -n du /x");
+    kept_away(&e, &r, "sudo -n du /x");
 }
 
 // S-81 S-72: the person's crontab is this machine's, not something sent out: in a turn nobody is
