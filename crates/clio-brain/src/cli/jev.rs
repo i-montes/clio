@@ -138,6 +138,7 @@ const ENV_BASE: &str = "CLIO_JEV_BASE_URL";
 const ENV_VAULT: &str = "CLIO_JEV_VAULT_SOCKET";
 const ENV_LOCAL: &str = "CLIO_JEV_LOCAL";
 const ENV_DATA: &str = "CLIO_JEV_DATA";
+const ENV_OPINION: &str = "CLIO_JEV_OPINION";
 
 /// What the tool host process needs to judge proposals with Jev, to be set in its environment when
 /// `clio` starts it: nothing at all when Jev is off, so the service never judges.
@@ -145,16 +146,21 @@ pub fn toolhost_env(dirs: &Dirs, cfg: &JevCfg) -> Vec<(String, String)> {
     if !cfg.enabled {
         return Vec::new();
     }
+    let opinion = cfg
+        .opinion
+        .then(|| (ENV_OPINION.to_owned(), "1".to_owned()));
     // Local: Temis' folder and the memory's (its daemon), and the vault to scrub what is asked.
     if cfg.local {
         let (Some(dir), Ok(socket)) = (local_model(&dirs.home), gateway_socket(dirs)) else {
             return Vec::new();
         };
-        return vec![
+        let mut v = vec![
             (ENV_LOCAL.to_owned(), dir.display().to_string()),
             (ENV_DATA.to_owned(), dirs.data.display().to_string()),
             (ENV_VAULT.to_owned(), socket.display().to_string()),
         ];
+        v.extend(opinion);
+        return v;
     }
     let (Ok(script), Ok(socket)) = (adapter_path(dirs), gateway_socket(dirs)) else {
         return Vec::new();
@@ -166,18 +172,29 @@ pub fn toolhost_env(dirs: &Dirs, cfg: &JevCfg) -> Vec<(String, String)> {
     if let Some(b) = &cfg.base_url {
         v.push((ENV_BASE.to_owned(), b.clone()));
     }
+    v.extend(opinion);
     v
+}
+
+/// `judge` as `jev.opinion` says. Only the local one's answers are kept as cases for Temis.
+pub(super) fn as_told(dirs: &Dirs, cfg: &JevCfg, judge: MemoryJudge) -> MemoryJudge {
+    if cfg.opinion {
+        judge.in_opinion(cfg.local.then(|| dirs.data.clone()))
+    } else {
+        judge
+    }
 }
 
 /// In the tool host process: the judge of proposals, if `clio` said Jev is on. The text it asks
 /// about goes through the vault's scrubber, and without the vault there is no question.
 pub fn judge_from_env() -> Option<Arc<MemoryJudge>> {
     let socket = PathBuf::from(std::env::var_os(ENV_VAULT)?);
-    let mut local = None;
+    let (mut local, mut cases) = (None, None);
     let jev = match std::env::var_os(ENV_LOCAL) {
         // The daemon is asked if it runs, never started: this environment holds a secret.
         Some(dir) => {
             let data = PathBuf::from(std::env::var_os(ENV_DATA)?);
+            cases = Some(data.clone());
             let judge = local.insert(local_judge(&data, Path::new(&dir), false));
             build_local(judge.clone())
         }
@@ -188,7 +205,11 @@ pub fn judge_from_env() -> Option<Arc<MemoryJudge>> {
     };
     let vault = VaultClient::new(&socket).with_timeout(Duration::from_secs(2));
     let scrub: Scrub = Arc::new(move |t| vault.scrub(t).map_err(|e| e.to_string()));
-    Some(Arc::new(MemoryJudge::new(jev, scrub).on(local)))
+    let mut judge = MemoryJudge::new(jev, scrub).on(local);
+    if std::env::var_os(ENV_OPINION).is_some() {
+        judge = judge.in_opinion(cases);
+    }
+    Some(Arc::new(judge))
 }
 
 /// The person's memory, read-only and opened per question (cheap, and the person's own writes
@@ -553,7 +574,11 @@ pub fn closing_to_host(socket: &Path, session: &str, token: &str) -> bool {
 /// The judge of outside text for a tool host in this process (`pending::reader`), or `None` when it
 /// is off or cannot be set up.
 pub fn port(dirs: &Dirs, cfg: &JevCfg) -> Option<Arc<dyn clio_toolhost::MemoryPort>> {
-    let judge = MemoryJudge::new(client(dirs, cfg)?, scrubber(dirs));
+    let judge = as_told(
+        dirs,
+        cfg,
+        MemoryJudge::new(client(dirs, cfg)?, scrubber(dirs)),
+    );
     let port = clio_brain::memory_port::LinkPort::new(&dirs.data, &[]);
     Some(Arc::new(port.with_judge(Arc::new(judge))))
 }
@@ -1125,6 +1150,14 @@ mod tests {
             gateway_socket(&d).unwrap().display().to_string()
         );
         assert!(!env.contains_key(ENV_ADAPTER) && !env.contains_key(ENV_BASE));
+        // Its flag is an opinion unless the person turned that off.
+        assert!(env.contains_key(ENV_OPINION));
+        let guard = JevCfg {
+            opinion: false,
+            ..local_cfg()
+        };
+        let env: std::collections::HashMap<_, _> = toolhost_env(&d, &guard).into_iter().collect();
+        assert!(env.contains_key(ENV_LOCAL) && !env.contains_key(ENV_OPINION));
         assert!(!d.data.join("adapters").exists());
         // Without a vault there is no judge in the tool host: what it asks is scrubbed first.
         let mut d = d;

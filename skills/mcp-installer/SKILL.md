@@ -202,7 +202,7 @@ allow`, `/mcp ask`). The result comes by itself, later: do not propose it again 
 failed, you hear only at which step; the person reads why with `/mcp logs <name>`.
 
 At most 6 proposals an hour in a session, one npm at a time (if npm is busy, try again in a
-minute), and none from a session that read text Clio's judge flagged.
+minute), and none from a session Clio marked as suspect.
 
 ## Using a server that is on
 
@@ -211,7 +211,7 @@ minute), and none from a session that read text Clio's judge flagged.
 - `mcp_call {server, tool, arguments}`: the arguments are a JSON object that fits the tool's
   schema. A `free` tool runs at once. An `ask` tool waits for the person each time, with these
   exact arguments: say so and go on. A tool that changed since the person confirmed it asks too.
-  In a session that read text Clio's judge flagged, every call asks.
+  In a session Clio marked as suspect, every call asks.
 - A tool that acts in the person's name (Clio's catalog marks it: sending, replying to or forwarding
   mail, a mail filter, a chat message, sharing a file, changing, deleting or answering a calendar
   event) waits for the person every time, whatever the tool's mode: no permission window, bypass or

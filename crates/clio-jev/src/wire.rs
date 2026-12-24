@@ -149,7 +149,7 @@ impl Questions {
         self.0.len()
     }
 
-    pub(crate) fn to_json(&self) -> Value {
+    pub fn to_json(&self) -> Value {
         let mut m = Map::new();
         for (name, q) in &self.0 {
             m.insert(

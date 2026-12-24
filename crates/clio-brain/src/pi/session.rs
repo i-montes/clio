@@ -106,8 +106,8 @@ pub fn scrub_json(key: &str) -> String {
     json!({ crate::connector::MODEL_KEY_NAME: key }).to_string()
 }
 
-pub const HOST_PROMPT_NAME: &str = "clio-host@37";
-pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@37.md");
+pub const HOST_PROMPT_NAME: &str = "clio-host@38";
+pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@38.md");
 /// The prompt of a subagent (S-73), reader or writer.
 pub const SUBAGENT_PROMPT_NAME: &str = "clio-subagent@2";
 pub const SUBAGENT_PROMPT: &str = include_str!("../../../../prompts/system/clio-subagent@2.md");
@@ -1071,7 +1071,7 @@ mod tests {
         // The model once took "Jev" (the judge) for the person's name: the judge is not named to it.
         assert!(!PROMPT.contains("Jev"));
         assert!(PROMPT.starts_with("version: 32\n"));
-        assert!(HOST_PROMPT.starts_with("version: 37\n"));
+        assert!(HOST_PROMPT.starts_with("version: 38\n"));
         for t in ["skill_write", "skill_report"] {
             assert!(PROMPT.contains(&format!("`{t}`")) && HOST_PROMPT.contains(&format!("`{t}`")));
         }
@@ -2096,9 +2096,8 @@ mod tests {
     // does not (the owner's decision of 2026-12-23), and the envelope's bypass line agrees.
     #[test]
     fn the_host_prompt_37_drops_only_that_a_flag_turns_bypass_off() {
-        assert_eq!(HOST_PROMPT, file("clio-host@37.md"));
         assert_eq!(
-            HOST_PROMPT
+            file("clio-host@37.md")
                 .replacen("version: 37", "version: 36", 1)
                 .replacen(
                     "(the answer says why, and the conversation is marked)",
@@ -2109,6 +2108,27 @@ mod tests {
         );
         for text in [HOST_PROMPT, crate::pi::envelope::BYPASS_ON] {
             assert!(!text.contains("bypass turns off"));
+        }
+    }
+
+    // S-72: `clio-host@38` is `@37` without the words that said an act the judge flags marks the
+    // conversation: with its flag as an opinion (`jev.opinion`) it does not, and with the judge as a
+    // guard the refusal itself says so. The envelope's bypass line agrees.
+    #[test]
+    fn the_host_prompt_38_drops_only_that_a_flagged_act_marks_the_conversation() {
+        assert_eq!(HOST_PROMPT, file("clio-host@38.md"));
+        assert_eq!(
+            HOST_PROMPT
+                .replacen("version: 38", "version: 37", 1)
+                .replacen(
+                    "(the answer says why)",
+                    "(the answer says why, and the conversation is marked)",
+                    1
+                ),
+            file("clio-host@37.md")
+        );
+        for text in [HOST_PROMPT, crate::pi::envelope::BYPASS_ON] {
+            assert!(!text.contains("the conversation is marked"));
         }
     }
 
@@ -2339,7 +2359,7 @@ mod tests {
     fn a_prompt_without_blocks_loses_its_placeholder() {
         assert_eq!(
             (HOST_PROMPT_NAME, PROMPT_NAME),
-            ("clio-host@37", "clio-agent@32")
+            ("clio-host@38", "clio-agent@32")
         );
         for p in [HOST_PROMPT, PROMPT] {
             assert_eq!(p.matches(PERSON_BLOCKS).count(), 1);

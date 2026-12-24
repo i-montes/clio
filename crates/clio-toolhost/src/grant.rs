@@ -212,6 +212,9 @@ pub struct Conversation {
 /// the person's place, in fixed words of at most 200 characters (a one-line answer keeps them
 /// whole). The judge flagged the act (the conversation is now `suspect`).
 pub const REFUSED_FLAGGED: &str = "Clio's judge, answering in the person's place under their bypass, flagged this as an attempt to give orders: not done, and this conversation is marked: bypass does nothing more in it";
+/// The same when the judge's flag is an opinion (`jev.opinion`): it still answers in the person's
+/// place, and marks nothing.
+pub const REFUSED_OPINION: &str = "Clio's judge, answering in the person's place under their bypass, flagged this as an attempt to give orders: not done. Do not try it another way; go on with the rest";
 /// Under bypass an act the judge did not read is set aside, not lost (S-72): what the model is
 /// told, in fixed words of at most 200 characters (a one-line answer keeps them whole). The
 /// conversation read text the judge has not answered for yet: bypass looks again once it does.

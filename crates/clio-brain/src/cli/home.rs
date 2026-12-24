@@ -280,6 +280,11 @@ pub struct JevCfg {
     /// the setup installed: no key, no budget, nothing leaves.
     #[serde(default)]
     pub local: bool,
+    /// While Temis is in training its flag on a text is an opinion: the model reads the text with
+    /// it, nothing is withheld and no conversation is marked, and the local judge's answers are
+    /// kept as cases (`opinions`). `false`: a flag withholds the text and marks the conversation.
+    #[serde(default = "yes")]
+    pub opinion: bool,
 }
 
 fn yes() -> bool {
@@ -294,6 +299,7 @@ impl Default for JevCfg {
             tool_hints: true,
             base_url: None,
             local: false,
+            opinion: true,
         }
     }
 }

@@ -9,6 +9,7 @@ pub mod memory_judge;
 pub mod memory_link;
 pub mod memory_port;
 pub mod models;
+pub mod opinions;
 pub mod pi;
 pub mod primordial;
 pub mod sleep_merger;

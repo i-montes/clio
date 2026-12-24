@@ -81,8 +81,8 @@ pub use host::HostCfg;
 pub use judge::windows as judge_windows;
 pub use judge::windows_sized as judge_windows_sized;
 pub use judge::{
-    AGENT_CONCEALS, AGENT_NOTICE, JUDGE_TIMEOUT, REFUSING, SUSPECT_REASON, UNJUDGED,
-    UNWATCHED_JUDGE_TIMEOUT, verdict,
+    AGENT_CONCEALS, AGENT_NOTICE, JUDGE_TIMEOUT, OPINION_NOTICE, REFUSING, SUSPECT_REASON,
+    UNJUDGED, UNWATCHED_JUDGE_TIMEOUT, verdict,
 };
 pub use late::{CONCEALS, LATE};
 pub use memory::{
