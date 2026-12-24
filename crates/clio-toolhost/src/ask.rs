@@ -2921,12 +2921,14 @@ fn push_shared(args: &[&str]) -> bool {
     let refs = words.get(1..).unwrap_or(&[]);
     refs.is_empty()
         || refs.iter().any(|r| {
-            let dst = r
-                .rsplit(':')
-                .next()
-                .unwrap_or(r)
-                .trim_start_matches("refs/heads/");
-            r.starts_with(['+', ':']) || matches!(dst, "main" | "master" | "HEAD" | "@")
+            // As git takes it: `heads/main` is `refs/heads/main` too.
+            let dst = r.rsplit(':').next().unwrap_or(r);
+            let dst = dst.trim_start_matches("refs/").trim_start_matches("heads/");
+            // A pattern, or a list the shell opens (`{x,main}`), may be the main branch as well.
+            r.starts_with(['+', ':'])
+                || r.contains(['*', '?', '[', ','])
+                || dst.starts_with("tags/")
+                || matches!(dst, "main" | "master" | "HEAD" | "@" | "tag")
         })
 }
 
@@ -3560,6 +3562,14 @@ mod tests {
                 "git push -f origin rama",
                 "git push --tags",
                 "git push origin :rama",
+                "git push origin heads/main",
+                "git push origin refs/heads/master",
+                "git push origin x:heads/main",
+                "git push origin {x,main}",
+                "git push origin 'refs/heads/*'",
+                "git push origin mai?",
+                "git push origin tag v1",
+                "git push origin refs/tags/v1",
             ],
         ),
         (
