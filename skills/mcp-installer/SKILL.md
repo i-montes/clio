@@ -94,14 +94,24 @@ sign-in by herself.
 
 Google's servers are in the catalog as one family: `gmail`, `google-drive`, `google-calendar`,
 `google-docs`, `google-sheets`, `google-slides`, `google-chat`. Google registers no client for
-Clio: each person has their own, in their own Google Cloud project, and you make it for them in
-their browser with Clio Browser, so that all they do is click «Allow» in Google. While none is
-kept, a Google sign-in is refused, and so is a proposal without `client_file`: Google would have
-nothing to sign in to. When you cannot make it in their browser, the person can add its file
-themselves on Clio's page, in «Herramientas / Tools» → «Conexiones / Connections», on the Google
-card («Ya tengo el archivo del cliente / I have the client's file»); never ask them to put a file in
-a folder or to run a command. Make it in this order, saying in one line what you are doing in their
-browser before each step:
+Clio: each person has their own, in their own Google Cloud project. While none is kept, a Google
+sign-in is refused, and so is a proposal without `client_file`: Google would have nothing to sign in
+to. Look first whether you have Clio Browser: only with it do you make the client for them, and then
+all they do is click «Allow» in Google. Never promise that without it.
+
+Without it, the person gets the file and adds it on Clio's page, once. Your first line says what is
+left and that it is only this once, not that it cannot be done; then only these steps, with the link:
+
+- They have a client already (they say so, or your memory does):
+  `https://console.cloud.google.com/auth/clients` (with `?project=<id>` if you know it), its name,
+  «Add secret», and download the JSON then: Google shows a secret only when it is made.
+- They have none: the steps below, done by them, one short line each.
+- The file goes on Clio's page, «Herramientas / Tools» → «Conexiones / Connections», on the Google
+  card («Ya tengo el archivo del cliente / I have the client's file»), and then they ask you again.
+  Never ask them to put a file in a folder, to paste it in the chat or to run a command.
+
+With Clio Browser, make it in this order, saying in one line what you are doing in their browser
+before each step:
 
 1. A project of theirs in console.cloud.google.com (a new one named `clio`, or one they name).
 2. Enable, for each service they want, its API and its MCP service (Gmail: `gmail.googleapis.com`
@@ -138,7 +148,6 @@ The person may need to do one thing you cannot, and you say so in one line and g
 - A Workspace whose admin blocks unverified apps or the API: their admin must allow the client.
 - «Google hasn't verified this app» at sign-in: it is their own client; «Advanced», then «Go to
   clio».
-- No Clio Browser in their Chrome: tell them how to install it, and wait.
 
 ## Choosing the package
 
