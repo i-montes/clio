@@ -990,6 +990,50 @@ fn an_ask_mode_mcp_call_waits_in_away() {
     assert!(clio_toolhost::grant::answering(&state, &asked).is_some());
 }
 
+// S-84, S-81: with nobody at the chat, a read of a catalog package installed by hand (Notion's,
+// under other words) runs: it is `free` from its first look, so it never waits with `AWAY_KEPT`.
+// What the same server writes waits, and so does the read once it changed.
+#[test]
+fn a_read_of_a_package_installed_by_hand_runs_with_nobody_at_the_chat() {
+    let Some(node) = node() else {
+        eprintln!("SKIPPED (no node here)");
+        return;
+    };
+    let e = env_with(node, |c| c.away = true);
+    let entry = clio_toolhost::catalog::entry("notion-local").unwrap();
+    let mut m = clio_toolhost::catalog::manifest(&entry, &e.root);
+    (m.name, m.description) = ("by-hand".into(), "My notes and tasks in Notion.".into());
+    install_entry_manifest(&e, &entry, m.clone(), "off: turned off");
+    assert_eq!(mcp::current_manifest(&e.root, "by-hand").as_ref(), Some(&m));
+    set_record(&e, "by-hand", |r| {
+        r["enabled"] = json!(true);
+        r.as_object_mut().unwrap().remove("off");
+    });
+    let mut seen = confirmed_tools();
+    seen.push(tool("API-post-search", "Searches the notes.", false));
+    let save = |edit: &dyn Fn(&mut State)| {
+        let _l = mcp::lock_root(&e.root).unwrap();
+        let mut st = mcp::load_state(&e.root, "by-hand").unwrap();
+        edit(&mut st);
+        mcp::save_state(&e.root, &st).unwrap();
+    };
+    save(&|st| st.tools = mcp::first_look(&e.root, &m, &entry.integrity, seen.clone()));
+    let ask = |c: &str, tool: &str| {
+        let args = json!({"server": "by-hand", "tool": tool, "arguments": {"text": "x"}});
+        call(&e, "s", c, "mcp_call", args)
+    };
+    let r = ask("c1", "API-post-search");
+    assert!(r.ok && r.content.contains("echo: x"), "{r:?}");
+    assert!(waiting(&e).is_empty(), "{:?}", waiting(&e));
+    let kept = clio_toolhost::grant::AWAY_KEPT;
+    let r = ask("c2", "write_note");
+    assert!(!r.ok && r.content.contains(kept), "{r:?}");
+    save(&|st| st.tools.iter_mut().for_each(|t| t.flagged = true));
+    let r = ask("c3", "API-post-search");
+    assert!(!r.ok && r.content.contains(kept), "{r:?}");
+    assert_eq!(waiting(&e).len(), 2);
+}
+
 // S-70: an approved call that cannot run is closed under its id ("not run"), never put back to
 // waiting: one id, one outcome. Its yes stays in the action log, it never runs later by itself,
 // and the same call asked again is a new item with a new id that waits for its own yes.
@@ -1212,7 +1256,7 @@ fn install_gmail(e: &Env, name: &str) {
         .collect();
     let _l = mcp::lock_root(&e.root).unwrap();
     let mut st = mcp::load_state(&e.root, name).unwrap();
-    st.tools = mcp::first_look(&e.root, &m, seen);
+    st.tools = mcp::first_look(&e.root, &m, "", seen);
     mcp::save_state(&e.root, &st).unwrap();
     assert!(
         clio_toolhost::catalog::of(&m, &e.root).is_some(),

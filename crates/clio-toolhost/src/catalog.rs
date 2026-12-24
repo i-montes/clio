@@ -485,13 +485,43 @@ pub fn of(m: &Manifest, root: &Path) -> Option<Entry> {
     of_in(&catalog(), m, root)
 }
 
-/// The entry whose rules apply to `m`: the one it is (`of`), else the entry at the host of its
-/// address (a server added by hand at Gmail's address, or installed before the catalog reworded
-/// its entry). Rules only tighten, so they need no exact match; what frees (`modes`, the round,
-/// the migration) keeps `of`.
+/// The entry whose `modes` say what reads in server `m`, whose tarball is `integrity`: the one it
+/// is (`of`), else the package entry it equals but for its name, description and limits (installed
+/// by hand, before the catalog had it): the same code, with the same hosts, secrets, files and
+/// settings. Only what reads is taken from it. A remote server has no integrity to compare: only
+/// `of` finds it.
+pub fn reads_for(m: &Manifest, integrity: &str, root: &Path) -> Option<Entry> {
+    of(m, root).or_else(|| {
+        catalog().servers.into_iter().find(|e| {
+            let as_named = Manifest {
+                name: m.name.clone(),
+                description: m.description.clone(),
+                limits: m.limits,
+                ..manifest(e, root)
+            };
+            e.remote.is_none() && e.integrity == integrity && as_named == *m
+        })
+    })
+}
+
+/// `reads_for` of installed server `m`: its state holds the integrity it was installed with.
+pub fn installed_reads(m: &Manifest, root: &Path) -> Option<Entry> {
+    let st = crate::mcp::load_state(root, &m.name);
+    reads_for(m, st.as_ref().map_or("", |s| &s.integrity), root)
+}
+
+/// The entry whose rules apply to `m`: the one it is (`of`), else the entry of its package, or the
+/// one at the host of its address (a server added by hand at Gmail's address, or installed before
+/// the catalog reworded its entry). Rules only tighten, so they need no exact match, and reach
+/// every server something is freed in; what frees (`modes`, the round, the migrations) needs
+/// `reads_for`.
 pub fn rules_for(m: &Manifest, root: &Path) -> Option<Entry> {
     of(m, root).or_else(|| {
-        let host = remote::network_of(&m.remote.as_ref()?.url)?;
+        let Some(r) = &m.remote else {
+            let mut all = catalog().servers.into_iter();
+            return all.find(|e| e.remote.is_none() && e.package == m.package);
+        };
+        let host = remote::network_of(&r.url)?;
         catalog().servers.into_iter().find(|e| {
             e.remote
                 .as_ref()
@@ -1720,9 +1750,9 @@ mod tests {
         let get = |l: &[crate::mcp::Tool], n: &str| l.iter().find(|t| t.name == n).unwrap().clone();
         let mut renamed = seen.clone();
         renamed[0].name = "list_all_events".into();
-        let first = crate::mcp::first_look(root, &work, renamed);
+        let first = crate::mcp::first_look(root, &work, "", renamed);
         assert_eq!(get(&first, "list_all_events").mode, Ask, "{first:?}");
-        let first = crate::mcp::first_look(root, &work, seen.clone());
+        let first = crate::mcp::first_look(root, &work, "", seen.clone());
         assert_eq!(get(&first, "list_events").mode, Free);
         assert_eq!(get(&first, "create_event").mode, Ask);
         assert_eq!(
@@ -1734,8 +1764,70 @@ mod tests {
             ["attendees", "attendeeEmails"]
         );
         // Not the entry's server: what it says of itself, and no rule.
-        let own = crate::mcp::first_look(root, &elsewhere, seen);
+        let own = crate::mcp::first_look(root, &elsewhere, "", seen);
         assert_eq!(get(&own, "list_events").mode, Free);
         assert!(get(&own, "create_event").forbid_args.is_empty());
+    }
+
+    // S-84: the catalog's list of what reads reaches its package installed by hand, whatever its
+    // name, description and limits, only when package, version, integrity, hosts and secrets are
+    // the entry's (its settings and folders too): one of them apart and nothing is found.
+    #[test]
+    fn what_reads_reaches_the_same_package_installed_by_hand_and_no_other() {
+        let root = Path::new(ROOT);
+        let e = entry("notion-local").unwrap();
+        let mut by_hand = manifest(&e, root);
+        by_hand.name = "notas".into();
+        by_hand.description = "My notes and tasks in Notion.".into();
+        by_hand.limits.memory_mb = 1024;
+        assert!(of(&by_hand, root).is_none());
+        let found = |m: &Manifest, i: &str| reads_for(m, i, root).map(|e| e.modes);
+        assert_eq!(found(&by_hand, &e.integrity), Some(e.modes.clone()));
+        for other in ["", "sha512-other"] {
+            assert_eq!(found(&by_hand, other), None, "integrity «{other}»");
+        }
+        type Edit = fn(&mut Manifest);
+        let apart: [(&str, Edit); 11] = [
+            ("package", |m| m.package = "notion-mcp-server".into()),
+            ("version", |m| m.version = "2.6.0".into()),
+            ("another host", |m| m.network = vec!["example.com".into()]),
+            ("one more host", |m| m.network.push("example.com".into())),
+            ("secret's name", |m| m.secrets[0].name = "other".into()),
+            ("secret's variable", |m| m.secrets[0].env = "OTHER".into()),
+            ("secret's host", |m| {
+                m.secrets[0].host = "example.com".into()
+            }),
+            ("no secret", |m| m.secrets.clear()),
+            ("args", |m| m.args.push("--x".into())),
+            ("env", |m| {
+                m.env.insert("BASE_URL".into(), "x".into());
+            }),
+            ("reads", |m| m.reads.push("/home/someone/notes".into())),
+        ];
+        for (what, edit) in apart {
+            let mut m = by_hand.clone();
+            edit(&mut m);
+            assert_eq!(found(&m, &e.integrity), None, "{what}");
+        }
+        // A vendor's own server has no integrity to compare: only the exact entry is found.
+        let mut gmail = manifest(&entry("gmail").unwrap(), root);
+        gmail.name = "correo".into();
+        assert_eq!(found(&gmail, ""), None);
+    }
+
+    // S-84: what frees never comes without what binds: a package's rules reach it installed by
+    // hand, at any version.
+    #[test]
+    fn a_packages_rules_reach_it_installed_by_hand() {
+        let root = Path::new(ROOT);
+        for e in catalog().servers.iter().filter(|e| e.remote.is_none()) {
+            let mut m = manifest(e, root);
+            m.name = "by-hand".into();
+            m.version = "0.0.1".into();
+            let rules = rules_for(&m, root).map(|r| (r.package, r.rules));
+            assert_eq!(rules, Some((e.package.clone(), e.rules.clone())));
+            m.package = "another-package".into();
+            assert!(rules_for(&m, root).is_none(), "{}", e.name);
+        }
     }
 }
