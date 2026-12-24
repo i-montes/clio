@@ -602,7 +602,7 @@ fn naming_a_store_or_writing_an_agents_home_waits_for_the_person() {
         ),
         (
             "fs_write",
-            json!({"path": p(&w.home.join(".ssh/config")), "content": "x"}),
+            json!({"path": p(&w.home.join(".aws/config")), "content": "x"}),
         ),
         (
             "fs_mkdir",
@@ -629,9 +629,17 @@ fn naming_a_store_or_writing_an_agents_home_waits_for_the_person() {
             .iter()
             .all(|x| x.class == clio_toolhost::ask::Class::Control && x.state == State::Waiting)
     );
-    // A command that names `~/.ssh` is refused at once: nothing waits, no yes opens it.
+    // Writing in `~/.ssh` is refused at once (S-96), and so is a command that names it: nothing
+    // waits, no yes opens it.
+    let waiting = pending::list(&w.state).len();
+    let r = call(
+        &h,
+        "fs_write",
+        json!({"path": p(&w.home.join(".ssh/config")), "content": "x"}),
+    );
+    assert_eq!(r.decision.rule, "access/refused", "{r:?}");
+    assert_eq!(pending::list(&w.state).len(), waiting);
     if jail {
-        let waiting = pending::list(&w.state).len();
         for c in [
             format!("cat {key}"),
             "tar czf /tmp/k.tgz ~/.ssh".to_owned(),
