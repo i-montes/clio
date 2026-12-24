@@ -107,15 +107,18 @@ export function Watch({
     );
   };
 
-  const empty = watch.places.filter((p) => p.yours === 0);
+  // A place with none of theirs is watched too, and is not worth a word while another has some.
+  const yours = watch.places
+    .filter((p) => p.yours > 0)
+    .sort((a, b) => b.yours - a.yours);
   const says = !watch.on
     ? w.help
     : watch.failing_ms !== null
       ? fill(w.failing, { time: when(watch.failing_ms) })
-      : empty.length > 0
-        ? fill(w.none, { names: empty.map((p) => p.name).join(", ") })
+      : yours.length === 0
+        ? fill(w.none, { names: watch.places.map((p) => p.name).join(", ") })
         : fill(w.watching, {
-            places: watch.places
+            places: yours
               .map((p) =>
                 fill(p.yours === 1 ? w.one : w.many, {
                   name: p.name,
@@ -147,7 +150,7 @@ export function Watch({
       <div className="flex min-w-0 flex-col gap-0.5">
         <span className="text-sm font-medium">{w.title}</span>
         <span
-          className={`text-xs wrap-anywhere ${watch.on && empty.length > 0 ? "text-warning" : "text-muted-foreground"}`}
+          className={`text-xs wrap-anywhere ${watch.on && yours.length === 0 ? "text-warning" : "text-muted-foreground"}`}
         >
           {says}
         </span>
