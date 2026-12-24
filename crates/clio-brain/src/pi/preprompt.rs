@@ -126,10 +126,13 @@ macro_rules! or_nothing {
     };
 }
 /// Whether Clio's last words in a turn she started by herself are the `nothing` that `WAKE_ASK`,
-/// `NEWS_ASK` and `FURTHER_ASK` ask for, with the marks or the capital a model may add.
+/// `NEWS_ASK` and `FURTHER_ASK` ask for, with the marks or the capital a model may add, or in the
+/// person's Spanish.
 pub fn is_nothing(said: &str) -> bool {
-    said.trim_matches(|c: char| c.is_whitespace() || "`'\"«».*".contains(c))
-        .eq_ignore_ascii_case("nothing")
+    let word = said.trim_matches(|c: char| !c.is_alphanumeric());
+    ["nothing", "nada"]
+        .iter()
+        .any(|w| word.eq_ignore_ascii_case(w))
 }
 /// What Clio asks in the turn a wake she set starts, with nobody at the chat: the wake follows,
 /// as data. Fixed: it quotes nothing of the note, which is outside text in every path.
@@ -1762,6 +1765,7 @@ mod tests {
             "`nothing`",
             "Nothing.",
             "**nothing**",
+            "Nada.",
         ] {
             assert!(is_nothing(said), "{said:?}");
         }
@@ -1769,7 +1773,7 @@ mod tests {
             "",
             "nothing new",
             "Sent it.\nnothing",
-            "nada",
+            "nada nuevo",
             "nothing failed",
         ] {
             assert!(!is_nothing(said), "{said:?}");

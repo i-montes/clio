@@ -260,7 +260,7 @@ pub(crate) fn said_in(d: &Dirs, key: &str) -> (bool, i64) {
 }
 
 /// When something was last written in the session file at `path`.
-fn written_ms(path: &str) -> Option<i64> {
+fn file_ms(path: &str) -> Option<i64> {
     let t = fs::metadata(path).and_then(|m| m.modified()).ok()?;
     let ms = t.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
     i64::try_from(ms).ok()
@@ -270,7 +270,7 @@ fn written_ms(path: &str) -> Option<i64> {
 pub(crate) fn is_read(d: &Dirs, key: &str) -> bool {
     let read_ms = with_state(d, key, |s| s.read_ms).unwrap_or(0);
     channel_head(d, key)
-        .and_then(|(_, f)| written_ms(&f))
+        .and_then(|(_, f)| file_ms(&f))
         .is_none_or(|l| l <= read_ms)
 }
 
@@ -1116,7 +1116,7 @@ fn list(d: &Dirs) -> Value {
         .iter()
         .map(|c| {
             let (head, running) = where_is(d, &c.key);
-            let last_ms = head.as_ref().and_then(|(_, f)| written_ms(f));
+            let last_ms = head.as_ref().and_then(|(_, f)| file_ms(f));
             let (read_ms, queued) =
                 with_state(d, &c.key, |s| (s.read_ms, theirs(s))).unwrap_or((0, 0));
             // Principal's icon and colour are fixed (its icon, the ink).
@@ -1438,7 +1438,7 @@ fn messages(d: &Dirs, key: &str, query: &str) -> Out {
         if before.is_none() {
             super::super::chat::local::drop_resent(d, file, &mut h.entries);
         }
-        drop_quiet(&mut h.entries);
+        let quiet = drop_quiet(&mut h.entries);
         let earlier = chain.get(at + 1).map(|(r, _)| r.clone());
         let failed: HashSet<&str> = h
             .entries
@@ -1468,10 +1468,15 @@ fn messages(d: &Dirs, key: &str, query: &str) -> Out {
         } else {
             earlier
         };
-        if h.more || left == 0 {
+        // A page of nothing but quiet turns would look like an empty channel: it goes on.
+        if left == 0 || (h.more && !(quiet && items.is_empty())) {
             break;
         }
-        (at, before) = (at + 1, None);
+        (at, before) = if h.more {
+            (at, Some(h.first))
+        } else {
+            (at + 1, None)
+        };
     }
     // The turn running now is drawn from its events, whole: what Pi wrote of it, not twice.
     let began = running_since(d, key);
@@ -1527,8 +1532,10 @@ fn running_since(d: &Dirs, key: &str) -> Option<i64> {
 }
 
 /// Leaves out of `entries` each turn Clio started by herself that ended with nothing for the person
-/// (`is_nothing`), whole. A turn with words of theirs stays, whatever she answered.
-fn drop_quiet(entries: &mut Vec<Value>) {
+/// (`is_nothing`), whole. A turn with words of theirs stays, whatever she answered. Whether there
+/// was one.
+fn drop_quiet(entries: &mut Vec<Value>) -> bool {
+    let all = entries.len();
     let role = |e: &Value, r: &str| e["type"] == "message" && e["message"]["role"] == r;
     let text = |e: &Value| content_text(&e["message"]["content"]);
     let mut end = entries.len();
@@ -1544,6 +1551,7 @@ fn drop_quiet(entries: &mut Vec<Value>) {
         }
         end = at;
     }
+    entries.len() < all
 }
 
 /// One history entry as the page shows it: the person's words (no envelope, nothing Clio

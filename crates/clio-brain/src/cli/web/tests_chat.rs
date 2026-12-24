@@ -1094,6 +1094,11 @@ fn a_turn_of_hers_with_nothing_for_the_person_is_not_in_the_history() {
             "clio nothing new, but the build failed",
         ]
     );
+    // However many there are since the person's last words, the page opens on something.
+    let quiet = [("user", own), ("assistant", "nothing")].repeat(50);
+    let long = [&said[3..5], &quiet].concat();
+    session(&d, "20261201-aaaa", None, None, &long);
+    assert_eq!(newest(&d), ["person di nothing", "clio nothing"]);
 }
 
 // The history keeps the tools Clio used, as the terminal does: each by its name and whether it
