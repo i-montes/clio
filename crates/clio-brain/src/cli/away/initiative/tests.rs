@@ -146,6 +146,8 @@ fn a_channel_the_person_opened_or_with_no_purpose_never_begins() {
     chat::queue(&d, "casa", "hola", "c1").unwrap();
     assert!(look(&d, &tool, WED).is_empty());
     chat::take(&d, "casa").unwrap().unwrap();
+    // `take` dates them with the real clock: they wrote on the test's day.
+    word(&d, "casa", WED);
     // The terminal is opening it: held, with no Pi file yet.
     conversation(&d, "casa", "r2");
     let file = super::super::super::pi::paths(&d)
