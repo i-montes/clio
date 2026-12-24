@@ -2021,7 +2021,7 @@ impl HostRules {
         let (line, after) = command.split_once('|').unwrap_or((command, ""));
         if !line.contains("push")
             || !text_only(after)
-            || (!after.is_empty() && line.contains(['\'', '"', '\\']))
+            || line.contains(['\'', '"', '\\', '*', '?', '[', '{'])
             || crate::walls::line(line, &self.home, false).is_none_or(|l| l.keys != ["git"])
         {
             return false;
@@ -2036,9 +2036,11 @@ impl HostRules {
                 match words.next() {
                     Some("push") => break,
                     Some("--no-pager" | "-P") => {}
-                    // A `..` past a link is not where its name says.
+                    // A `..` past a link, or a `~user`, is not where its name says.
                     Some("-C") => match words.next() {
-                        Some(d) if !d.contains("..") => dir = self.resolve(&dir, d),
+                        Some(d) if !d.contains("..") && !d.replace("~/", "").contains('~') => {
+                            dir = self.resolve(&dir, d);
+                        }
                         _ => return false,
                     },
                     _ => return false,

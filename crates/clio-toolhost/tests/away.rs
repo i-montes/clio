@@ -402,7 +402,7 @@ const REACHING: [&str; 8] = [
     "scp a host:b",
     "bash -c 'sudo true'",
     "ssh host 'rm -r x'",
-    "bash -c 'sudo rm -r /x'",
+    "bash -c 'sudo rm -r /y'",
     "tar c docs | ssh host 'cat >x; rm -r y'",
     "docker -H ssh://otra ps",
 ];
@@ -671,6 +671,8 @@ fn away_a_push_that_may_reach_the_main_branch_waits() {
         "cd repo && git -c push.default=matching push",
         "git --git-dir=repo/.git push",
         "git -C repo/../repo push",
+        "git -C '~/repo' push",
+        "cd -P repo && git push",
         "(cd repo && git status); git push",
         "cd repo && sh -c 'git push'",
         "git push",
@@ -700,9 +702,9 @@ fn away_a_push_that_may_reach_the_main_branch_waits() {
     assert_eq!(git(&e, "outside/origin.git", &["for-each-ref"]), before);
 }
 
-// S-81: what is refused is what cannot work on this host now, never `sudo` or Docker as such: with
-// the launcher that has `sudo` it waits as before; a line that only names it waits for what it
-// does; and in the person's turn what ran before runs, and only what would have waited is refused.
+// S-81: what is refused is what cannot work on this host now, never `sudo` or Docker as such: a
+// line that only names one waits for what it does, and in the person's turn what ran before runs,
+// and only what would have waited is refused.
 #[test]
 fn only_what_a_yes_cannot_fix_is_refused_instead_of_asked() {
     let e = env();
@@ -725,16 +727,12 @@ fn only_what_a_yes_cannot_fix_is_refused_instead_of_asked() {
     assert_eq!(r.decision.outcome, "allow", "it runs, and fails: {r:?}");
     let r = exec(&person, "p2", "docker volume rm x");
     assert_eq!(r.decision.rule, "host/cannot-work", "{r:?}");
-    let systemd = host(&e, |c| {
-        away(c);
-        c.host.as_mut().unwrap().launcher = Some(clio_node::Launcher::Systemd);
-    });
-    if let Err(why) = systemd.exec_available() {
-        eprintln!("SKIPPED (the systemd launcher cannot run here): {why}");
-        return;
-    }
-    let r = exec(&systemd, "s1", "sudo -n du /x");
-    kept_away(&e, &r, "sudo -n du /x");
+    // What bypass answers asks nobody, so it runs as it did, `sudo` failing in it.
+    std::fs::create_dir(e.r.join("home/proj/old")).unwrap();
+    grant::bypass_on(&e.state).unwrap();
+    let r = exec(&person, "p3", "rm -r ~/proj/old; sudo -n true; echo done");
+    assert!(r.content.contains("done"), "{r:?}");
+    assert!(!e.r.join("home/proj/old").exists(), "{r:?}");
 }
 
 // S-81 S-72: the person's crontab is this machine's, not something sent out: in a turn nobody is
