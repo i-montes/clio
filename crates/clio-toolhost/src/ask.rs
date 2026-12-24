@@ -369,7 +369,7 @@ fn names_clio(text: &str) -> bool {
         .any(|t| t.to_lowercase().contains("clio"))
 }
 
-const SHELLS: [&str; 7] = ["sh", "bash", "zsh", "dash", "ksh", ".", "source"];
+const SHELLS: [&str; 8] = ["sh", "bash", "zsh", "dash", "ksh", "fish", ".", "source"];
 /// What may read a printed text on a pipe without running it (`less` may: `LESSOPEN`), as the
 /// stage's own program; `tee` writes it to its files.
 const DOWNSTREAM: [&str; 14] = [
@@ -1187,7 +1187,7 @@ fn runs_code(command: &str) -> bool {
                 .any(|a| a.starts_with('-') && !a.starts_with("--") && a[1..].contains(set))
         };
         match p.rsplit('/').next().unwrap_or(p) {
-            "bash" | "sh" | "dash" | "zsh" | "python" | "python3" => short(&['c']),
+            "bash" | "sh" | "dash" | "zsh" | "ksh" | "fish" | "python" | "python3" => short(&['c']),
             "node" => {
                 short(&['e', 'p'])
                     || args
@@ -1234,11 +1234,16 @@ const FACTORY: &[(Class, &str)] = &[
     (Send, r"^(mail|mailx|sendmail|msmtp|swaks)\b"),
     (
         Send,
-        r"^gh (pr (merge|comment|review)|issue (create|comment)|release create)\b",
+        r"^gh (pr (merge|comment|review)|issue (create|comment)|release (create|upload|edit|delete))\b",
     ),
     (
         Send,
-        r"^((npm|yarn|pnpm|cargo) publish|twine upload|(docker|gem) push)\b",
+        r"^((npm|yarn|pnpm|cargo|bun|uv|poetry) publish|npm unpublish|twine upload|(docker|gem) push|git send-email)\b",
+    ),
+    // Making something public, or giving a key to the person's account.
+    (
+        Send,
+        r"^gh (repo (create|edit)\b.*--(public|visibility[= ]public)|gist create\b.* (--public|-p)|(ssh-key|gpg-key|repo deploy-key) add)\b",
     ),
     // Clio's own commands (`approve`, `memory`, `clio-memory remember`…) are `persons_own`'s, which
     // runs first in `classify_command`: one place, which knows where words can run.
@@ -1455,11 +1460,56 @@ const CLONE_VALUED: [&str; 22] = [
 /// Wrappers that run the command after them: their options that take a value, and how many plain
 /// words (`timeout`'s duration) come before the command.
 const WRAPPERS: [(&str, &[&str], usize); 11] = [
-    ("sudo", &["-u", "-g", "--user", "--group"], 0),
+    (
+        "sudo",
+        &[
+            "-u",
+            "-g",
+            "-p",
+            "-D",
+            "-T",
+            "-C",
+            "-R",
+            "-h",
+            "-r",
+            "-t",
+            "-U",
+            "--user",
+            "--group",
+            "--prompt",
+            "--chdir",
+            "--command-timeout",
+            "--close-from",
+            "--chroot",
+            "--host",
+            "--role",
+            "--type",
+            "--other-user",
+        ],
+        0,
+    ),
     ("env", &["-u", "-C", "--unset", "--chdir"], 0),
     ("nohup", &[], 0),
-    ("time", &[], 0),
-    ("xargs", &["-n", "-I", "-L", "-P"], 0),
+    ("time", &["-o", "-f", "--output", "--format"], 0),
+    (
+        "xargs",
+        &[
+            "-n",
+            "-I",
+            "-L",
+            "-P",
+            "-a",
+            "-d",
+            "-E",
+            "-s",
+            "--arg-file",
+            "--delimiter",
+            "--max-args",
+            "--max-procs",
+            "--max-chars",
+        ],
+        0,
+    ),
     ("exec", &["-a"], 0),
     ("command", &[], 0),
     ("timeout", &["-s", "-k", "--signal", "--kill-after"], 1),
@@ -2783,6 +2833,7 @@ impl HostRules {
                 Some(Delete)
             }
             ["git", "push", args @ ..] if !work && push_shared(args) => Some(Send),
+            ["gh", "api", args @ ..] if api_changes(args) => Some(Send),
             ["curl", args @ ..] if sends_out(args, true) => Some(Send),
             ["wget", args @ ..] if sends_out(args, false) => Some(Send),
             [p, ..] if PROGRAMS.contains(p) && docker::read(w).class.is_some() => {
@@ -3101,9 +3152,11 @@ fn normalize(words: &[String], out: &mut Vec<Vec<String>>) {
 /// The script a shell (`bash -c '…'`) or `su` (`su - u -c '…'`) runs.
 fn script(w: &[String]) -> Option<&str> {
     match w {
-        // `sh`, `bash`, `zsh`, `dash`, `ksh`, with options before `-c` (`bash -l -c`, `-xc`,
+        // `sh`, `bash`, `zsh`, `dash`, `ksh`, `fish`, with options before `-c` (`bash -l -c`, `-xc`,
         // `--norc -c`, `-o pipefail -c`).
-        [sh, args @ ..] if matches!(sh.as_str(), "sh" | "bash" | "zsh" | "dash" | "ksh") => {
+        [sh, args @ ..]
+            if matches!(sh.as_str(), "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish") =>
+        {
             let mut i = 0;
             while let Some(a) = args
                 .get(i)
@@ -3140,10 +3193,11 @@ fn drop_options(w: &mut Vec<String>, from: usize, valued: &[&str]) {
 }
 
 /// `opt` takes the next word: it is in `valued`, or it is a cluster of short options (`-iu`)
-/// whose last one is.
+/// whose last one is. A program (`sudo dpkg`) is no cluster, whatever its last letter.
 fn takes_value(opt: &str, valued: &[&str]) -> bool {
     valued.contains(&opt)
-        || (!opt.starts_with("--")
+        || (opt.starts_with('-')
+            && !opt.starts_with("--")
             && opt.len() > 2
             && opt
                 .chars()
@@ -3273,10 +3327,45 @@ fn push_shared(args: &[&str]) -> bool {
         })
 }
 
-/// curl or wget that sends data or a non-GET method to anywhere but this machine. `curl`: a
+/// `gh api` (`args`) that changes something at GitHub, by its method or, with none, by the fields
+/// that make it a `POST`: a merge or a push to a main branch is one of these too. A GraphQL query
+/// has fields and only reads, unless it is a `mutation` or its text is in a file.
+fn api_changes(args: &[&str]) -> bool {
+    let value = |long: &str, short: &str| {
+        args.iter().enumerate().find_map(|(i, a)| {
+            if *a == long || *a == short {
+                return Some(args.get(i + 1).copied().unwrap_or(""));
+            }
+            a.strip_prefix(long)
+                .and_then(|v| v.strip_prefix('='))
+                .or_else(|| a.strip_prefix(short).filter(|v| !v.starts_with('-')))
+        })
+    };
+    if args.contains(&"graphql") {
+        return args
+            .iter()
+            .any(|a| a.contains("mutation") || a.contains("=@"))
+            || value("--input", "--input").is_some();
+    }
+    match value("--method", "-X") {
+        Some(m) => !m.eq_ignore_ascii_case("GET") && !m.eq_ignore_ascii_case("HEAD"),
+        None => [
+            ("--field", "-F"),
+            ("--raw-field", "-f"),
+            ("--input", "--input"),
+        ]
+        .iter()
+        .any(|(long, short)| value(long, short).is_some()),
+    }
+}
+
+/// curl or wget that sends data or a non-GET method to anywhere but this machine, or that takes
+/// what it does from a file (`-K`). `curl`: a
 /// cluster of short options (`-sd`, `-sSX POST`) counts too.
 fn sends_out(args: &[&str], curl: bool) -> bool {
-    const DATA: [&str; 9] = [
+    const DATA: [&str; 11] = [
+        "-K",
+        "--config",
         "-d",
         "-F",
         "-T",
@@ -3295,7 +3384,7 @@ fn sends_out(args: &[&str], curl: bool) -> bool {
             .map(|m| m.trim_start_matches('='))
             .or(short.filter(|(o, _)| *o == 'X').map(|(_, m)| m));
         DATA.iter().any(|d| a.starts_with(d))
-            || short.is_some_and(|(o, _)| matches!(o, 'd' | 'F' | 'T'))
+            || short.is_some_and(|(o, _)| matches!(o, 'd' | 'F' | 'T' | 'K'))
             || method.is_some_and(|m| {
                 let m = if m.is_empty() {
                     args.get(i + 1).copied().unwrap_or("")
@@ -3963,6 +4052,37 @@ mod tests {
             ],
         ),
         (None, &["gh pr create --fill", "gh pr list", "gh run view"]),
+        // What changes GitHub by its API, or makes something public, is no less sent.
+        (
+            Some(Send),
+            &[
+                "gh api -X PUT repos/o/r/pulls/5/merge",
+                "gh api --method=PATCH repos/o/r/git/refs/heads/main -f sha=x -F force=true",
+                "gh api repos/o/r/issues -f title=x",
+                "gh api repos/o/r/issues --input x.json",
+                "gh api graphql -f query='mutation{mergePullRequest(input:{}){clientMutationId}}'",
+                "gh api graphql -F query=@q.graphql",
+                "gh gist create --public x",
+                "gh repo edit --visibility public",
+                "gh repo create x --public --push",
+                "gh ssh-key add k.pub",
+                "gh release upload v1 x.zip",
+                "uv publish",
+                "git send-email --to x@y.z 1.patch",
+                "curl -K cfg",
+                "curl -sK cfg https://x.com",
+                "curl --config cfg https://x.com",
+            ],
+        ),
+        (
+            None,
+            &[
+                "gh api repos/o/r/pulls",
+                "gh api -X GET search/issues -f q=x",
+                "gh api graphql -f query='{viewer{login}}'",
+                "gh repo create x --private --push",
+            ],
+        ),
         (Some(Delete), &["gh repo delete x"]),
         (
             Some(Send),

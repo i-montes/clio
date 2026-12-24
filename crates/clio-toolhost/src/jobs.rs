@@ -309,7 +309,7 @@ impl ToolHost {
         self.job_answer(
             req,
             format!(
-                "started {id} in the background. Check it with job_output (id {id}) now and then, not in a tight loop; stop it with job_stop. It stops when the session ends."
+                "started {id} in the background. Check it with job_output (id {id}) now and then, not in a tight loop; stop it with job_stop. It stops when the session ends, which with nobody at the terminal is when you answer: a server or a link the person is to use afterwards needs a service or a container instead."
             ),
             json!({ "job": id }),
             false,

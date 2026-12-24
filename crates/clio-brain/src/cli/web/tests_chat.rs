@@ -2064,7 +2064,58 @@ fn an_item_of_a_kind_this_clio_does_not_know_is_dropped() {
     }
 }
 
-// A turn that died once its words were with the model ends as one that did not finish, which the chat
+// A turn that died before anything came of its words, sent or not, gives them back: a new
+// conversation is not on disk before the first answer, and they would be lost. Not for ever.
+#[test]
+fn a_dead_turn_nothing_came_of_gives_its_messages_back() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    chat::queue(&d, "principal", "hola", "c1").unwrap();
+    for turn in 1..=3 {
+        let taken = chat::take(&d, "principal").unwrap().unwrap();
+        assert_eq!((taken.turn, taken.text().as_str()), (turn, "hola"));
+        chat::sent(&d, "principal", &taken).unwrap();
+        // What Clio's own code says there is not an answer.
+        chat::push(&d, "principal", json!({"kind": "note", "text": "bypass"}));
+        all_die(&d);
+    }
+    assert!(chat::take(&d, "principal").unwrap().is_none());
+    let (_, ev) = page_events(&d);
+    let all = ev["events"].as_array().unwrap();
+    assert_eq!(all[all.len() - 1]["outcome"], "not_run", "{ev}");
+}
+
+// The host's log has an action before it runs, the page's event may come after: with one there since
+// the turn began, its words are not sent again.
+#[test]
+fn a_dead_turn_the_host_acted_in_never_sends_its_messages_again() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    let host = crate::cli::pending::state(&d);
+    std::fs::create_dir_all(&host).unwrap();
+    let acted =
+        || clio_toolhost::host::log_line(&host, "r", "s", "exec", "x", false, "run", "r", None);
+    // One of before says nothing of it.
+    acted().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    chat::queue(&d, "principal", "manda el correo", "c1").unwrap();
+    for act in [false, true] {
+        let taken = chat::take(&d, "principal").unwrap().unwrap();
+        chat::sent(&d, "principal", &taken).unwrap();
+        if act {
+            acted().unwrap();
+        }
+        all_die(&d);
+    }
+    assert!(chat::take(&d, "principal").unwrap().is_none());
+    let (_, ev) = page_events(&d);
+    let all = ev["events"].as_array().unwrap();
+    assert_eq!(all[all.len() - 1]["outcome"], "stopped", "{ev}");
+}
+
+// A turn that died once something came of its words ends as one that did not finish, which the chat
 // and the person's devices say, and its words are never sent again, not even when the page sends them
 // again with the same id.
 #[test]
@@ -2075,14 +2126,16 @@ fn a_dead_turn_that_had_sent_its_messages_never_sends_them_again() {
     chat::queue(&d, "principal", "manda el correo", "c1").unwrap();
     let taken = chat::take(&d, "principal").unwrap().unwrap();
     chat::sent(&d, "principal", &taken).unwrap();
+    let tool = json!({"kind": "tool", "name": "bash", "state": "start"});
+    chat::push(&d, "principal", tool);
     all_die(&d);
     chat::tick(&d, &mut HashMap::new(), record);
     assert!(started(&d).is_empty());
     let (_, ev) = page_events(&d);
     let last = ev["events"].as_array().unwrap();
     assert_eq!(
-        (last.len(), &last[1]["outcome"]),
-        (2, &json!("stopped")),
+        (last.len(), &last[2]["outcome"]),
+        (3, &json!("stopped")),
         "{ev}"
     );
     let state = std::fs::read_to_string(d.data.join("web/chat/principal.json")).unwrap();
@@ -2091,7 +2144,7 @@ fn a_dead_turn_that_had_sent_its_messages_never_sends_them_again() {
     assert_eq!(std::fs::read_dir(&told).unwrap().count(), 1, "told once");
     assert_eq!(
         chat::queue(&d, "principal", "manda el correo", "c1").unwrap(),
-        (1, 2)
+        (1, 3)
     );
     assert!(chat::take(&d, "principal").unwrap().is_none());
 }
@@ -2170,6 +2223,11 @@ fn an_older_clio_beside_a_turn_loses_no_message() {
     assert_eq!((again.turn, again.text().as_str()), (2, "hola"));
     older();
     chat::sent(&d, "principal", &again).unwrap();
+    chat::push(
+        &d,
+        "principal",
+        json!({"kind": "text_delta", "text": "Hola"}),
+    );
     all_die(&d);
     assert!(chat::take(&d, "principal").unwrap().is_none());
     let (_, ev) = page_events(&d);

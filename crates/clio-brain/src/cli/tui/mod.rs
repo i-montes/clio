@@ -1668,6 +1668,9 @@ fn close_later(closing: &Closing, s: Arc<dyn Session>) {
 /// file's first, the session a renewed conversation went on from.
 fn history_page(d: &Dirs, file: String, before: Option<usize>) -> app::Page {
     let mut page = read_history(Path::new(&file), before, HISTORY_TURNS);
+    if let Ok(h) = &mut page {
+        super::chat::local::drop_given_back(&mut h.entries);
+    }
     // The file's last page (`usize::MAX`: a renewed conversation's earlier session, whole).
     if let Ok(h) = &mut page
         && before.is_none_or(|b| b == usize::MAX)
