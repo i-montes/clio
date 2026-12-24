@@ -2012,6 +2012,123 @@ fn a_channel_the_judge_cut_speaks_without_reading_more() {
     assert!(!said.contains("away:"), "once: {said}");
 }
 
+// S-70: a server a page's conversation waits on is given up on the page (its key declined), or signed
+// in to: with no word of the person's, Clio goes on in it by herself and the model hears Clio's fixed
+// words, once. The person who just did it is there (`PERSON_HERE`), though they wrote long ago; their
+// chat shows no message of theirs nor an error. In a marked conversation nothing runs.
+#[test]
+fn a_sign_in_that_ends_on_the_page_has_clio_go_on() {
+    use clio_brain::pi::envelope::{OWN_TURN, PERSON_HERE};
+    if !can("sign_in_ends_on_the_page") {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    let model = json!([{"text": "uno"}, {"text": "dos"}, {"text": "tres"}, {"text": "cuatro"}]);
+    let (provider, _vault, _judged) = by_herself(r, &model, |_| {});
+    clio_ok(
+        r,
+        &["run", "--harness", "pi", "--host", "conecta mi GitHub"],
+    );
+    let data = r.join("home/.local/share/clio");
+    let (_server, page) = page(r);
+    let ok = |path: &str, body: &Value| {
+        let (status, got) = page("POST", path, body);
+        assert_eq!(status, 200, "{path}: {got}");
+        got
+    };
+    let waiting = |id: &Value| {
+        let (_, list) = page("GET", "/api/pending", &json!({}));
+        let all = list["items"].as_array().unwrap().iter();
+        all.clone().find(|i| i["id"] == *id).unwrap().clone()
+    };
+    // Added with the person's yes: off until its key, which its button asks for.
+    let added = ok("/api/parts/mcp/add", &json!({"name": "github"}));
+    let at = format!("/api/pending/{}", added["id"].as_str().unwrap());
+    let digest = waiting(&added["id"])["digest"].clone();
+    ok(
+        &format!("{at}/approve"),
+        &json!({"digest": digest, "window": false}),
+    );
+    let asked = ok("/api/parts/mcp/github/login", &json!({}));
+
+    page("GET", "/api/channels", &json!({}));
+    let file = data.join("web/chat/principal.json");
+    let state = || -> Value {
+        std::fs::read_to_string(&file).map_or(json!({}), |t| serde_json::from_str(&t).unwrap())
+    };
+    let long_ago = |more: &dyn Fn(&mut Value)| {
+        let mut s = state();
+        s["word_ms"] = json!(1);
+        more(&mut s);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, s.to_string()).unwrap();
+    };
+    // Its button is in the conversation's chat.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = u64::try_from(now.unwrap().as_millis()).unwrap();
+    long_ago(&|s| s["sign_ins"] = json!({"github": now}));
+    let no = format!("/api/pending/{}/reject", asked["id"].as_str().unwrap());
+    ok(&no, &json!({}));
+    // The page starts the turn by itself.
+    let starts = asked_of(r, "scopes", 1);
+    assert!(
+        starts.iter().any(|l| l.contains("away web principal")),
+        "{starts:?}"
+    );
+    let goes_on = || {
+        let said = clio_ok(r, &["away", "web", "principal"]);
+        assert!(said.contains("away: done"), "{said}");
+        let all = asks(&provider);
+        (all.len(), all.last().unwrap().clone())
+    };
+    let (n, heard) = goes_on();
+    let words = "The sign-in of «github» was not finished (the person did not complete it, its wait ran out, or the server refused it): it stays off.";
+    assert!(n == 2 && heard.contains(words), "{n}: {heard}");
+    assert!(
+        heard.contains(PERSON_HERE) && !heard.contains(OWN_TURN),
+        "{heard}"
+    );
+    let said = clio_ok(r, &["away", "web", "principal"]);
+    assert!(
+        said.contains("away: busy") && asks(&provider).len() == 2,
+        "once: {said}"
+    );
+
+    // It is on now. With the person's last act long ago, the turn is as any other of hers.
+    let on = data.join("mcp/records/github.json");
+    let mut rec: Value = serde_json::from_slice(&std::fs::read(&on).unwrap()).unwrap();
+    (rec["enabled"], rec["off"]) = (json!(true), Value::Null);
+    std::fs::write(&on, rec.to_string()).unwrap();
+    let ended = |s: &mut Value| {
+        s["queue"] =
+            json!([{"client_id": "signin:github", "text": "", "at_ms": 1, "sign_in": "github"}]);
+    };
+    long_ago(&ended);
+    let (n, heard) = goes_on();
+    let words = "«github» is signed in and on: the person approved it, and mcp_tools lists its tools. Go on with the person's request.";
+    assert!(n == 3 && heard.contains(words), "{n}: {heard}");
+    assert!(
+        heard.contains(OWN_TURN) && !heard.contains(PERSON_HERE),
+        "{heard}"
+    );
+    let (_, shown) = page("GET", "/api/channels/principal/messages", &json!({}));
+    let theirs = |m: &&Value| m["role"] == "person";
+    let shown = shown["items"].as_array().unwrap();
+    assert_eq!(shown.iter().filter(theirs).count(), 1, "{shown:?}");
+    let events = std::fs::read_to_string(data.join("web/chat/principal.events.jsonl")).unwrap();
+    assert!(!events.contains("\"error\""), "{events}");
+
+    let run = sessions(r).remove(0);
+    let host = data.join("runs").join(&run).join("toolhost");
+    std::fs::create_dir_all(host).unwrap();
+    mark_suspect(&data, &run);
+    long_ago(&ended);
+    let (n, _) = goes_on();
+    assert_eq!(n, 3, "nothing in a marked one");
+    assert_eq!(state()["queue"], json!([]));
+}
+
 /// What a test of bypass from the page needs: `by_herself` with principal begun, and bypass turned
 /// off by a judge's flag, as one before 2026-12-23 left it. What must live as long as the test, what
 /// the judge was sent, Clio's data and the conversation.

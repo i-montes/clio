@@ -86,7 +86,7 @@ fn json_of(g: &Got) -> Value {
 
 /// A host-mode run `id` of `channel` (`None`: principal) going on from the session `previous`,
 /// and its Pi file with `messages` (role, text), each entry the child of the one before.
-fn session(
+pub(super) fn session(
     d: &Dirs,
     id: &str,
     channel: Option<&str>,
@@ -1365,18 +1365,209 @@ fn a_sign_in_due_is_a_button_in_the_pages_chat() {
     // The page's own turn holds the conversation too, and opens nothing by itself.
     let lock = std::fs::File::create(d.runs.join(run).join("session.lock")).unwrap();
     assert!(lock_now(&lock));
-    let away = d.data.join("away");
-    std::fs::create_dir_all(&away).unwrap();
-    let pid = std::process::id();
-    let r = json!({"run": run, "why": "web", "pid": pid,
-        "pid_start": super::super::turn_mark::pid_start(pid).unwrap(), "started_ms": 1});
-    std::fs::write(away.join("running.json"), r.to_string()).unwrap();
+    let works = Works::new(&d, run, "web");
     chat::approved(&d, &of("notion"));
     assert_eq!(buttons(), ["linear", "notion"]);
-    std::fs::remove_file(away.join("running.json")).unwrap();
-    drop(lock);
+    drop((works, lock));
     assert_eq!(chat::new_session(&d, "principal", &|_| ()).0, 200);
     assert!(buttons().is_empty());
+}
+
+/// Marks conversation `run` as the judge does (`what`: `suspect` or `unjudged`), or no more.
+fn mark(d: &Dirs, run: &str, what: Option<&str>) {
+    let f = d.runs.join(run).join("toolhost/tainted.json");
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    match what {
+        Some(w) => std::fs::write(f, json!({"sources": [w]}).to_string()).unwrap(),
+        None => std::fs::remove_file(f).unwrap(),
+    }
+}
+
+/// Away's record of this process at work in `run`, as `why`: gone when dropped.
+struct Works(PathBuf);
+
+impl Works {
+    fn new(d: &Dirs, run: &str, why: &str) -> Self {
+        let (f, pid) = (d.data.join("away/running.json"), std::process::id());
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        let r = json!({"run": run, "why": why, "pid": pid,
+            "pid_start": super::super::turn_mark::pid_start(pid).unwrap(), "started_ms": 1});
+        std::fs::write(&f, r.to_string()).unwrap();
+        Self(f)
+    }
+}
+
+impl Drop for Works {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+// S-70: a sign-in that ended on the page is told to the conversation whose chat had its button, in
+// a turn Clio starts by herself: never to one that waited on nothing, that a mark holds or that the
+// person left. It waits for the turn that runs there, which it neither cuts nor makes way for; it is
+// taken once, for all its profile, the last end first told; and the page never shows it as a message
+// of the person's. It counts as their word: they are there.
+#[test]
+fn a_sign_in_that_ended_on_the_page_is_told_where_it_waited() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    person_channels::act(&d, &["new", "casa"]).unwrap();
+    let (run, home) = ("20261201-aaaa", "20261201-bbbb");
+    let said = [("user", "uno"), ("assistant", "dos")];
+    session(&d, run, None, None, &said);
+    session(&d, home, Some("casa"), None, &said);
+    for name in ["google-calendar", "google-drive", "gmail", "notion"] {
+        tests_parts::waits_for_sign_in(&d, name);
+    }
+    let turn_on = |name: &str| super::super::mcp_servers::set_on_by(&d, name, true, "").unwrap();
+    let ends = |name: &str| chat::signed(&d, name, vec![]);
+    let took = |key: &str| {
+        let t = chat::take(&d, key).unwrap()?;
+        assert!(t.no_words() && t.text().is_empty(), "{t:?}");
+        let names: Vec<String> = t.sign_ins().map(str::to_owned).collect();
+        chat::ended(&d, key, t, &super::super::away::Outcome::Done);
+        Some(names)
+    };
+    let one = |n: &str| Some(vec![n.to_owned()]);
+    let buttons = || {
+        let path = "/api/channels/principal/messages";
+        let page = chat::route(&d, "GET", path, "", &Value::Null).unwrap().1;
+        let all = page["items"].as_array().unwrap().clone();
+        let named = |m: &Value| m["sign_in"].as_str().map(str::to_owned);
+        all.iter().filter_map(named).collect::<Vec<_>>()
+    };
+
+    ends("notion");
+    assert_eq!((took("principal"), took("casa")), (None, None), "no button");
+
+    // Not finished: told, and its button stays. Their last words were long ago.
+    chat::sign_ins(&d, "principal", &["google-calendar".into()]);
+    assert_eq!(chat::said_in(&d, "principal"), (false, 0));
+    ends("google-calendar");
+    let (waits, word_ms) = chat::said_in(&d, "principal");
+    assert!(waits && super::super::now_ms() - word_ms < 60_000);
+    assert_eq!(buttons(), ["google-calendar"]);
+
+    // Again before that is told, by another server of its profile: one end, the last, for all.
+    turn_on("google-calendar");
+    turn_on("gmail");
+    ends("gmail");
+    assert!(buttons().is_empty());
+    let (_, ev) = page_events(&d);
+    assert_eq!((&ev["queued"], &ev["running"]), (&json!(0), &json!(false)));
+    let mut kicked = HashMap::new();
+    {
+        // Clio works in a turn of her own there: it goes on, and this waits.
+        let _works = Works::new(&d, run, "further");
+        chat::tick(&d, &mut kicked, record);
+        assert!(started(&d).is_empty());
+        assert!(!d.runs.join(run).join("person.wants").exists());
+        chat::queue(&d, "casa", "hola", "c1").unwrap();
+        chat::tick(&d, &mut kicked, record);
+        assert!(d.runs.join(run).join("person.wants").exists(), "a message");
+        drop(chat::take(&d, "casa").unwrap());
+    }
+    // A limit cut a turn there: none starts for this alone, and nothing else is kept from it.
+    let cut = d.runs.join(run).join("stopped.json");
+    std::fs::write(&cut, "{}").unwrap();
+    assert!(chat::tick(&d, &mut kicked, record) && started(&d).is_empty());
+    assert!(!chat::any_waits(&d));
+    std::fs::remove_file(cut).unwrap();
+    chat::tick(&d, &mut kicked, record);
+    assert_eq!(started(&d), ["principal"]);
+    assert_eq!(took("principal"), one("gmail"));
+    assert_eq!(took("principal"), None, "once");
+    let (_, ev) = page_events(&d);
+    assert!(!ev.to_string().contains("error"), "{ev}");
+
+    // Its button was taken away meanwhile by a page that saw it on: it had waited when it began.
+    chat::sign_ins(&d, "principal", &["notion".into()]);
+    let before = chat::waiting_on(&d, "notion");
+    assert_eq!(before, [("principal".to_owned(), run.to_owned())]);
+    turn_on("notion");
+    assert!(buttons().is_empty() && chat::waiting_on(&d, "notion").is_empty());
+    chat::signed(&d, "notion", before.clone());
+    assert_eq!(took("principal"), one("notion"));
+
+    // With the person's words it goes in their turn, whose text is theirs alone. One whose turn did
+    // not run is no message to send again.
+    chat::signed(&d, "notion", before.clone());
+    chat::queue(&d, "principal", "sigue", "c2").unwrap();
+    let t = chat::take(&d, "principal").unwrap().unwrap();
+    assert_eq!((t.text().as_str(), t.no_words()), ("sigue", false));
+    assert_eq!(t.sign_ins().collect::<Vec<_>>(), ["notion"]);
+    chat::ended(&d, "principal", t, &super::super::away::Outcome::Done);
+    chat::signed(&d, "notion", before.clone());
+    let t = chat::take(&d, "principal").unwrap().unwrap();
+    let not_run = super::super::away::Outcome::NotRun("no key".into());
+    chat::ended(&d, "principal", t, &not_run);
+    let (_, ev) = page_events(&d);
+    assert!(!ev.to_string().contains("no key"), "{ev}");
+
+    for what in ["suspect", clio_toolhost::UNJUDGED] {
+        mark(&d, run, Some(what));
+        chat::signed(&d, "notion", before.clone());
+        assert_eq!(took("principal"), None, "{what}");
+        mark(&d, run, None);
+    }
+    chat::signed(&d, "notion", before.clone());
+    assert_eq!(chat::new_session(&d, "principal", &|_| ()).0, 200);
+    chat::signed(&d, "notion", before);
+    assert_eq!(took("principal"), None, "they left that conversation");
+}
+
+// S-70: the terminal holds the conversation when a sign-in ends on the page: it hears of it as of
+// one it opened itself, with a note for the person, and never as a message of theirs.
+#[test]
+fn a_terminal_hears_a_sign_in_that_ended_on_the_page() {
+    use super::super::tui::app::{Bg, Input};
+    use super::super::tui::signed_on_page;
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    session(
+        &d,
+        "r1",
+        None,
+        None,
+        &[("user", "uno"), ("assistant", "dos")],
+    );
+    let s = super::super::chat::local::TestChat::new(d.clone(), "s1");
+    let hears = |marked: Option<&str>| {
+        chat::sign_ins(&d, "principal", &["notion".into()]);
+        chat::signed(&d, "notion", vec![]);
+        if marked.is_some() {
+            mark(&d, "r1", marked);
+        }
+        chat::queue(&d, "principal", "hola", "c1").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        signed_on_page(&d, &*s, "r1", &tx);
+        let (_, t) = chat::taken_by(&d, "r1").unwrap().unwrap();
+        assert_eq!((t.text().as_str(), t.sign_ins().count()), ("hola", 0));
+        chat::put_back(&d, "principal", t);
+        rx.try_iter()
+            .map(|i| match i {
+                Input::Bg(Bg::Acted(id, notes)) => (id, notes.concat()),
+                _ => panic!("a turn Clio starts by herself"),
+            })
+            .collect::<Vec<_>>()
+    };
+    tests_parts::waits_for_sign_in(&d, "notion");
+    let heard = hears(None);
+    assert_eq!(heard[0].0, "r1");
+    assert!(
+        heard[0].1.contains("«notion» was not finished"),
+        "{heard:?}"
+    );
+    super::super::mcp_servers::set_on_by(&d, "notion", true, "").unwrap();
+    let heard = hears(None);
+    assert!(
+        heard.len() == 1 && heard[0].1.contains("«notion»"),
+        "{heard:?}"
+    );
+    assert_eq!(hears(Some("suspect")), []);
 }
 
 // The page's Approvals read a channel's tasks, and the closed ones when asked; the person

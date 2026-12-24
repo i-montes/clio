@@ -999,8 +999,8 @@ fn go(
     if let Some(o) = asked() {
         let o = match o {
             // Not sent yet, they wait for the chat that wants the conversation.
-            Outcome::Yielded if !words.is_empty() => Outcome::Busy,
-            Outcome::Stopped(_) if !words.is_empty() => unsent(),
+            Outcome::Yielded if web => Outcome::Busy,
+            Outcome::Stopped(_) if web => unsent(),
             o => o,
         };
         return (o, 0, last);
@@ -2441,7 +2441,9 @@ fn went_on(d: &Dirs, key: &str, old: &str) -> bool {
 /// its events written for the page. A conversation another holds gives the messages back. A
 /// session over the cap when it opens, or one the model can no longer be reached from
 /// (`local::stuck`), is renewed, once a message, as the terminal renews it (`meta.previous`, the
-/// last turns carried), and the words go there; one whose marks nothing ends, clean (`place`).
+/// last turns carried), and the words go there; one whose marks nothing ends, clean (`place`). A
+/// sign-in that ended on the page (`web::chat::signed`) goes with them, or in a turn Clio starts by
+/// herself when nothing else waited, as the terminal's chat starts one.
 fn web(d: &Dirs, key: &str) -> Res<Outcome> {
     use super::chat::carry;
     use super::web::chat;
@@ -2494,6 +2496,12 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
     let mut spent = None::<String>;
     let o = loop {
         let head = super::chat::local::channel_head(d, key);
+        // How a sign-in ended is only for the conversation that waited on it, while no mark holds it.
+        let tells = (head.as_ref())
+            .is_some_and(|(run, _)| !chat::is_left(d, key, run) && !chat::marked(d, run));
+        if taken.no_words() && !tells {
+            break Ok(Outcome::Done);
+        }
         let mut clean = false;
         let (run, target, carried) = match &head {
             Some((old, reference))
@@ -2544,6 +2552,9 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
                 over.set(true);
                 // As one another holds: nothing ran in it, and nothing is said of it.
                 return Err(OPEN_ELSEWHERE.into());
+            }
+            for name in taken.sign_ins().filter(|_| tells) {
+                (o.session).signed_in(name, super::mcp_login::is_on(d, name), true);
             }
             // As a chat that opens (S-72, S-88): before the person's words go, so it counts for them.
             // Back after a flag that turned it off (before 2026-12-23), nothing is said of it.

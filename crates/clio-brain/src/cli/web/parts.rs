@@ -21,6 +21,7 @@ use super::super::{
     Res, away, mcp_client_file, mcp_login, mcp_servers, now_ms, pending, round, services,
     suggestions, tasks, vault, wakes,
 };
+use super::chat;
 
 /// What runs on a worker while the page asks how it goes: a sign-in, a round, a service's run.
 #[derive(Default)]
@@ -521,7 +522,9 @@ fn login_start(live: &Live, d: &Dirs, n: &str, pasted: bool) -> Out {
                 l.url = Some(url.to_owned());
             });
         };
+        let waited = chat::waiting_on(&d, &n);
         let done = mcp_login::from_page(&d, &n, &mut show, pasted.then_some(&answer));
+        chat::signed(&d, &n, waited);
         set(&|l| l.done = Some(done.clone()));
     });
     (200, json!({ "said": crate::tr!("arrancó", "started") }))

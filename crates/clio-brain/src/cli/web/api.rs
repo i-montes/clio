@@ -15,7 +15,9 @@ use super::super::home::{Config, Dirs};
 use super::super::setup::text::Lang;
 use super::super::tui::{self, sanitize};
 use super::super::ui::Level;
-use super::super::{connect, now_ms, pending, tasks, vault, vault_seal, words};
+use super::super::{
+    Res, channels, connect, mcp_login, now_ms, pending, tasks, vault, vault_seal, words,
+};
 use super::{chat, parts, status};
 
 /// How long the doctor's summary is shown before it is made again: it reads Clio's files and
@@ -333,7 +335,7 @@ fn reject(d: &Dirs, s: &Scrubber, id: &str) -> Out {
         .iter()
         .any(|p| p.id == id && clio_toolhost::pending::secret_of(p).is_some());
     if secret {
-        return said(s, pending::answer_secret(d, id, None).map(|n| n.1));
+        return said(s, give_secret(d, id, None));
     }
     said(
         s,
@@ -374,8 +376,27 @@ fn answer_secret(d: &Dirs, s: &Scrubber, id: &str, digest: &str, value: &SecretV
                 "nothing typed: nothing was stored"
             ),
         ),
-        Some(_) => said(s, pending::answer_secret(d, id, Some(value)).map(|n| n.1)),
+        Some(_) => said(s, give_secret(d, id, Some(value))),
     }
+}
+
+/// `pending::answer_secret`: a remote server's key is its sign-in, so a conversation that waited on
+/// it, the one that asked for this key too, hears how it went (`chat::signed`).
+fn give_secret(d: &Dirs, id: &str, value: Option<&SecretValue>) -> Res<String> {
+    let waited = pending::waiting(d)
+        .into_iter()
+        .find(|p| p.id == id)
+        .and_then(|p| {
+            let name = p.args["server"].as_str()?.to_owned();
+            let mut waited = mcp_login::waits_now(d, &name).then(|| chat::waiting_on(d, &name))?;
+            waited.extend(channels::of_run(d, &p.run).map(|(key, _)| (key, p.run)));
+            Some((waited, name))
+        });
+    let shown = pending::answer_secret(d, id, value)?.1;
+    if let Some((waited, name)) = waited {
+        chat::signed(d, &name, waited);
+    }
+    Ok(shown)
 }
 
 /// `GET /api/keys`: each connector, whether it has its key (never the key), what a key must start

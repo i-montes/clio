@@ -780,6 +780,27 @@ pub(crate) fn signed(
     }
 }
 
+/// The sign-ins the person ended on the page for conversation `run`, which `s` holds here: told as
+/// one Clio opened in this chat (`signed`). None for a conversation a mark holds.
+pub(crate) fn signed_on_page(d: &Dirs, s: &dyn Session, run: &str, tx: &Sender<Input>) {
+    use super::web::chat;
+    for name in chat::signed_here(d, run) {
+        let on = super::mcp_login::is_on(d, &name);
+        let done = if on {
+            Ok(crate::tr!(
+                "iniciaste sesión en «{}» desde la página: ya está activo",
+                "you signed in to «{}» on the page: it is on",
+                name
+            ))
+        } else {
+            Err("on the page".to_owned())
+        };
+        if !chat::marked(d, run) {
+            let _ = tx.send(Input::Bg(signed(Some((s, run)), &name, (true, on), done)));
+        }
+    }
+}
+
 /// The open Pi session, if any, and which `ChatOpen` is the current one: an open that finishes
 /// after the person left (or after a newer one started) shuts its own session down.
 #[derive(Default)]
@@ -2384,18 +2405,24 @@ impl Ctx {
             Cmd::ChatSendWeb { key, taken } => {
                 self.chat_send(taken.text(), None, Some((key, taken)))
             }
-            Cmd::WebTake { run } => self.spawn(
-                move |d, _| {
-                    use super::web::chat;
-                    // First: what the page left after it goes in the new conversation.
-                    if chat::left_here(d, &run) {
-                        return Bg::WebNew { run };
-                    }
-                    // A file that cannot be read now is looked at again in a second.
-                    Bg::WebTaken(chat::taken_by(d, &run).ok().flatten())
-                },
-                |r| r.unwrap_or(Bg::WebTaken(None)),
-            ),
+            Cmd::WebTake { run } => {
+                let session = self.current_chat_id().filter(|(_, id)| *id == run);
+                self.spawn(
+                    move |d, tx| {
+                        use super::web::chat;
+                        // First: what the page left after it goes in the new conversation.
+                        if chat::left_here(d, &run) {
+                            return Bg::WebNew { run };
+                        }
+                        if let Some((s, _)) = session {
+                            signed_on_page(d, &*s, &run, tx);
+                        }
+                        // A file that cannot be read now is looked at again in a second.
+                        Bg::WebTaken(chat::taken_by(d, &run).ok().flatten())
+                    },
+                    |r| r.unwrap_or(Bg::WebTaken(None)),
+                )
+            }
             Cmd::WebPutBack { key, taken } => super::web::chat::put_back(&self.dirs, &key, taken),
             Cmd::PageTurnEnd => {
                 if let Some((key, t, _, why)) = self.refused.lock().ok().and_then(|mut r| r.take())
