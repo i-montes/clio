@@ -123,13 +123,32 @@ const pending = {
       secret: null,
       suspect: false,
       keeps: null,
+      always: null as string | null,
       created_ms: now - 29 * min,
       expires_ms: now + 60 * min,
       digest: "d1",
       channel: "principal",
     },
+    {
+      id: "p2",
+      run: "r-demo",
+      tool: "exec",
+      class: "send",
+      reason: "Envía algo afuera",
+      what: "cd web && git push origin main",
+      rows: null,
+      secret: null,
+      suspect: false,
+      keeps: null,
+      always: "subir a main en github.com/acme/web",
+      created_ms: now - 4 * min,
+      expires_ms: now + 60 * min,
+      digest: "d2",
+      channel: "principal",
+    },
   ],
   interrupted: [{ id: "x1", line: "x1 · Corrida r-demo-2 · cortada a mitad" }],
+  learned: [{ id: "k1", what: "mirar cómo está servidor por ssh" }],
   window_hours: 1,
   yes_says: {
     clean: "Tu sí corre exactamente esto.",
@@ -407,6 +426,8 @@ function mcpAnswer(method: string, path: string, body: Record<string, unknown>):
   const answer = path.match(/^\/api\/pending\/([^/]+)\/(reject|secret)$/);
   if (path === "/api/pending/approve") {
     const done = (body.items as { id: string }[]).map(({ id }) => {
+      const what = pending.items.find((i) => i.id === id)?.always;
+      if (body.always && what) pending.learned.push({ id: `k-${id}`, what });
       const e = drop(id);
       if (e) {
         e.installed = true;
@@ -415,6 +436,10 @@ function mcpAnswer(method: string, path: string, body: Record<string, unknown>):
       return { id, said: "hecho" };
     });
     return { done, window: null };
+  }
+  if (path === "/api/learned/forget") {
+    pending.learned = pending.learned.filter((k) => k.id !== body.id);
+    return { said: "hecho" };
   }
   if (path === "/api/parts/mcp/add") {
     const e = entryOf(String(body.name));

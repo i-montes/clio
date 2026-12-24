@@ -54,6 +54,10 @@ pub struct Pending {
     /// Why it waits when its class alone would not say it (a suspect session reaching out).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// What kind of act it is (`learned`, S-95), when it is one whose yes counts and the
+    /// conversation is one where it does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<crate::learned::Kind>,
     /// Approved by the permission window of this id (`grant`), not by the person's own yes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub granted: Option<String>,
@@ -389,6 +393,7 @@ pub fn request_server_secret(
             expires_ms: now + DAY_MS,
             state: State::Waiting,
             reason: None,
+            kinds: vec![],
             granted: None,
         },
     )
@@ -436,6 +441,7 @@ pub fn request_ssh_unlock(
             expires_ms: now + DAY_MS,
             state: State::Waiting,
             reason: None,
+            kinds: vec![],
             granted: None,
         },
     )
@@ -521,6 +527,7 @@ fn set_aside_made(
         expires_ms: now + DAY_MS,
         state: State::Waiting,
         reason: Some(reason.to_owned()),
+        kinds: vec![],
         granted: None,
     };
     let p = set_aside(state, p)?;
@@ -587,6 +594,7 @@ fn approved_rule<'a>(granted: Option<&str>, rule: &'a str) -> &'a str {
         Some(g) if g.starts_with(crate::grant::BYPASS_ID) => "bypass/approved",
         Some(crate::grant::FIRST_DAY_ID) => "first-day/approved",
         Some(crate::grant::INSTALL_ID) => "install/approved",
+        Some(crate::learned::LEARNED_ID) => "learned/approved",
         Some(_) => "grant/approved",
         None => rule,
     }
@@ -971,6 +979,8 @@ pub fn reject(state: &Path, id: &str) -> Result<Pending, String> {
     claim(state, id).map_err(|_| format!("{id} was already answered"))?;
     p.state = State::Rejected;
     save(state, &p)?;
+    // S-95: a no takes back what the yeses to its kinds taught.
+    crate::learned::forget(state, &p.kinds)?;
     if matches!(
         p.class,
         Class::Memory | Class::Skill | Class::Service | Class::Mcp
@@ -1180,9 +1190,14 @@ impl ToolHost {
             expires_ms: now + DAY_MS,
             state: State::Waiting,
             reason: reason.map(str::to_owned),
+            kinds: vec![],
             granted: None,
         };
         draft.what = self.clean(shown(&draft));
+        // One with a reason of its own is asked for that reason, each time (S-95).
+        if matches!(reason, None | Some(crate::mcp::ASK_TOOL)) && self.may_learn(&draft.session) {
+            draft.kinds = self.kinds_of(&draft);
+        }
         // Under bypass the judge answers in the person's place; an act it flags is refused, and
         // one it could not read, or one of a conversation it flagged or did not read, is set
         // aside: not answered now (S-72).
@@ -1227,6 +1242,7 @@ impl ToolHost {
                 // Set aside for the person, or for the judge's later reading: nothing runs now.
                 let ran = match held {
                     Some(_) => Err(None),
+                    None if self.answers_learned(state, &p) => self.learned(req, &p, cancel),
                     None if away => Err(None),
                     None => self.granted(state, req, &p, judged, cancel),
                 };
@@ -1244,7 +1260,9 @@ impl ToolHost {
                         format!(
                             "{} (It could not run under the person's {}: {why}.)",
                             aside_text(&p),
-                            if crate::grant::Kind::Bypass.current(state).is_some() {
+                            if self.answers_learned(state, &p) {
+                                "earlier yeses"
+                            } else if crate::grant::Kind::Bypass.current(state).is_some() {
                                 "bypass"
                             } else {
                                 "permission window"
@@ -1476,6 +1494,102 @@ impl ToolHost {
         })
     }
 
+    /// S-95: the kinds of `p` as things are now (where a remote goes, what the catalog says of a
+    /// tool): none when it is not one the person's yes teaches.
+    fn kinds_of(&self, p: &Pending) -> Vec<crate::learned::Kind> {
+        let Some(h) = &self.host else {
+            return vec![];
+        };
+        match p.tool.as_str() {
+            // One in the background is asked each time.
+            "exec"
+                if matches!(p.class, Class::Send | Class::Delete)
+                    && p.args["background"] != true =>
+            {
+                crate::learned::kinds(shown(p), &h.cfg.home, &h.cfg.rules).unwrap_or_default()
+            }
+            "mcp_call" => self
+                .mcp
+                .as_ref()
+                .and_then(|m| crate::learned::tool(&m.root(), p))
+                .into_iter()
+                .collect(),
+            _ => vec![],
+        }
+    }
+
+    /// S-95: a yes in `session` teaches, and what was taught answers there: a conversation
+    /// bypass could act for (`acts_unasked`), with the judge on, and no agent service's nor any
+    /// child's.
+    fn may_learn(&self, session: &str) -> bool {
+        self.scope.is_none()
+            && self.child.is_none()
+            && self.memory.as_ref().is_some_and(|m| m.judge_on())
+            && self.acts_unasked(session)
+            && self.clean_here(session)
+    }
+
+    /// S-95: no conversation of this run is flagged and none waits to be read, as its folder says
+    /// too: a host built only to run the person's yes holds no marks of its own.
+    fn clean_here(&self, session: &str) -> bool {
+        !(self.is_unjudged(session)
+            || self.marked("suspect")
+            || self.marked(crate::late::LATE))
+    }
+
+    /// S-95: `p` ran by the person's own yes: it counts for its kinds.
+    fn teach(&self, state: &Path, p: &Pending) {
+        if p.granted.is_none()
+            && !p.kinds.is_empty()
+            && !not_run(p)
+            && let Err(e) = crate::learned::yes(state, p)
+        {
+            eprintln!("clio-toolhost: a yes was not counted: {e}");
+        }
+    }
+
+    /// S-95: every kind of `p`, just set aside, is one the person's yeses taught, and it was asked
+    /// where that answers.
+    fn answers_learned(&self, state: &Path, p: &Pending) -> bool {
+        if !crate::learned::covers(state, &p.kinds) {
+            return false;
+        }
+        // The judge may be reading what it missed at the door: its answer ends the mark.
+        self.wait_reader(&p.session);
+        self.may_learn(&p.session)
+    }
+
+    /// S-95: runs `p` by what the person's yeses taught, through the path of every yes, as the
+    /// result of the call `req` that asked for it.
+    fn learned(
+        &self,
+        req: &Request,
+        p: &Pending,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Response, Option<String>> {
+        let id = crate::learned::LEARNED_ID;
+        let (_, (ok, content, data, external)) = self
+            .approve_as(&p.id, now_ms(), Some(id), Some((req, cancel)))
+            .map_err(Some)?;
+        let rule = approved_rule(Some(id), "");
+        if p.tool == "mcp_call" && external {
+            return Ok(self.mcp_outside(req, ok, rule, &content, &p.what));
+        }
+        Ok(Response {
+            id: req.id.clone(),
+            ok,
+            content,
+            data,
+            decision: DecisionOut {
+                outcome: "allow".into(),
+                rule: rule.into(),
+                reason: "the person said yes to this kind of act before, and asked not to be asked again".into(),
+            },
+            tainted: self.is_tainted(&req.session),
+            external,
+        })
+    }
+
     /// Bypass or a window may act for `session` at all: never in a review, a round or a child
     /// (S-73), nor in a session the judge flagged or did not answer for (S-72).
     pub(crate) fn acts_unasked(&self, session: &str) -> bool {
@@ -1606,6 +1720,19 @@ impl ToolHost {
                 "{id} changed after it was set aside: it does not run"
             ));
         }
+        // S-95: its kinds are read again now, just before it runs: where a remote goes may have
+        // changed since. A learned kind answers only the same ones; the person's yes counts only
+        // for them, and in a conversation that is still clean.
+        if granted.as_deref().is_none_or(|g| g == crate::learned::LEARNED_ID) {
+            let same = !p.kinds.is_empty() && self.kinds_of(&p) == p.kinds;
+            if granted.is_none() {
+                if !same || !self.clean_here(&p.session) {
+                    p.kinds.clear();
+                }
+            } else if !same || !crate::learned::covers(state, &p.kinds) {
+                return Err(format!("{id} is not of a kind the person taught"));
+            }
+        }
         // An MCP call: the exact server, tool and arguments shown, through the session's client.
         if p.tool == "mcp_call" {
             claim(state, id).map_err(|_| format!("{id} already ran"))?;
@@ -1638,6 +1765,7 @@ impl ToolHost {
             };
             p.granted = granted;
             save(state, &p)?;
+            self.teach(state, &p);
             return Ok((p, ran));
         }
         if p.tool == "exec" {
@@ -1696,6 +1824,7 @@ impl ToolHost {
         };
         p.granted = granted;
         save(state, &p)?;
+        self.teach(state, &p);
         Ok((p, ran))
     }
 
@@ -1768,6 +1897,7 @@ impl ToolHost {
             expires_ms: now + DAY_MS,
             state: State::Waiting,
             reason: None,
+            kinds: vec![],
             granted: None,
         };
         let content = match set_aside(&cfg.state, draft) {
@@ -1815,6 +1945,7 @@ fn tests_item_at(session: &str, n: usize, now: i64) -> Pending {
         expires_ms: now + DAY_MS,
         state: State::Waiting,
         reason: None,
+        kinds: vec![],
         granted: None,
     }
 }
@@ -1848,6 +1979,7 @@ mod tests {
             expires_ms: 1,
             state: State::Waiting,
             reason: None,
+            kinds: vec![],
             granted: None,
         };
         assert_eq!(run_args(&p)["timeout"], MAX_TIMEOUT_SECS);

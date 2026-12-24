@@ -331,6 +331,7 @@ fn tell(
         expires_ms: r.at_ms,
         state: State::Waiting,
         reason: None,
+        kinds: vec![],
         granted: None,
     };
     for kind in [grant::Kind::Window, grant::Kind::Bypass] {

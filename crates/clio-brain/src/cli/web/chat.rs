@@ -340,6 +340,15 @@ pub(crate) fn approved(d: &Dirs, p: &clio_toolhost::pending::Pending) {
     }
 }
 
+/// The person's yes on the page ran `p`: what it taught (S-95), one line in the chat it came from.
+pub(crate) fn taught(d: &Dirs, p: &clio_toolhost::pending::Pending, always: bool) {
+    if let Some(line) = super::super::learned::after(d, p, always)
+        && let Some((key, _)) = person_channels::of_run(d, &p.run)
+    {
+        push(d, &key, json!({"kind": "note", "text": line}));
+    }
+}
+
 /// Whether a mark of the judge holds conversation `run`: nothing of a sign-in goes on in it (S-70).
 pub(crate) fn marked(d: &Dirs, run: &str) -> bool {
     pending::suspect_run(d, run) || pending::unjudged_run(d, run)

@@ -232,6 +232,7 @@ pub(super) fn block_ask(args: serde_json::Value, suspect: bool) -> super::ask::B
         expires_ms: 1,
         state: clio_toolhost::pending::State::Waiting,
         reason: None,
+        kinds: vec![],
         granted: None,
     };
     super::ask::BlockAsk::new(&p, suspect).unwrap()
@@ -263,6 +264,7 @@ pub(super) fn skill_ask(
         expires_ms: 1,
         state: clio_toolhost::pending::State::Waiting,
         reason: Some(reason.into()),
+        kinds: vec![],
         granted: None,
     };
     super::ask::BlockAsk::new(&p, suspect).unwrap()
@@ -297,6 +299,7 @@ pub(super) fn service_ask(
         expires_ms: 1,
         state: clio_toolhost::pending::State::Waiting,
         reason: Some("a service always waits for your approval".into()),
+        kinds: vec![],
         granted: None,
     };
     super::ask::BlockAsk::new(&p, suspect).unwrap()
@@ -1047,6 +1050,7 @@ pub(super) fn mcp_ask() -> super::ask::BlockAsk {
         expires_ms: 1,
         state: clio_toolhost::pending::State::Waiting,
         reason: Some("the person asked for GitHub's tools".into()),
+        kinds: vec![],
         granted: None,
     };
     super::ask::BlockAsk::new(&p, false).unwrap()
@@ -1362,6 +1366,7 @@ pub(super) fn manage_item(
         expires_ms: 1,
         state: clio_toolhost::pending::State::Waiting,
         reason: reason.map(str::to_owned),
+        kinds: vec![],
         granted: None,
     }
 }

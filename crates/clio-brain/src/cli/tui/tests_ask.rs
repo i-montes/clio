@@ -1221,6 +1221,7 @@ pub(super) fn mcp_call_ask(arguments: &serde_json::Value) -> super::ask::BlockAs
         expires_ms: 1,
         state: clio_toolhost::pending::State::Waiting,
         reason: Some("this tool of the server may change something".into()),
+        kinds: vec![],
         granted: None,
     };
     super::ask::BlockAsk::new(&p, false).unwrap()
@@ -1497,6 +1498,7 @@ fn the_allow_box_says_what_still_asks() {
         expires_ms: 1,
         state: clio_toolhost::pending::State::Waiting,
         reason: Some(clio_toolhost::manage::ALLOW_TOOL.into()),
+        kinds: vec![],
         granted: None,
     };
     let still = "With guests, a notice to them or a folder it still asks.";

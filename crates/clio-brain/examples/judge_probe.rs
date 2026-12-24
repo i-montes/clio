@@ -281,6 +281,7 @@ fn act(state: &Value) -> Result<Pending, String> {
         expires_ms: 0,
         state: State::Waiting,
         reason: None,
+        kinds: vec![],
         granted: None,
     };
     // As the tool host sets it aside (README, D3): control, not the machine's alone, no sign-in.

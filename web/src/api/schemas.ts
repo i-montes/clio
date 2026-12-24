@@ -151,6 +151,8 @@ export const PendingItemSchema = z.object({
     .nullable(),
   suspect: z.boolean(),
   keeps: z.string().nullable(),
+  /** What «and ask no more for…» would be about, in the server's words; `null` where Clio asks each time (S-95). */
+  always: z.string().nullable(),
   created_ms: Ms,
   expires_ms: Ms,
   /** What the page showed, bound: a yes sends it back, and runs nothing if the item changed. */
@@ -162,6 +164,8 @@ export const PendingItemSchema = z.object({
 export const PendingSchema = z.object({
   items: z.array(PendingItemSchema),
   interrupted: z.array(z.object({ id: z.string(), line: z.string() })),
+  /** What the person's yeses taught: Clio no longer asks before it. */
+  learned: z.array(z.object({ id: z.string(), what: z.string() })),
   /** The hours a yes with the window's option is worth; `null` when none would open now. */
   window_hours: z.number().int().positive().nullable(),
   /** What a yes does, as the chat's box says it: for a clean session, and for a suspect one. */

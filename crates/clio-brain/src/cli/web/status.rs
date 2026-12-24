@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::super::home::{Config, Dirs, Mode};
 use super::super::tui::ask::{BlockAsk, Part};
 use super::super::tui::{approvals, panel, sanitize};
-use super::super::{now_ms, pending, round, runs};
+use super::super::{learned, now_ms, pending, round, runs};
 
 /// The newest entries of the action log the page gets: the filters work on these.
 const ACTIONS: usize = 500;
@@ -29,6 +29,7 @@ fn clean(s: &Scrubber, text: &str) -> String {
 /// leaves it to the person. Never its stored arguments as they are.
 pub(crate) fn pending_list(d: &Dirs) -> Value {
     let s = Scrubber::default();
+    let judge = pending::judge_on(d);
     let items: Vec<Value> = pending::waiting(d)
         .into_iter()
         .map(|p| {
@@ -65,6 +66,9 @@ pub(crate) fn pending_list(d: &Dirs) -> Value {
                 "secret": secret,
                 "suspect": suspect,
                 "keeps": keeps.map(|k| clean(&s, &k)),
+                // S-95: what «and ask no more for…» would be about, where the yes counts.
+                "always": (judge && !suspect && !p.kinds.is_empty())
+                    .then(|| clean(&s, &learned::say_all(&p.kinds))),
                 "created_ms": p.created_ms,
                 "expires_ms": p.expires_ms,
             });
@@ -82,12 +86,15 @@ pub(crate) fn pending_list(d: &Dirs) -> Value {
         .collect();
     // The window's option, where a yes would open one now, and what a yes does, as the chat says.
     let hours = pending::grant_hours(d);
-    let judge = pending::judge_on(d);
     let open = hours > 0 && judge && pending::bypass_now(d).is_none();
     let says = |suspect| clean(&s, &approvals::yes_says(hours, (suspect, !judge)));
     json!({
         "items": items,
         "interrupted": cut,
+        "learned": clio_toolhost::learned::list(&pending::state(d))
+            .iter()
+            .map(|k| json!({ "id": k.id(), "what": clean(&s, &learned::say(k)) }))
+            .collect::<Vec<_>>(),
         "window_hours": open.then_some(hours),
         "yes_says": { "clean": says(false), "suspect": says(true) },
     })
