@@ -7,6 +7,19 @@ export function when(ms: number): string {
     : `${d.toLocaleDateString([], { day: "numeric", month: "short" })} ${time}`;
 }
 
+/** The hour of a message, as a phone's chat writes it: `9:05`, `2:18 p. m.`. */
+export const hour = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+
+/** The day of `ms` in the browser's zone: `words`' today or yesterday, or the date in `lang`. */
+export function dayOf(ms: number, words: { today: string; yesterday: string }, lang: string, now = new Date()): string {
+  const d = new Date(ms);
+  if (d.toDateString() === now.toDateString()) return words.today;
+  const before = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (d.toDateString() === before.toDateString()) return words.yesterday;
+  const year = d.getFullYear() === now.getFullYear() ? undefined : "numeric";
+  return d.toLocaleDateString(lang, { day: "numeric", month: "long", year });
+}
+
 /** Micro-USD as dollars. */
 export const usd = (micro: number) => `$${(micro / 1_000_000).toFixed(micro && micro < 10_000 ? 4 : 2)}`;
 

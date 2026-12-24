@@ -1,53 +1,43 @@
-import type { ChatEvent, Msg } from "../api/contract";
+import type { ChatEvent, Events, Msg } from "../api/contract";
 
 /**
  * A line the page draws before the history has it: the person's message while it goes (its
- * `client_id`, and the `turn` that took it once a `turn_start` says so, or the `turn_start`'s own
- * words when the terminal or another device sent them), and the running turn's text, tools, cards
- * and notes.
+ * `client_id`, whether it `waits` in the channel's line, and the `turn` that took it once a
+ * `turn_start` says so, or the `turn_start`'s own words when the terminal or another device sent
+ * them), and the running turn's cards and notes.
  */
 export type Item = Omit<Msg, "role"> & {
   role: Msg["role"] | "note";
   client_id?: string;
+  waits?: boolean;
   turn?: number;
+  failed?: boolean;
 };
 
 const has = (ids: ChatEvent["client_ids"], m: Item) => !!m.client_id && !!ids?.includes(m.client_id);
 
 /**
- * The channel's events on top of what is drawn. `text_delta` joins the turn's last Clio line;
- * `error` marks the messages it carried as not sent. On `turn_end` the caller has read the
- * history again, so the turn's lines go, and so do its messages, unless they failed or wait again.
+ * The channel's events on top of what is drawn. A turn draws no text nor tool as it works: only the
+ * messages it took (`turn`), its cards and its notes. `error` marks the messages it carried as not
+ * sent. On `turn_end` the caller has read the history again, with its answer, so the turn's lines
+ * go, and so do its messages, unless they failed or wait again.
  */
 export function apply(items: Item[], events: ChatEvent[]): Item[] {
   let out = [...items];
   for (const e of events) {
     const id = `live:${e.seq}`;
     const ts = e.at_ms ?? Date.now();
-    const last = out[out.length - 1];
     switch (e.kind) {
       case "turn_start":
         // A new turn: what the last one said went wrong is done with.
         out = out
           .filter((m) => m.role !== "note" && !(m.role === "person" && m.failed))
-          .map((m) => (has(e.client_ids, m) ? { ...m, turn: e.turn ?? undefined } : m));
+          // Its hour is the turn's, as the history will have it.
+          .map((m) => (has(e.client_ids, m) ? { ...m, turn: e.turn ?? undefined, ts } : m));
         // Words this page did not send (the terminal's, another device's): drawn from the event, with
         // their id, so what comes next (it waits again, it did not run) finds them.
         if (e.text && !out.some((m) => has(e.client_ids, m)))
           out.push({ id, role: "person", text: e.text, ts, turn: e.turn ?? undefined, client_id: e.client_ids?.[0] });
-        break;
-      case "text_delta":
-        if (last?.role === "clio" && last.id.startsWith("live:")) {
-          out[out.length - 1] = { ...last, text: (last.text ?? "") + (e.text ?? "") };
-        } else out.push({ id, role: "clio", text: e.text ?? "", ts });
-        break;
-      case "tool":
-        if (e.state !== "end") out.push({ id, role: "tool", text: e.name ?? "", ts });
-        else if (e.error) {
-          const n = out.findLastIndex((m) => m.role === "tool" && m.text === e.name);
-          const hit = out[n];
-          if (hit) out[n] = { ...hit, failed: true };
-        }
         break;
       case "card":
         if (e.pending_id) out.push({ id, role: "card", card: { pending_id: e.pending_id }, ts });
@@ -79,6 +69,53 @@ export function current(events: ChatEvent[]): ChatEvent[] {
     if (e.kind === "turn_end") start = n + 1;
   });
   return events.slice(start);
+}
+
+/** Whether the history is to be read before `r`, the events after `after`, is drawn: a turn ended,
+ * or some events are missing: old ones were cut, or the page had seen none (0), and then the server
+ * gives only the turn running now. On a first read (`null`), only a turn that ended just before it,
+ * maybe after the history was read, which left it out while it ran. */
+export function ended(r: Events, after: number | null, now = Date.now()): boolean {
+  const last = r.events.at(-1);
+  if (after === null) return last?.kind === "turn_end" && now - (last.at_ms ?? 0) < 10_000;
+  return r.gap || (!after && !!last) || r.events.some((e) => e.kind === "turn_end");
+}
+
+/** What is drawn past the history once `r` is read. Of a first read, or with some events missing,
+ * only a turn still running is drawn from its events. */
+export function advance(items: Item[], r: Events, after: number | null): Item[] {
+  if (!r.gap && after) return inLine(apply(items, r.events), r.waiting ?? []);
+  const now = r.running ? current(r.events) : [];
+  const turn = now.find((e) => e.kind === "turn_start")?.turn;
+  const mine = items.filter((m) => m.role === "person" && (m.failed || m.turn === undefined || m.turn === turn));
+  return inLine(apply(mine, now), r.waiting ?? []);
+}
+
+/** The messages that wait, after all the rest and as the server has them: one sent from another
+ * tab, or before the page was opened again, is drawn too; one that left the line with no turn (it
+ * was stopped) goes; one still on its way to the server stays last. */
+function inLine(items: Item[], waiting: NonNullable<Events["waiting"]>): Item[] {
+  const goes = (m: Item) => !!m.client_id && !m.failed && m.turn === undefined;
+  const line = waiting.flatMap((w): Item[] => {
+    const m = items.find((x) => x.client_id === w.client_id);
+    if (!m) return [{ id: `wait:${w.client_id}`, role: "person", text: w.text, ts: w.at_ms, client_id: w.client_id, waits: true }];
+    return goes(m) ? [m.waits ? m : { ...m, waits: true }] : [];
+  });
+  const sending = items.filter((m) => goes(m) && !m.waits && !line.some((x) => x.client_id === m.client_id));
+  return [...items.filter((m) => !goes(m)), ...line, ...sending];
+}
+
+/** The ids of the messages that open a day: the first of each, in the browser's zone. */
+export function openDays(items: Item[]): Set<string> {
+  const ids = new Set<string>();
+  let day = 0;
+  for (const m of items) {
+    const at = m.ts && (m.role === "person" || m.role === "clio") ? new Date(m.ts).setHours(0, 0, 0, 0) : 0;
+    if (at <= day) continue;
+    day = at;
+    ids.add(m.id);
+  }
+  return ids;
 }
 
 /** The person's message as its words and the names of the files it carries (`[File: <path>]`, each

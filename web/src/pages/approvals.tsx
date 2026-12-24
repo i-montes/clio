@@ -272,16 +272,19 @@ function SecretForm({ item }: { item: PendingItem }) {
 
 /**
  * An item whole, as the chat's box shows it, and its answers: Aprobar, «Sí, y N h» (where a window
- * would open) and Rechazar. A yes sends back the digest of what is shown here (S-36).
+ * would open) and Rechazar. A yes sends back the digest of what is shown here (S-36). `code`: its
+ * id, for `clio approve <id>`; the chat shows none.
  */
 export function PendingBody({
   item,
   hours,
   rowsClass,
+  code = true,
 }: {
   item: PendingItem;
   hours: number | null;
   rowsClass?: string;
+  code?: boolean;
 }) {
   const t = useT();
   const w = t.web.ap;
@@ -326,7 +329,8 @@ export function PendingBody({
         <>
           <Rows item={item} className={rowsClass} />
           <p className="text-xs text-muted-foreground">
-            {t.web.exact} · {item.id} · {fill(a.expires, { time: when(item.expires_ms) })}
+            {t.web.exact} · {code && `${item.id} · `}
+            {fill(a.expires, { time: when(item.expires_ms) })}
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <button
