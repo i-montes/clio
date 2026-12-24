@@ -51,6 +51,8 @@ export function apply(items: Item[], events: ChatEvent[]): Item[] {
         break;
       case "card":
         if (e.pending_id) out.push({ id, role: "card", card: { pending_id: e.pending_id }, ts });
+        // Once a turn: the yes to it on the page and the turn it came in may both say it.
+        else if (e.sign_in && !out.some((m) => m.sign_in === e.sign_in)) out.push({ id, role: "card", sign_in: e.sign_in, ts });
         break;
       case "note":
         out.push({ id, role: "note", text: e.text ?? "", ts });

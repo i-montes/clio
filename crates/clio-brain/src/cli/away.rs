@@ -227,6 +227,8 @@ struct Ctx<'a> {
     /// The page's turn (`web`): each event of its turns, and each turn's end, for the page.
     sink: Option<&'a dyn Fn(&Event)>,
     turned: Option<&'a Turned<'a>>,
+    /// The same, once what bypass answers was done (`act`): the sign-ins it left due.
+    acted: Option<&'a Turned<'a>>,
     /// The page's turn: keeps that its words go to the model now, right before they do; whether
     /// they may.
     sending: Option<&'a dyn Fn() -> bool>,
@@ -724,6 +726,7 @@ pub fn run(
             chain,
             sink: None,
             turned: None,
+            acted: None,
             sending: None,
         },
     )
@@ -1089,6 +1092,9 @@ fn go(
             break Outcome::Stopped(format!("a limit cut her turn: {}", stop.name()));
         }
         owed |= act(d, s);
+        if let Some(f) = c.acted {
+            f(s);
+        }
         let open = list.iter().any(|(st, _)| *st != todo::Status::Done);
         let next = onward::next(&sum, open, false);
         if next.is_none() && !owed {
@@ -2573,6 +2579,7 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
                 chain: None,
                 sink: Some(&sink),
                 turned: Some(&turned),
+                acted: Some(&|s: &dyn Session| chat::sign_ins(d, key, &s.sign_ins_due())),
                 sending: Some(&sending),
             },
         );

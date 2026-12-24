@@ -68,6 +68,20 @@ test("a turn's deltas join its last Clio line; tools, cards and notes are lines 
   assert.equal(out[4]?.card?.pending_id, "p1");
 });
 
+test("a sign-in due is a card of its own, and the history's once its turn ends", () => {
+  const due: ChatEvent[] = [
+    { seq: 1, kind: "turn_start", turn: 1, client_ids: ["a"] },
+    { seq: 2, kind: "card", sign_in: "gmail-trabajo" },
+    { seq: 3, kind: "card", sign_in: "gmail-trabajo" },
+  ];
+  const out = apply([mine("a")], due);
+  assert.equal(out.length, 2);
+  assert.equal(out[1]?.role, "card");
+  assert.equal(out[1]?.sign_in, "gmail-trabajo");
+  assert.equal(out[1]?.card, undefined);
+  assert.deepEqual(apply(out, [{ seq: 4, kind: "turn_end", turn: 1, outcome: "done" }]), []);
+});
+
 test("turn_end drops the turn's lines and messages (the history has them) but keeps what still waits", () => {
   const out = apply(
     [mine("a"), mine("b", "luego")],
@@ -194,6 +208,18 @@ test("the mock connects a server: its proposal, the yes to it, and its sign-in",
     assert.equal(error === null, address === back);
     assert.equal(await needs(), address === back ? null : "sign_in");
   }
+});
+
+test("the mock takes the file of the Google client: then its connections only need their sign-in", async () => {
+  const google = async () => {
+    const { servers, catalog } = McpListSchema.parse(await get("/api/parts/mcp"));
+    return [servers, catalog].map((l) => l.find((x) => x.name === "gmail")?.needs);
+  };
+  const path = "/api/parts/mcp/client";
+  assert.equal((await post(path, { file: "" })).kind, "client-file");
+  assert.deepEqual(await google(), ["chat", "chat"]);
+  await post(path, { file: "{}" });
+  assert.deepEqual(await google(), ["sign_in", "sign_in"]);
 });
 
 test("a message sent through the mock streams its turn and ends in the messages", async () => {

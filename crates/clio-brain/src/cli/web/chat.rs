@@ -12,7 +12,7 @@
 //! turn; every turn of the terminal writes the same events (`begin`, `push`, `ended`), and a
 //! terminal that opens the channel while the page's turn runs shows it as it goes (`follow`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -34,7 +34,7 @@ use super::super::chat::local::{SUMMARY_AFTER_PROMPTS, channel_head, closer_aliv
 use super::super::home::Dirs;
 use super::super::tui::chat::{content_text, new_session_note};
 use super::super::tui::sanitize;
-use super::super::{Res, away, channels as person_channels, now_ms, pending, words};
+use super::super::{Res, away, channels as person_channels, mcp_login, now_ms, pending, words};
 use super::files;
 
 /// The most one message may hold, in bytes.
@@ -53,6 +53,8 @@ const KEEP_EVENTS: usize = 1000;
 /// Turns one page of history gives, by default and at most.
 const TURNS: usize = 20;
 const MAX_TURNS: usize = 40;
+/// How long a sign-in's button stays in a chat: what an approval waits.
+const SIGN_IN_KEPT_MS: i64 = 24 * 3600 * 1000;
 /// How long `tick` waits before it starts a turn again for the same message (its process takes the
 /// queue at once; one that has not yet is starting, and one that gave it back found it held).
 pub(crate) const KICK_AGAIN: Duration = Duration::from_secs(15);
@@ -124,6 +126,10 @@ struct State {
     /// by run: whoever runs the channel's next turn opens the one after it.
     #[serde(default)]
     left: Vec<String>,
+    /// The remote servers whose sign-in Clio would open at a terminal, by name, and since when: the
+    /// page shows a button for each (`sign_ins`).
+    #[serde(default)]
+    sign_ins: BTreeMap<String, i64>,
 }
 
 /// A turn that took messages and has not ended.
@@ -270,6 +276,47 @@ fn append(s: &mut State, mut ev: Value) {
 pub(crate) fn push(d: &Dirs, key: &str, ev: Value) {
     if let Err(e) = with_state(d, key, |s| append(s, ev)) {
         eprintln!("clio: the page's event was lost: {e}");
+    }
+}
+
+/// The sign-ins due in channel `key`'s conversation (`Session::sign_ins_due`): its messages end with
+/// a button for each until it is signed in (`messages`). Never an address: the page's own dialog
+/// starts the sign-in once the person presses it.
+pub(crate) fn sign_ins(d: &Dirs, key: &str, names: &[String]) {
+    if names.is_empty() {
+        return;
+    }
+    let r = with_state(d, key, |s| {
+        for n in names {
+            s.sign_ins.insert(n.clone(), now_ms());
+        }
+        if s.open == 0 {
+            // No turn runs to show it: every page open on the channel reads its messages again.
+            return append(s, json!({"kind": "turn_end", "turn": null}));
+        }
+        for n in names {
+            append(s, json!({"kind": "card", "sign_in": n}));
+        }
+    });
+    if let Err(e) = r {
+        eprintln!("clio: the page's sign-in button was lost: {e}");
+    }
+}
+
+/// The person approved `p` on the page: the sign-in its server waits for now, a button in the chat
+/// it came from. Nothing for a conversation a marked text holds, nor one a terminal has open, which
+/// opens it there itself (`HostSide::sign_ins_due`, `outside_news`).
+pub(crate) fn approved(d: &Dirs, p: &clio_toolhost::pending::Pending) {
+    let Some((name, _)) = super::super::chat::local::sign_in_of(p) else {
+        return;
+    };
+    if mcp_login::can_start(d, &name)
+        && !pending::suspect_run(d, &p.run)
+        && !pending::unjudged_run(d, &p.run)
+        && (!held(d, &p.run) || away::working_in(d, &p.run).is_some())
+        && let Some((key, _)) = person_channels::of_run(d, &p.run)
+    {
+        sign_ins(d, &key, &[name]);
     }
 }
 
@@ -864,6 +911,7 @@ pub(super) fn new_session(d: &Dirs, key: &str, hand: &dyn Fn(&str)) -> Out {
             return Some(false);
         }
         s.left = std::iter::once(run.clone()).chain(new).collect();
+        s.sign_ins.clear();
         // The end of no turn: every page open on the channel reads its messages again, with the line
         // under them.
         append(s, json!({"kind": "turn_end", "turn": null}));
@@ -1271,7 +1319,8 @@ fn messages(d: &Dirs, key: &str, query: &str) -> Out {
         (at, before) = (at + 1, None);
     }
     // The turn running now is drawn from its events, whole: what Pi wrote of it, not twice.
-    if let Some(began) = running_since(d, key) {
+    let began = running_since(d, key);
+    if let Some(began) = began {
         items.retain(|m| m["ts"].as_i64().is_none_or(|t| t < began));
     }
     if param(query, "before").is_none() {
@@ -1285,7 +1334,23 @@ fn messages(d: &Dirs, key: &str, query: &str) -> Out {
                         "card": {"pending_id": p.id}})
                 }),
         );
-        let _ = with_state(d, key, |s| s.read_ms = now_ms());
+        let due = with_state(d, key, |s| {
+            s.read_ms = now_ms();
+            // Signed in, or as old as an approval gets: its button goes for good.
+            s.sign_ins
+                .retain(|n, at| s.read_ms - *at < SIGN_IN_KEPT_MS && mcp_login::waits_now(d, n));
+            s.sign_ins.clone()
+        })
+        .unwrap_or_default();
+        // The running turn's come with its events; one that waits no more has no button.
+        let names = due
+            .iter()
+            .filter(|(n, at)| began.is_none_or(|b| **at < b) && mcp_login::can_start(d, n))
+            .map(|(n, _)| n.clone())
+            .collect();
+        items.extend(mcp_login::one_per_profile(d, names).iter().map(
+            |n| json!({"id": format!("signin:{n}"), "role": "card", "ts": due[n], "sign_in": n}),
+        ));
         if let Some((run, _)) = chain.first().filter(|(run, _)| is_left(d, key, run)) {
             items.push(json!({"id": format!("new:{run}"), "role": "separator",
                 "text": new_session_note()}));

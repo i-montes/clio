@@ -1825,6 +1825,12 @@ impl HostSide {
         }
     }
 
+    /// The person is still at the conversation of `channel` while Clio goes on by herself.
+    fn person_here(&self, channel: &str) -> bool {
+        let said = crate::cli::web::chat::said_in(&self.dirs, channel);
+        still_here(self.own.load(Ordering::SeqCst), said, crate::cli::now_ms())
+    }
+
     /// What `away.keeps` names, while the turns are Clio's own (and what her subagents are handed).
     fn keeps_now(&self) -> Option<&[String]> {
         self.own
@@ -2093,7 +2099,7 @@ impl HostSide {
         let marked =
             suspect || pending::suspect_run(d, &self.run) || pending::unjudged_run(d, &self.run);
         let (open, again) = locked(&self.sign_ins).due(
-            |n| !marked && crate::cli::mcp_login::waits_now(d, n),
+            |n| !marked && crate::cli::mcp_login::can_start(d, n),
             |n| crate::cli::mcp_login::key_box_open(d, n),
         );
         locked(&self.notes).extend(
@@ -2569,6 +2575,16 @@ fn service_note(name: &str, id: &str, by: Option<&str>) -> String {
     }
 }
 
+/// How long after their last words the person is taken to be still looking at the chat: about what
+/// one waits for an answer; past it they come back to it, and are told what was left to them.
+const HERE_MS: i64 = 10 * 60 * 1000;
+
+/// Whether the person is there in a turn Clio starts by herself: it follows their words (not `own`:
+/// a wake, a round, an away run), and those are recent or more of them wait (`chat::said_in`).
+fn still_here(own: bool, (waits, word_ms): (bool, i64), now: i64) -> bool {
+    !own && (waits || now - word_ms <= HERE_MS)
+}
+
 /// Whether the person answered something among these lines (a box, `clio approve`), not only
 /// bypass or a window: then the turn goes with their answers (`own_ask`).
 fn by_person<'a>(mut lines: impl Iterator<Item = &'a String>) -> bool {
@@ -2749,7 +2765,7 @@ impl Session for TestChat {
 }
 
 /// The remote server pending item `p` adds (`false`) or asks Clio to sign in to (`true`).
-fn sign_in_of(p: &Pending) -> Option<(String, bool)> {
+pub(crate) fn sign_in_of(p: &Pending) -> Option<(String, bool)> {
     let name = p.args["name"].as_str()?.to_owned();
     if p.tool == "mcp_manage" {
         return (p.args["action"] == "sign-in").then_some((name, true));
@@ -3002,6 +3018,15 @@ impl Session for ChatSession {
             self.host
                 .as_ref()
                 .is_some_and(|h| h.bypass_acts(self.suspect(), self.round)),
+        );
+        self.pre.set_here(
+            text.is_empty()
+                && !self.round
+                && !self.pre.presenting()
+                && self
+                    .host
+                    .as_ref()
+                    .is_some_and(|h| person || h.person_here(&self.channel)),
         );
         // The turn's mark stays while it runs (a turn a reboot cut is resumed from it) and goes
         // when this returns, unless the process is leaving by a signal. Best effort: no mark
@@ -4197,6 +4222,24 @@ pub(crate) mod tests {
         assert!(!may_go_on(false, false, 3, 0, true, true), "a sign-in");
         assert!(!may_go_on(false, true, 0, 0, false, true), "flagged");
         assert!(!may_go_on(true, false, 0, 0, false, true), "a round");
+    }
+
+    // The person is there in a turn of Clio's while it follows words of theirs from a moment ago, or
+    // more of them wait; not once those are old (a long job), nor in a turn a wake, a round or an
+    // away run started, however recent they are.
+    #[test]
+    fn the_person_is_there_only_right_after_their_words() {
+        let now = 1_000 * HERE_MS;
+        let wrote = |ago: i64| (false, now - ago);
+        assert!(still_here(false, wrote(5_000), now));
+        assert!(
+            still_here(false, (true, now - 9 * HERE_MS), now),
+            "more waits"
+        );
+        assert!(!still_here(false, wrote(HERE_MS + 1), now), "a long job");
+        assert!(!still_here(false, (false, 0), now), "no words known");
+        assert!(!still_here(true, wrote(5_000), now), "a wake");
+        assert!(!still_here(true, (true, now), now), "an away run");
     }
 
     // S-05, S-55 (attack-83): the runtime starts an onward turn only when nothing of this

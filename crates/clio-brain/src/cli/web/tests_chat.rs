@@ -1290,6 +1290,95 @@ fn the_history_crosses_the_channels_sessions_and_ends_with_its_cards() {
     );
 }
 
+// S-70: a sign-in due in a page's conversation is a button there: said by an event while its turn
+// runs, then at the end of the channel's messages until the server waits no more, signed in or
+// turned off, or the person begins a new conversation. One the person approved on the page is too,
+// but for a conversation with a marked text and one a terminal has open, which opens it itself; one
+// that can only fail (Google's with no client) never is.
+#[test]
+fn a_sign_in_due_is_a_button_in_the_pages_chat() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    let run = "20261201-aaaa";
+    let said = [("user", "uno"), ("assistant", "dos")];
+    session(&d, run, None, None, &said);
+    for name in ["notion", "linear", "gmail"] {
+        tests_parts::waits_for_sign_in(&d, name);
+    }
+    let buttons = || -> Vec<String> {
+        let path = "/api/channels/principal/messages";
+        let page = chat::route(&d, "GET", path, "", &Value::Null).unwrap().1;
+        let items = page["items"].as_array().unwrap().clone();
+        let named = |m: &Value| m["sign_in"].as_str().map(str::to_owned);
+        items.iter().filter_map(named).collect()
+    };
+    let events = |after: u64| {
+        let query = format!("after={after}");
+        let path = "/api/channels/principal/events";
+        chat::route(&d, "GET", path, &query, &Value::Null)
+            .unwrap()
+            .1["events"]
+            .clone()
+    };
+    let turn = chat::begin(&d, "principal", "conecta mi Notion").unwrap();
+    let lock = std::fs::File::create(d.runs.join(run).join("session.lock")).unwrap();
+    assert!(lock_now(&lock));
+    chat::sign_ins(&d, "principal", &["notion".into()]);
+    let said = events(0);
+    assert_eq!(said[1]["kind"], "card", "{said}");
+    assert_eq!(said[1]["sign_in"], "notion", "{said}");
+    assert!(buttons().is_empty(), "the running turn's is in its events");
+    let of = |name: &str| -> clio_toolhost::pending::Pending {
+        serde_json::from_value(json!({"id": "a1", "class": "mcp", "tool": "mcp_manage",
+            "args": {"name": name, "action": "sign-in"}, "hash": "h", "what": name, "run": run,
+            "session": "s1", "created_ms": 0, "expires_ms": 0, "state": "waiting"}))
+        .unwrap()
+    };
+    chat::approved(&d, &of("linear"));
+    assert_eq!(events(2), json!([]), "a terminal has it open");
+    drop(lock);
+    chat::ended(&d, "principal", turn, &super::super::away::Outcome::Done);
+    assert_eq!(buttons(), ["notion"]);
+
+    let taint = d.runs.join(run).join("toolhost");
+    std::fs::create_dir_all(&taint).unwrap();
+    std::fs::write(taint.join("tainted.json"), r#"{"s1":"suspect"}"#).unwrap();
+    chat::approved(&d, &of("linear"));
+    assert_eq!(buttons(), ["notion"], "a marked conversation");
+    std::fs::remove_file(taint.join("tainted.json")).unwrap();
+    chat::approved(&d, &of("linear"));
+    let said = events(3);
+    assert_eq!(said[0]["kind"], "turn_end", "every page reads it again");
+    assert_eq!(buttons(), ["linear", "notion"]);
+
+    let keep = |name: &str, off: &str| {
+        super::super::mcp_servers::set_on_by(&d, name, false, off).unwrap();
+    };
+    keep("notion", super::super::skills::OFF_BY_PERSON);
+    assert_eq!(buttons(), ["linear"]);
+    keep("notion", clio_toolhost::mcp::remote::NEEDS_SIGN_IN);
+    assert_eq!(buttons(), ["linear"], "gone for good");
+    super::super::mcp_servers::tests::vault_in(&d);
+    chat::approved(&d, &of("gmail"));
+    assert_eq!(buttons(), ["linear"], "it could only fail");
+    // The page's own turn holds the conversation too, and opens nothing by itself.
+    let lock = std::fs::File::create(d.runs.join(run).join("session.lock")).unwrap();
+    assert!(lock_now(&lock));
+    let away = d.data.join("away");
+    std::fs::create_dir_all(&away).unwrap();
+    let pid = std::process::id();
+    let r = json!({"run": run, "why": "web", "pid": pid,
+        "pid_start": super::super::turn_mark::pid_start(pid).unwrap(), "started_ms": 1});
+    std::fs::write(away.join("running.json"), r.to_string()).unwrap();
+    chat::approved(&d, &of("notion"));
+    assert_eq!(buttons(), ["linear", "notion"]);
+    std::fs::remove_file(away.join("running.json")).unwrap();
+    drop(lock);
+    assert_eq!(chat::new_session(&d, "principal", &|_| ()).0, 200);
+    assert!(buttons().is_empty());
+}
+
 // The page's Approvals read a channel's tasks, and the closed ones when asked; the person
 // closes one as done or cancelled.
 #[test]

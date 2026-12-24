@@ -1034,6 +1034,12 @@ pub fn waits_now(d: &Dirs, name: &str) -> bool {
             .is_some_and(|off| remote::waits(&off).is_some())
 }
 
+/// Remote server `name` waits (`waits_now`) and its sign-in can start: one whose family has no
+/// client kept (`mcp_client_file::lacks`) could only fail.
+pub fn can_start(d: &Dirs, name: &str) -> bool {
+    waits_now(d, name) && !super::mcp_client_file::installed_lacks(d, name)
+}
+
 /// Server `name` is on.
 pub fn is_on(d: &Dirs, name: &str) -> bool {
     super::skills::record(&root(d), name).is_some_and(|r| r.enabled)

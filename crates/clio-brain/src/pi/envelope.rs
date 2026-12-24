@@ -40,6 +40,8 @@ pub struct Envelope<'a> {
     /// The person's bypass is on for this session (the brain read it, never the model): the
     /// envelope says so, `BYPASS_ON`.
     pub bypass: bool,
+    /// In a turn Clio started by herself: the person is still there, reading (`PERSON_HERE`).
+    pub here: bool,
 }
 
 /// The envelope's line while the person's bypass is on.
@@ -48,6 +50,11 @@ pub const BYPASS_ON: &str = "approvals: bypass on (the person's standing yes): w
 /// Its line in a turn Clio started by herself, which has no words of the person: they come back
 /// to what she left for them. A reply to them never asks for it: the chat shows each as a card.
 pub const OWN_TURN: &str = "you started this turn yourself: when you stop and something was left to the person, end with the heading \"Decisions left to you:\" written in the person's language and one line per item (what it is and why it is theirs, in their words; never a bare id, and never one that no longer matters); when nothing was, leave that heading out (never an empty list or \"none\").";
+
+/// Its line in such a turn while the person is still there: it follows what they just asked (an
+/// approval, a sign-in, what came of an act), so they have read her last reply. With bypass or
+/// without, since the system prompt asks for that list in every turn of hers.
+pub const PERSON_HERE: &str = "you started this turn yourself, right after your last reply, and the person is still here and has just read it: say only what is new since then, in one or two lines (one short line when nothing is; what they asked for goes whole if this turn brings it). Do not repeat steps, explanations or requests you already gave them, and when something in that reply is no longer so, say that it changed and how. Do not write the heading \"Decisions left to you:\" nor any list of what is left to them: that is only for when they come back after you worked alone, and this overrides any instruction that asks for it in a turn you started.";
 
 /// `stamp` in front of the person's `text`, inside the envelope.
 pub fn wrap(stamp: &str, text: &str) -> String {
@@ -62,6 +69,7 @@ pub fn wrap(stamp: &str, text: &str) -> String {
             carried: &[],
             ask: None,
             bypass: false,
+            here: false,
         },
         text,
     )
@@ -72,10 +80,10 @@ pub fn wrap_with(e: &Envelope, text: &str) -> String {
     if e.bypass {
         out.push_str(BYPASS_ON);
         out.push('\n');
-        if text.is_empty() {
-            out.push_str(OWN_TURN);
-            out.push('\n');
-        }
+    }
+    if text.is_empty() && (e.here || e.bypass) {
+        out.push_str(if e.here { PERSON_HERE } else { OWN_TURN });
+        out.push('\n');
     }
     for (head, lines) in [
         (
@@ -254,6 +262,7 @@ mod tests {
                 carried: &[],
                 ask: Some("guarda el resumen"),
                 bypass: true,
+                here: false,
             },
             "hola",
         );
@@ -351,10 +360,12 @@ mod tests {
     }
 
     // S-72: what was left to the person is listed only when Clio went on by herself; a reply to a
-    // message of theirs is not asked for the heading, by the envelope or by the prompt in use.
+    // message of theirs is not asked for the heading, by the envelope or by the prompt in use. Nor
+    // is a turn of hers while they are still there, with bypass or without: they just read her last
+    // reply, so only what is new is said, and that list waits until they come back.
     #[test]
     fn only_a_turn_clio_started_asks_for_the_decisions_heading() {
-        let said = |bypass, text: &str| {
+        let with = |bypass, here, text: &str| {
             wrap_with(
                 &Envelope {
                     stamp: "2026-12-23 09:00 -05:00",
@@ -366,10 +377,12 @@ mod tests {
                     carried: &[],
                     ask: Some("go on"),
                     bypass,
+                    here,
                 },
                 text,
             )
         };
+        let said = |bypass, text: &str| with(bypass, false, text);
         let heading = "\"Decisions left to you:\"";
         let reply = said(true, "conecta mi Google");
         assert!(
@@ -379,6 +392,21 @@ mod tests {
         let own = said(true, "");
         assert!(own.contains(&format!("{BYPASS_ON}\n{OWN_TURN}\n")), "{own}");
         assert!(OWN_TURN.contains(heading) && strip(&own).is_empty());
+        for bypass in [true, false] {
+            let there = with(bypass, true, "");
+            assert!(there.contains(&format!("\n{PERSON_HERE}\n")), "{there}");
+            assert!(!there.contains(OWN_TURN) && strip(&there).is_empty());
+            assert!(!with(bypass, true, "sí").contains(PERSON_HERE));
+        }
+        for said in [
+            "say only what is new since then, in one or two lines",
+            "Do not repeat steps",
+            "say that it changed and how",
+            "Do not write the heading \"Decisions left to you:\"",
+            "overrides any instruction that asks for it",
+        ] {
+            assert!(PERSON_HERE.contains(said), "{said}");
+        }
         // Without bypass the envelope says neither: a session's closing request has no words of
         // the person and asks only for its summary.
         assert!(!said(false, "").contains(heading));

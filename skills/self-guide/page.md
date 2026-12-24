@@ -54,7 +54,9 @@ archived ones are folded at the end.
 - «Conexiones / Connections»: the accounts and apps you use. Each has its switch or the one thing it
   needs («Iniciar sesión / Sign in», «Dar su llave / Give its key»), its tools, each one
   «Sin preguntar / Without asking» or «Pregunta cada vez / Asks each time» (those that act in their
-  name always ask), and in its menu «Cerrar sesión / Sign out» and «Quitar / Remove». Below,
+  name always ask), and in its menu «Cerrar sesión / Sign out» and «Quitar / Remove». A Google one
+  without its client has «Pedírselo a Clio / Ask Clio» and «Ya tengo el archivo del cliente / I have
+  the client's file», to choose the file Google gave them. Below,
   «Disponibles / Available» with «Conectar / Connect».
 - «Skills»: what you know how to do from instructions. On, off, «Versión anterior / Previous version»,
   «Quitar / Remove», and «Añadir skills / Add skills» from a folder or from GitHub.

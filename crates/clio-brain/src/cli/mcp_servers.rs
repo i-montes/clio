@@ -929,6 +929,10 @@ impl McpPort for Port {
         super::mcp_login::refresh(self, name, since)
     }
 
+    fn lacks_client(&self, mf: &Manifest) -> bool {
+        super::mcp_client_file::lacks(&self.dirs, mf)
+    }
+
     fn start(&self, name: &str) -> Result<Proc, String> {
         let root = root(&self.dirs);
         if !m::is_on(&root, name) {

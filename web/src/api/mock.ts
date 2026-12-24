@@ -63,7 +63,10 @@ const messages: Record<string, Msg[]> = {
     ),
     msg("m4", "card", null, 29, { card: { pending_id: "p1" } }),
   ],
-  lecturas: [msg("l1", "clio", "Tengo **2 notas** nuevas. Ninguna se mueve sin tu visto bueno.", 40)],
+  lecturas: [
+    msg("l1", "clio", "Tengo **2 notas** nuevas. Ninguna se mueve sin tu visto bueno.", 40),
+    msg("l2", "card", null, 40, { sign_in: "linear" }),
+  ],
   informe: [msg("i1", "clio", "El borrador va por la mitad. Sigo en la terminal.", 180)],
   rondas: [],
   viejo: [],
@@ -403,6 +406,10 @@ function mcpAnswer(method: string, path: string, body: Record<string, unknown>):
     if (!e.waiting) propose(e);
     return { said: `apartado ${e.waiting}`, id: e.waiting, rows: [] };
   }
+  if (path === "/api/parts/mcp/client") {
+    for (const x of [...mcp.servers, ...mcp.catalog]) if (x.needs === "chat") x.needs = "sign_in";
+    return { said: "guardado: ya puedes iniciar sesión en Google" };
+  }
   const ready = (s: McpServer) => Object.assign(s, { needs: null, on: true, state: "activo", last_error: null });
   if (answer) {
     const s = mcp.servers.find((x) => answer[1] === `key-${x.name}`);
@@ -695,6 +702,9 @@ export async function mockFetch(input: RequestInfo | URL, init: RequestInit = {}
   const body = typeof init.body === "string" ? JSON.parse(init.body) : {};
   const path = url.pathname;
   if (method === "GET" && path in fixed) return json(200, fixed[path]);
+  // The rules of the client's file are the server's; here, whatever starts as JSON will do.
+  if (path === "/api/parts/mcp/client" && !String(body.file ?? "").startsWith("{"))
+    return json(422, { error: "client_file: it is not JSON", kind: "client-file" });
   const connection = mcpAnswer(method, path, body);
   if (connection) return json(200, connection);
   const idea = path.match(/^\/api\/tasks\/ideas\/(\d+)\/(start|started|hide)$/);

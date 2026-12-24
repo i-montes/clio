@@ -151,15 +151,19 @@ pub fn waits(off: &str) -> Option<&'static str> {
     }
 }
 
+/// How the model learns that a sign-in or a key it waited for is done: true at the terminal, whose
+/// chat tells it, and on the page, where the person does it in the page's own dialog.
+const WHEN_DONE: &str = "mcp_tools lists its tools once it is done (at the terminal you are also told, in a turn she starts by herself)";
+
 /// The model's fixed words for a call of remote server `server`, off for `off`, that waits for the
 /// person (`waits`): Clio opens it for them; nothing of the server's, no address, no code.
 pub fn waits_line(server: &str, off: &str) -> Option<String> {
     Some(match waits(off)? {
         NEEDS_SIGN_IN => format!(
-            "«{server}» waits for the person's sign-in: Clio opens it on their screen when this turn ends, they approve it in their browser, and you are told when it is done, in a turn she starts by herself. Never ask them for an address, a code or a token, nor tell them to run a command for it; go on without it meanwhile."
+            "«{server}» waits for the person's sign-in: Clio opens it on their screen when this turn ends (on the page, a button in this chat), they approve it in their browser, and {WHEN_DONE}. Never ask them for an address, a code or a token, nor tell them to run a command for it; go on without it meanwhile."
         ),
         _ => format!(
-            "«{server}» waits for its key: Clio opens its box on the person's screen when this turn ends, they type the key there, and you are told when it is done, in a turn she starts by herself. Never ask them for it, nor tell them to run a command for it; go on without it meanwhile."
+            "«{server}» waits for its key: Clio opens its box on the person's screen when this turn ends (on the page, a button in this chat), they type the key there, and {WHEN_DONE}. Never ask them for it, nor tell them to run a command for it; go on without it meanwhile."
         ),
     })
 }
@@ -172,20 +176,28 @@ pub fn waits_suspect_line(server: &str, off: &str) -> Option<String> {
     ))
 }
 
+/// The model's fixed words when it asks for, calls or proposes `server` of Google's and no client
+/// of the person's is kept (`McpPort::lacks_client`): no sign-in can start, and how to get one.
+pub fn no_client_line(server: &str) -> String {
+    format!(
+        "«{server}» cannot sign in yet: Google asks for a client of the person's own and none is kept, so no sign-in can start until there is one, and nothing was opened or added. Get it first: follow the Google steps of the mcp-installer skill and propose the server with client_file. If you cannot make it in their browser, the person can add its file themselves on Clio's page, in «Herramientas / Tools» → «Conexiones / Connections», on the Google card. Never tell them to put a file in a folder or to run a command for it."
+    )
+}
+
 /// What the model is told of its `mcp_manage` `sign-in` of `server` set aside as `id` (`later`:
 /// the person's bypass answers it when the turn ends): fixed words, never an address or a code.
 pub fn sign_in_aside(id: &str, server: &str, later: bool) -> String {
     let when = if later {
         format!(
-            "Clio opens the sign-in of «{server}» on the person's screen (or its key's box) by herself when this turn ends, under their bypass"
+            "Clio opens the sign-in of «{server}» on the person's screen (or its key's box; on the page, a button in this chat) by herself when this turn ends, under their bypass"
         )
     } else {
         format!(
-            "once the person says yes in Clio's box, Clio opens the sign-in of «{server}» on their screen (or its key's box)"
+            "once the person says yes in Clio's box, Clio opens the sign-in of «{server}» on their screen (or its key's box; on the page, a button in this chat)"
         )
     };
     format!(
-        "set aside {id}: {when}; they approve it in their browser (or type the key there), and you are told when it is done, in a turn she starts by herself. Never ask them for an address, a code, a token or a key, nor tell them to run a command for it; go on without it meanwhile."
+        "set aside {id}: {when}; they approve it in their browser (or type the key there), and {WHEN_DONE}. Never ask them for an address, a code, a token or a key, nor tell them to run a command for it; go on without it meanwhile."
     )
 }
 
@@ -641,7 +653,8 @@ pub(super) fn proposal(
         callback_port,
         family,
     });
-    if now == Some(&m) {
+    // One that lacks its client is proposed again with the file that brings it.
+    if now == Some(&m) && !port.lacks_client(&m) {
         return Err(format!(
             "«{}» is installed at {} already, exactly so: the person turns it on with /mcp",
             m.name, r.url
@@ -679,7 +692,7 @@ pub fn told(id: &str, m: &Manifest, later: bool) -> String {
     let url = m.remote.as_ref().map_or("", |r| r.url.as_str());
     if later {
         format!(
-            "set aside {id}: the remote MCP server «{}» ({url}) is added by Clio by herself when this turn ends, since the person's bypass is on. No code of it runs on this machine. If it needs a sign-in or a key, Clio opens it on the person's screen herself and they approve it in their browser or type the key in her box ({NEVER_YOU}); you are told what came of each step in a turn she starts by herself; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest.",
+            "set aside {id}: the remote MCP server «{}» ({url}) is added by Clio by herself when this turn ends, since the person's bypass is on. No code of it runs on this machine. If it needs a sign-in or a key, Clio opens it on the person's screen herself and they approve it in their browser or type the key in her box ({NEVER_YOU}); you are told what came of adding it in a turn she starts by herself; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest.",
             m.name
         )
     } else {

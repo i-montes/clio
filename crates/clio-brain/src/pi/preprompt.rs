@@ -267,6 +267,8 @@ struct Inner {
     channel: Mutex<Option<(String, Vec<String>)>>,
     /// The person's bypass is on for this session: each message's envelope says so.
     bypass: AtomicBool,
+    /// The person is there while Clio goes on by herself (`set_here`).
+    here: AtomicBool,
     /// What this session has been shown: ids (never twice) and characters (up to a budget).
     shown: Mutex<(HashSet<i64>, usize)>,
     /// The identity entries already in the system prompt (`in_prompt`).
@@ -312,6 +314,7 @@ impl PrePrompt {
             carried: Mutex::new(None),
             channel: Mutex::new(None),
             bypass: AtomicBool::new(false),
+            here: AtomicBool::new(false),
             shown: Mutex::new((HashSet::new(), 0)),
             in_prompt: Mutex::new(Vec::new()),
         }))
@@ -355,6 +358,12 @@ impl PrePrompt {
     /// the envelope says so (`envelope::BYPASS_ON`).
     pub fn set_bypass(&self, on: bool) {
         self.0.bypass.store(on, Ordering::SeqCst);
+    }
+
+    /// Whether the person is still there in the turn Clio starts by herself now
+    /// (`envelope::PERSON_HERE`).
+    pub fn set_here(&self, on: bool) {
+        self.0.here.store(on, Ordering::SeqCst);
     }
 
     /// A review's findings go with the next message: `ask` asks the model to answer them (once).
@@ -436,6 +445,7 @@ impl PrePrompt {
                     carried: &[],
                     ask: Some(CLOSING_ASK),
                     bypass: false,
+                    here: false,
                 },
                 "",
             )
@@ -455,6 +465,7 @@ impl PrePrompt {
         let (inner, text, at) = (self.0.clone(), person_text.to_owned(), stamp.to_owned());
         let (asked, given) = (ask.clone(), carried.clone());
         let bypass = self.0.bypass.load(Ordering::SeqCst);
+        let here = self.0.here.load(Ordering::SeqCst);
         std::thread::spawn(move || {
             let _ = tx.send(inner.prepare(&text, &at, asked.as_deref(), &given));
         });
@@ -470,6 +481,7 @@ impl PrePrompt {
                     carried: &carried,
                     ask: ask.as_deref(),
                     bypass,
+                    here,
                 },
                 person_text,
             ),
@@ -720,6 +732,7 @@ impl Inner {
                 carried,
                 ask,
                 bypass: self.bypass.load(Ordering::SeqCst),
+                here: self.here.load(Ordering::SeqCst),
             },
             person_text,
         );
