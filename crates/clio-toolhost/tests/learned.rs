@@ -1039,6 +1039,8 @@ fn the_model_cannot_write_what_was_taught() {
     );
 }
 
+type Edit = fn(&mut Tool);
+
 /// A server that answers every call with `hecho`.
 struct Port(PathBuf);
 
@@ -1146,7 +1148,7 @@ fn a_connectors_tool_is_learned_as_any_other_act() {
     assert!(r.ok && r.external && r.content.contains("hecho"), "{r:?}");
     assert_eq!(r.decision.rule, "learned/approved");
     // It is not freed: a flagged conversation still asks.
-    let edits: [(&str, fn(&mut Tool)); 3] = [
+    let edits: [(&str, Edit); 3] = [
         ("@example/diario", |t| t.person = true),
         ("@example/diario", |t| t.flagged = true),
         ("@example/otro", |_| {}),

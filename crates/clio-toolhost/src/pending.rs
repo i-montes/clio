@@ -1532,9 +1532,7 @@ impl ToolHost {
     /// S-95: no conversation of this run is flagged and none waits to be read, as its folder says
     /// too: a host built only to run the person's yes holds no marks of its own.
     fn clean_here(&self, session: &str) -> bool {
-        !(self.is_unjudged(session)
-            || self.marked("suspect")
-            || self.marked(crate::late::LATE))
+        !(self.is_unjudged(session) || self.marked("suspect") || self.marked(crate::late::LATE))
     }
 
     /// S-95: `p` ran by the person's own yes: it counts for its kinds.
@@ -1723,7 +1721,10 @@ impl ToolHost {
         // S-95: its kinds are read again now, just before it runs: where a remote goes may have
         // changed since. A learned kind answers only the same ones; the person's yes counts only
         // for them, and in a conversation that is still clean.
-        if granted.as_deref().is_none_or(|g| g == crate::learned::LEARNED_ID) {
+        if granted
+            .as_deref()
+            .is_none_or(|g| g == crate::learned::LEARNED_ID)
+        {
             let same = !p.kinds.is_empty() && self.kinds_of(&p) == p.kinds;
             if granted.is_none() {
                 if !same || !self.clean_here(&p.session) {
