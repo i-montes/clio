@@ -1887,9 +1887,9 @@ impl Ctx {
                     let o = match &result {
                         // Stopped before anything came of the page's words: not sent.
                         Err(_) if stopped && !began && !t.queued.is_empty() => super::away::unsent(),
-                        _ if stopped => super::away::Outcome::Stopped(
-                            words::pick("detuviste el turno", "you stopped the turn").into(),
-                        ),
+                        _ if stopped => {
+                            super::away::Outcome::Stopped(super::away::you_stopped().into())
+                        }
                         Ok(s) if s.text.trim().is_empty() && !s.errors.is_empty() => {
                             let why = s.errors.join("; ");
                             super::away::Outcome::Failed(clio_brain::pi::round::cap(&why, 300))

@@ -680,7 +680,7 @@ fn a_turns_events_come_after_their_seq() {
     let last = events("after=4");
     assert_eq!(last["events"][1]["outcome"], "done", "{last}");
     assert_eq!(last["running"], false);
-    // A turn whose model failed: an error the page shows, short, and the turn stopped.
+    // A turn whose model failed: the turn stopped, and why is not the page's to say.
     chat::queue(&d, "principal", "tres", "c3").unwrap();
     let failed = chat::take(&d, "principal").unwrap().unwrap();
     let why = format!("prompt-capture: no capture {}", "x".repeat(400));
@@ -692,14 +692,12 @@ fn a_turns_events_come_after_their_seq() {
     );
     let last = events("after=6");
     let ev = last["events"].as_array().unwrap();
-    assert_eq!(ev[1]["kind"], "error", "{last}");
-    assert_eq!(ev[1]["turn"], 3);
-    let text = ev[1]["text"].as_str().unwrap();
-    assert!(
-        text.contains("prompt-capture") && text.chars().count() < 200,
-        "{text}"
+    assert_eq!(
+        (ev.len(), &ev[1]["outcome"]),
+        (2, &json!("stopped")),
+        "{last}"
     );
-    assert_eq!(ev[2]["outcome"], "stopped", "{last}");
+    assert!(!last.to_string().contains("prompt-capture"), "{last}");
 }
 
 // A page that opens the channel starts at the last events, not at the oldest ones (drawn as if they
@@ -2012,8 +2010,9 @@ fn an_item_of_a_kind_this_clio_does_not_know_is_dropped() {
     }
 }
 
-// A turn that died once its words were with the model ends with an error that shows them, and they
-// are never sent again, not even when the page sends them again with the same id.
+// A turn that died once its words were with the model ends as one that did not finish, which the chat
+// and the person's devices say, and its words are never sent again, not even when the page sends them
+// again with the same id.
 #[test]
 fn a_dead_turn_that_had_sent_its_messages_never_sends_them_again() {
     let t = tempfile::tempdir().unwrap();
@@ -2027,14 +2026,18 @@ fn a_dead_turn_that_had_sent_its_messages_never_sends_them_again() {
     assert!(started(&d).is_empty());
     let (_, ev) = page_events(&d);
     let last = ev["events"].as_array().unwrap();
-    assert_eq!((&last[1]["kind"], last.len()), (&json!("error"), 3), "{ev}");
-    let text = last[1]["text"].as_str().unwrap();
-    assert!(text.contains("«manda el correo»"), "{text}");
-    assert!(last[1].get("client_ids").is_none(), "it was sent: {ev}");
-    assert_eq!(last[2]["outcome"], "stopped", "{ev}");
+    assert_eq!(
+        (last.len(), &last[1]["outcome"]),
+        (2, &json!("stopped")),
+        "{ev}"
+    );
+    let state = std::fs::read_to_string(d.data.join("web/chat/principal.json")).unwrap();
+    assert_eq!(state.matches(chat::cut_note()).count(), 1, "{state}");
+    let told = d.data.join("web/push/new");
+    assert_eq!(std::fs::read_dir(&told).unwrap().count(), 1, "told once");
     assert_eq!(
         chat::queue(&d, "principal", "manda el correo", "c1").unwrap(),
-        (1, 3)
+        (1, 2)
     );
     assert!(chat::take(&d, "principal").unwrap().is_none());
 }

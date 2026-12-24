@@ -6,8 +6,7 @@ import type { ChatEvent, Events, Msg } from "../api/contract";
  * `turn_start` says so, or the `turn_start`'s own words when the terminal or another device sent
  * them), and the running turn's cards and notes.
  */
-export type Item = Omit<Msg, "role"> & {
-  role: Msg["role"] | "note";
+export type Item = Msg & {
   client_id?: string;
   waits?: boolean;
   turn?: number;

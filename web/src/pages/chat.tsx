@@ -43,6 +43,15 @@ function Card({ id }: { id: string }) {
   );
 }
 
+/** Under Clio's answer, before the cards: it is not done until the person says yes. Goes with the last
+ * of them. */
+function YesLeft({ ids }: { ids: string[] }) {
+  const t = useT().web;
+  const { data } = useLive("/api/pending", PendingSchema);
+  if (!data?.items.some((i) => ids.includes(i.id))) return null;
+  return <p className="mb-2 px-1 text-[13px] text-muted-foreground">{t.yesLeft}</p>;
+}
+
 const CLIO = "mb-4 w-fit max-w-full rounded-[20px_20px_20px_6px] bg-bubble px-4 py-[11px] break-words md:max-w-[90%]";
 
 /** What a bubble says and its hour, beside it where there is room, or under it. */
@@ -291,6 +300,7 @@ function Conversation({ channel }: { channel: string }) {
   const items: Item[] = [...(known?.items ?? []), ...extra];
   const last = items[items.length - 1];
   const days = openDays(items);
+  const cards = running ? [] : items.filter((m) => m.card);
 
   const onScroll = useCallback(() => {
     const b = box.current;
@@ -474,6 +484,7 @@ function Conversation({ channel }: { channel: string }) {
                 {days.has(m.id) && !!m.ts && (
                   <p className="mx-auto mt-1 mb-4 w-fit rounded-full bg-soft px-3 py-1 text-xs text-ink2">{dayOf(m.ts, t, lang)}</p>
                 )}
+                {m === cards[0] && <YesLeft ids={cards.flatMap((c) => c.card?.pending_id ?? [])} />}
                 <Line m={m} channel={channel} color={color} fresh={said.some((s) => s.id === m.id)} />
               </Fragment>
             ))}

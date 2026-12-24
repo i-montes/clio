@@ -390,7 +390,8 @@ fn away_goes_on_in_the_same_conversation() {
         (clio_toolhost::ask::Class::Delete, None),
         "{kept:#?}"
     );
-    // What it left: a line in `clio away`, a notice, the desktop's fixed words; nothing running.
+    // What it left: a line in `clio away`, a notice; nothing running. On the desktop, one of each run,
+    // in fixed words: the second does not count what the first one left.
     let listed = clio(&["away"]);
     assert!(
         listed.contains(&format!("resume · run {id} · done, 2 decisions")),
@@ -398,12 +399,8 @@ fn away_goes_on_in_the_same_conversation() {
     );
     assert!(listed.contains("Seguí donde quedé."), "{listed}");
     let notified = std::fs::read_to_string(r.join("notified")).unwrap();
-    assert!(
-        notified
-            .lines()
-            .all(|l| l == "-a Clio -- Clio Clio: decisions wait for you"),
-        "{notified}"
-    );
+    let one = "-a Clio -- Clio Your yes is missing: delete files or data";
+    assert_eq!(notified.lines().collect::<Vec<_>>(), [one, one]);
     assert!(!data.join("away/running.json").exists());
     assert!(!data.join("runs").join(&id).join("turn.json").exists());
 
@@ -927,8 +924,8 @@ fn run_due_looks_at_the_wakes_and_starts_a_due_one_in_a_scope() {
 
 // A page's message whose turn dies is neither lost nor run twice (E2). The page's turn is a real
 // `clio away web`, killed (`kill -9`): before its words went to the model they wait again, and the
-// next turn answers them once; once the model has them the turn ends with an error that says so,
-// and they are never sent again. The state it starts from is as the Clio before wrote it.
+// next turn answers them once; once the model has them the conversation says it was not finished, and
+// they are never sent again. The state it starts from is as the Clio before wrote it.
 #[test]
 fn a_page_message_survives_the_death_of_its_turn() {
     if need("a_page_message_survives", true).is_none() {
@@ -1084,22 +1081,51 @@ fn a_page_message_survives_the_death_of_its_turn() {
     assert!(said.contains("away: busy"), "nothing waits: {said}");
     assert_eq!(asked("manda el correo"), 1, "never sent again");
     let all = events();
-    let [.., error, end] = all.as_slice() else {
+    let [.., start, end] = all.as_slice() else {
         panic!("{all:?}")
     };
     assert_eq!(
-        (&error["kind"], &error["turn"]),
-        (&json!("error"), &json!(8))
+        (&start["kind"], &start["turn"]),
+        (&json!("turn_start"), &json!(8)),
+        "no error: {all:?}"
     );
-    assert!(
-        error["text"].as_str().unwrap().contains("manda el correo"),
-        "{error}"
+    let notes = state()["notes"].clone();
+    assert_eq!(notes.as_array().map(Vec::len), Some(1), "{notes}");
+    assert_eq!(
+        notes[0]["text"],
+        "I could not finish this. Write me «go on» and I take it up again"
     );
     assert_eq!(
         (&end["kind"], &end["turn"], &end["outcome"]),
         (&json!("turn_end"), &json!(8), &json!("stopped"))
     );
     assert_eq!(state()["queue"], json!([]));
+
+    // One Clio could not begin to read.
+    queue(state(), "c4", "sigues ahí");
+    std::fs::rename(data.join("pi"), data.join("no-pi")).unwrap();
+    clio_in(r, &["away", "web", "principal"]).output().unwrap();
+    assert_eq!(asked("sigues ahí"), 0);
+    let all = events();
+    assert_eq!(all[all.len() - 1]["outcome"], "not_run", "{all:?}");
+
+    // S-83: one notice a turn. None of those that wait again, nor of the one the person stopped.
+    let mut told: Vec<_> = std::fs::read_dir(data.join("web/push/new"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    told.sort();
+    let told: Vec<Value> = (told.iter())
+        .map(|p| serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap())
+        .collect();
+    assert_eq!(
+        told.iter().map(|n| &n["text"]).collect::<Vec<_>>(),
+        [
+            "Hola, aquí estoy.",
+            "I could not finish what you asked. Write me «go on» and I take it up again",
+            "I could not read your last message. Send it to me again",
+        ]
+    );
 }
 
 /// What a test of Clio's own turns needs in `r`: a HOME with the fake model, a judge, Pi, an open
