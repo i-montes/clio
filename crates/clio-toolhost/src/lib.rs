@@ -1502,6 +1502,19 @@ impl ToolHost {
             // With each identity file Clio's ssh agent uses walled as `~/.ssh` (S-75).
             let rules = h.rules();
             let agent_keys = h.cfg.ssh.as_ref().map(ssh::agent_keys).unwrap_or_default();
+            // Nobody gets into this machine from the chat (S-96): refused before its class, so
+            // nothing waits, and neither a yes, bypass, a window nor the judge opens it.
+            let command = map.get("command").and_then(Value::as_str);
+            if rules.call_gives_access(&req.tool, command, real.as_deref()) {
+                let at = (h.cfg.state.as_path(), h.cfg.run.as_str());
+                return self.refuse_in_review(
+                    Some(at),
+                    &req,
+                    &req.args,
+                    "access/refused",
+                    ask::ACCESS_REFUSED,
+                );
+            }
             // Clio's agent, or a socket of this machine, never goes past the first host (S-75).
             if req.tool == "exec"
                 && let Some(command) = map.get("command").and_then(Value::as_str)

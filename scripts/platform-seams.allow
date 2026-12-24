@@ -6,6 +6,7 @@ crates/clio-brain/src/cli/ssh.rs               Clio's ssh agent runs only on Lin
 crates/clio-brain/src/cli/services.rs          service_jail picks the bwrap launcher by name; fase 1 (Seatbelt)
 crates/clio-toolhost/src/walls.rs              one table for every system: a row whose path is not there closes nothing; macOS's rows go here (fase 1)
 crates/clio-toolhost/src/ask.rs                one set of classifiers for every system: a pattern for a program that is not there never matches; macOS's launchers go here (fase 1)
+crates/clio-toolhost/src/ask/access.rs         one of ask.rs's classifiers, for every system too: a pattern for a program that is not there never matches
 crates/clio-brain/src/cli/pending.rs           bypass's notice lists the classifiers' programs, every system's
 crates/clio-brain/src/cli/setup/mod.rs         setup's view of each system, picked by Sys.linux (so a test runs a Mac's on Linux): macOS installs nothing with sudo
 crates/clio-brain/src/cli/setup/steps.rs       the sudo moment and the timer step, run only where Sys.linux; their texts and helpers are one table
