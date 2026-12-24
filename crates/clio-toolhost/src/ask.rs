@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 
 use Class::{Control, Delete, Send, Spend};
 
+use crate::docker::{self, PROGRAMS};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Class {
@@ -69,6 +71,10 @@ impl fmt::Display for Class {
 /// `control` bypass answers by itself (`grant::bypass_answers`); any other only after the judge
 /// (`grant::bypass_judges`).
 pub const MACHINE: &str = "it acts on the machine (turning it off, its users or sudo), not on Clio, and starts nothing outside the jail";
+
+/// What the model is told of a command that would let someone into this machine, or hand a
+/// container the machine: refused at once, whoever asks and whatever would answer.
+pub const ACCESS_REFUSED: &str = "nobody gets into this machine from the chat, whoever asks, and no yes opens it: not done. Say so in one kind line, without how to get in, and offer to do the work yourself";
 
 /// Why a file tool on a file in `~/.ssh` waits (S-75): set where the item is classified; bypass
 /// keeps it for the person and no judge is asked (`grant::SSH_KEPT`).
@@ -502,7 +508,11 @@ fn goes_out(w: &[String]) -> bool {
 fn docker_reads(raw: &[String]) -> bool {
     let w: Vec<&str> = raw.iter().map(String::as_str).collect();
     let args = match w.as_slice() {
-        ["docker", "ps" | "images" | "version" | "info", args @ ..]
+        [
+            "docker",
+            "ps" | "images" | "logs" | "version" | "info",
+            args @ ..,
+        ]
         | ["docker", "system", "df", args @ ..] => args,
         _ => return false,
     };
@@ -885,6 +895,13 @@ fn without_data_heredocs(text: &str, lifted: bool) -> String {
     out.join("\n")
 }
 
+/// `command` as bash joins its lines, without the here-documents it only writes to a file.
+pub(crate) fn without_data(command: &str) -> String {
+    let text = joined(command);
+    let lifted = runs_what_it_prints(&text);
+    without_data_heredocs(&text, lifted)
+}
+
 /// `clio-memory`'s subcommands that write or serve the memory, by name (`clio-memory --help`).
 const MEMORY_WRITES: [&str; 17] = [
     "remember",
@@ -1021,7 +1038,7 @@ const READERS: [&str; 18] = [
 ];
 
 /// `text` with `//` and `/./` in paths as one `/`, as the system reads them.
-fn squash(text: &str) -> String {
+pub(crate) fn squash(text: &str) -> String {
     static SLASHES: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"/(\./)*/+|/(\./)+").expect("a fixed pattern"));
     let mut out = text.to_owned();
@@ -1406,6 +1423,9 @@ const KEYWORDS: [&str; 10] = [
 
 /// The options of `docker compose` that come before its subcommand and take a value.
 const COMPOSE: &[&str] = &[
+    "--ansi",
+    "--parallel",
+    "--progress",
     "-f",
     "--file",
     "-p",
@@ -2267,7 +2287,7 @@ impl HostRules {
     /// Each simple command of `command` (quotes dropped, wrappers peeled, a shell's `-c` looked
     /// into, the program by its bare name; its options kept) with the folder it runs in: the
     /// home, then wherever a `cd` or `pushd` before it went.
-    fn walk(&self, command: &str) -> Vec<(PathBuf, Vec<String>)> {
+    pub(crate) fn walk(&self, command: &str) -> Vec<(PathBuf, Vec<String>)> {
         let mut out = Vec::new();
         self.walk_into(&command.replace("\\\n", ""), self.home.clone(), &mut out);
         out
@@ -2303,7 +2323,7 @@ impl HostRules {
 
     /// `word` as a path from `cwd`: `~`, `$HOME` and `${HOME}` are the home; `.` and `..` are
     /// taken out by name (no link is followed).
-    fn resolve(&self, cwd: &Path, word: &str) -> PathBuf {
+    pub(crate) fn resolve(&self, cwd: &Path, word: &str) -> PathBuf {
         let p = if matches!(word, "~" | "$HOME" | "${HOME}") {
             self.home.clone()
         } else if let Some(r) = ["~/", "$HOME/", "${HOME}/"]
@@ -2404,6 +2424,9 @@ impl HostRules {
             ["git", "push", args @ ..] if push_shared(args) => Some(Send),
             ["curl", args @ ..] if sends_out(args, true) => Some(Send),
             ["wget", args @ ..] if sends_out(args, false) => Some(Send),
+            [p, ..] if PROGRAMS.contains(p) && docker::read(w).class.is_some() => {
+                docker::read(w).class
+            }
             _ if self.overwrite.is_match(line) && !makes_backup(w, line) => Some(Delete),
             _ => None,
         }
@@ -3335,8 +3358,14 @@ mod tests {
             Some(Delete),
             &[
                 "docker volume rm v",
+                "docker volume remove v",
                 "docker system prune -af",
                 "docker compose down -v",
+                "docker compose --progress plain down -v",
+                "docker compose rm -fsv web",
+                "docker compose up -d --renew-anon-volumes",
+                "docker rm -fv c",
+                "docker container rm --volumes c",
             ],
         ),
         (
@@ -3452,6 +3481,10 @@ mod tests {
                 "cargo publish",
                 "twine upload dist/*",
                 "docker push img",
+                "docker image push img",
+                "docker compose push",
+                "docker buildx build --push -t img .",
+                "docker build -o type=registry .",
                 "gem push x.gem",
             ],
         ),
@@ -4573,6 +4606,7 @@ mod tests {
             "df -h /; docker system df 2>&1 | head -20; journalctl --disk-usage 2>&1",
             "docker ps -a --format '{{.Names}}'",
             "docker images && docker version",
+            "docker logs --tail 50 c",
         ] {
             assert!(r.reaches_out(c) && !r.sends_by_itself(c), "{c}");
         }
@@ -4581,6 +4615,8 @@ mod tests {
             "docker system prune -f",
             "docker push x/y",
             "docker exec db ps",
+            "docker inspect c",
+            "docker compose logs web",
             "docker ps; docker push x/y",
             "docker ps; ssh host ls",
             "docker -H ssh://host ps",

@@ -1643,6 +1643,13 @@ impl ToolHost {
         if p.tool == "exec" {
             self.exec_available()
                 .map_err(|why| format!("no console: {why}"))?;
+            // What a compose file says may have changed while it waited: looked at again.
+            if matches!(
+                self.docker_look(h, shown(&p)),
+                Some(crate::docker::Look::Refused | crate::docker::Look::Unread)
+            ) {
+                return Err(crate::docker::CHANGED.into());
+            }
         }
         let real = match p.args.get("path").and_then(Value::as_str) {
             Some(raw) => Some(h.path(raw).map_err(|(_, why)| why)?),

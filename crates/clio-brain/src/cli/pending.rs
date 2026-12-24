@@ -1021,6 +1021,9 @@ fn spanish(why: &str) -> Option<&'static str> {
         }
         clio_toolhost::ROUND_REACHES => "una ronda no llega a nada de fuera por sí sola",
         clio_toolhost::ROUND_UNITS => "una ronda no cambia ningún servicio",
+        clio_toolhost::docker::UNSEEN => {
+            "Clio no puede saber qué arrancaría o abriría en la máquina este comando de Docker"
+        }
         mcp::ASK_TOOL => "esta herramienta del servidor puede cambiar algo",
         mcp::TOOL_CHANGED => "la herramienta cambió desde que la confirmaste",
         manage::PERSON_OFF => "lo apagaste tú: solo tú lo vuelves a encender",
@@ -2289,6 +2292,7 @@ pub(crate) mod tests {
             clio_toolhost::SUSPECT_REASON,
             clio_toolhost::ROUND_REACHES,
             clio_toolhost::ROUND_UNITS,
+            clio_toolhost::docker::UNSEEN,
             clio_toolhost::mcp::ASK_TOOL,
             clio_toolhost::mcp::TOOL_CHANGED,
             clio_toolhost::manage::PERSON_OFF,

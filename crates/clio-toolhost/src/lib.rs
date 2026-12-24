@@ -29,6 +29,7 @@ pub mod catalog;
 mod channel_tools;
 pub mod channels;
 pub mod cli;
+pub mod docker;
 pub mod grant;
 pub mod host;
 mod jobs;
@@ -694,6 +695,11 @@ impl ToolHost {
     /// class `away.keeps` names. The one place that decides.
     pub fn kept_here(&self, session: &str, class: ask::Class) -> bool {
         (self.away || self.own_turn(session)) && self.away_keeps.contains(&class)
+    }
+
+    /// The turn `session` is in is one the person asked for, not one Clio started by herself.
+    pub fn ordered(&self, session: &str) -> bool {
+        !self.own_turn(session)
     }
 
     fn own_turn(&self, session: &str) -> bool {
@@ -1534,6 +1540,20 @@ impl ToolHost {
                     ssh::SSH_DIR_REFUSED,
                 );
             }
+            // What a line asks of this machine's Docker (S-75, S-81): one that would hand it the
+            // machine is refused here, so nothing waits and no yes opens it.
+            let docker = (req.tool == "exec")
+                .then(|| map.get("command").and_then(Value::as_str))
+                .flatten()
+                .and_then(|command| self.docker_look(h, command));
+            if let Some((rule, why)) = match docker {
+                Some(docker::Look::Refused) => Some(("access/refused", ask::ACCESS_REFUSED)),
+                Some(docker::Look::Unread) => Some(("docker/unread", docker::UNREAD)),
+                _ => None,
+            } {
+                let at = (h.cfg.state.as_path(), h.cfg.run.as_str());
+                return self.refuse_in_review(Some(at), &req, &req.args, rule, why);
+            }
             // An agent service's commands have no network: it reaches out only by its web tools.
             if self.scope.is_some()
                 && req.tool == "exec"
@@ -1599,14 +1619,22 @@ impl ToolHost {
                 }
                 _ => None,
             };
+            // What the person asked for on this machine's own Docker stays here: it runs, but for
+            // what has a class (volumes deleted, an image pushed) or Clio cannot tell.
+            let own_docker =
+                docker == Some(docker::Look::Runs) && class.is_none() && self.ordered(&req.session);
             // Nobody at the chat, or a turn of Clio's own (S-81): what reaches another machine by
             // itself, or uses `sudo`, waits as a `send` (`AWAY_KEPT`); asking for the network alone
             // (a build's downloads) or asking this machine's Docker what it has does not. Before its class: a `delete` that also reaches out
             // is a send too, not one bypass answers.
-            if req.tool == "exec" && self.kept_here(&req.session, ask::Class::Send) && {
-                let command = map.get("command").and_then(Value::as_str).unwrap_or("");
-                rules.sends_by_itself(command) || rules.uses_sudo(command)
-            } {
+            if req.tool == "exec"
+                && !own_docker
+                && self.kept_here(&req.session, ask::Class::Send)
+                && {
+                    let command = map.get("command").and_then(Value::as_str).unwrap_or("");
+                    rules.sends_by_itself(command) || rules.uses_sudo(command)
+                }
+            {
                 return self.aside(h, &req, ask::Class::Send, None, cancel);
             }
             if let Some(class) = class {
@@ -1626,6 +1654,10 @@ impl ToolHost {
                         .and_then(|w| rules.reason(class, w, machine))
                 };
                 return self.aside(h, &req, class, reason, cancel);
+            }
+            if docker == Some(docker::Look::Waits) {
+                let why = Some(docker::UNSEEN);
+                return self.aside(h, &req, ask::Class::Control, why, cancel);
             }
             // A session that read text the judge flagged asks before it reaches out, whatever
             // the command: what it read may be what wants out.
