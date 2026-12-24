@@ -2367,16 +2367,25 @@ impl HostRules {
             "is-failed",
             "is-system-running",
         ];
-        simple_commands(command)
+        // What a substitution or `xargs` adds to a line is not in its words: with no verb there, it
+        // may be one that changes something.
+        let unseen = ["$(", "`", "<(", ">(", "xargs"]
             .iter()
-            .any(|w| match w[0].as_str() {
-                "systemctl" => w[1..]
-                    .iter()
-                    .find(|a| !a.starts_with('-'))
-                    .is_some_and(|v| !READS.contains(&v.as_str())),
-                "service" => w.get(2).is_some_and(|v| v != "status"),
+            .any(|t| command.contains(t));
+        simple_commands(command).iter().any(|w| {
+            let units = matches!(w[0].as_str(), "systemctl" | "service");
+            let Some(args) = without_redirections(&w[1..]) else {
+                return units;
+            };
+            match w[0].as_str() {
+                "systemctl" => match systemctl_verb(&args) {
+                    Some(v) => !READS.contains(&v),
+                    None => unseen,
+                },
+                "service" => args.get(1).map_or(unseen, |v| *v != "status"),
                 _ => false,
-            })
+            }
+        })
     }
 
     /// The command names `sudo` anywhere, quoted or nested included: root reaches past every
@@ -2579,6 +2588,57 @@ fn past_redirections(w: &[String]) -> Option<&[String]> {
         rest = rest.get(1 + usize::from(alone)..).unwrap_or(&[]);
     }
     (rest.len() < w.len() && !rest.is_empty()).then_some(rest)
+}
+
+/// `args` without their redirections, each with its file in the same word or in the next (`> status
+/// restart x`: the file is no verb). `None`: a `<` or `>` glued to the end of another word (`x> f`),
+/// or with no plain file after it, where what is an argument and what a file is not told apart.
+fn without_redirections(args: &[String]) -> Option<Vec<&str>> {
+    let mut out = Vec::new();
+    let mut args = args.iter();
+    while let Some(a) = args.next() {
+        let to = a.trim_start_matches(|c: char| c.is_ascii_digit());
+        let alone = a.ends_with(['<', '>', '&', '|']);
+        match (to.starts_with(['<', '>']), alone) {
+            (true, true) => {
+                args.next().filter(|f| !f.contains(['<', '>']))?;
+            }
+            (true, false) => {}
+            (false, true) => return None,
+            (false, false) => out.push(a.as_str()),
+        }
+    }
+    Some(out)
+}
+
+/// The verb of `systemctl`'s arguments (`without_redirections`). An option not known to take no
+/// value may take the next word (`-H status restart x`): it is given instead, and it is no verb.
+fn systemctl_verb<'a>(args: &[&'a str]) -> Option<&'a str> {
+    const FLAGS: [&str; 13] = [
+        "--user",
+        "--system",
+        "--global",
+        "--failed",
+        "--all",
+        "--full",
+        "--quiet",
+        "--plain",
+        "--recursive",
+        "--no-pager",
+        "--no-legend",
+        "--version",
+        "--help",
+    ];
+    args.iter().copied().find(|a| {
+        let short = a.strip_prefix('-').filter(|o| !o.starts_with('-'));
+        let flag = FLAGS.contains(a)
+            || (a.starts_with("--") && a.contains('='))
+            || short.is_some_and(|o| {
+                let glued = o.len() > 1 && o.starts_with(['H', 'M', 't', 'p', 'P', 's', 'n', 'o']);
+                glued || o.chars().all(|c| "alqrh".contains(c))
+            });
+        !flag
+    })
 }
 
 fn normalize(words: &[String], out: &mut Vec<Vec<String>>) {
@@ -4453,6 +4513,23 @@ mod tests {
             "systemctl -H other status x",
             "echo x && systemctl --user enable foo",
             "service nginx reload",
+            // A redirection's file, or an option's value, is no verb.
+            "systemctl 2>/dev/null restart x",
+            "systemctl > status restart x",
+            "systemctl 2> status restart x",
+            "systemctl >| status restart x",
+            "systemctl --failed> status restart x",
+            "systemctl > >(cat) restart x",
+            "systemctl 2>/tmp/`date` restart x",
+            "systemctl $(echo restart) x",
+            "systemctl --user `true` restart x",
+            "echo restart x | xargs systemctl",
+            "systemctl -H status restart x",
+            "systemctl -lH status restart x",
+            "systemctl --property status restart x",
+            "systemctl --failed; systemctl restart x",
+            "service > status nginx restart",
+            "service nginx> status restart",
         ] {
             assert!(r.changes_units(c), "{c}");
         }
@@ -4462,7 +4539,16 @@ mod tests {
             "systemctl is-active nginx",
             "systemctl",
             "service nginx status",
+            "service nginx status 2>/dev/null",
+            "service --status-all",
             "journalctl -u nginx -n 50",
+            "systemctl --failed --no-legend 2>/dev/null | head",
+            "systemctl --user --failed 2>&1",
+            "systemctl --type=service --state=running > /tmp/x",
+            "systemctl list-units > /tmp/x",
+            "systemctl -al",
+            "systemctl -n50 status nginx",
+            "systemctl > /tmp/x status nginx",
         ] {
             assert!(!r.changes_units(c), "{c}");
         }

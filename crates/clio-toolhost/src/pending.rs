@@ -1161,6 +1161,11 @@ impl ToolHost {
                 self.cannot_ask(),
             );
         }
+        // Nor does a round leave anything waiting (S-71): what it would set aside goes in its notice.
+        if self.unattended {
+            let why = crate::ROUND_ONLY_READS;
+            return self.refuse_in_review(Some((state, run)), req, &args, "round/read-only", why);
+        }
         let now = now_ms();
         let network = args["network"].as_bool() == Some(true);
         // Nobody is at the chat, or the turn is Clio's own (S-81): what `away.keeps` names is the
