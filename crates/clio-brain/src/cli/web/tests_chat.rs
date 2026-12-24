@@ -1857,6 +1857,54 @@ fn a_dead_turns_messages_wait_again_once() {
     assert!(chat::take(&d, "principal").unwrap().is_none(), "it ended");
 }
 
+// What a newer Clio left in the queue, of a kind this one does not know (no words, a field it
+// ignores), is dropped unsaid, also when a turn that died gives it back: no message of the person's,
+// none that failed, no place of theirs taken, no turn started, on the page or at the terminal.
+#[test]
+fn an_item_of_a_kind_this_clio_does_not_know_is_dropped() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    session(
+        &d,
+        "r1",
+        None,
+        None,
+        &[("user", "uno"), ("assistant", "dos")],
+    );
+    let p = d.data.join("web/chat/principal.json");
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    let new = json!({"client_id": "new:1", "text": "", "at_ms": 1, "later": "x"});
+    let newer = |taken: &Value| {
+        let s = json!({"next_turn": 3, "queue": vec![new.clone(); chat::MAX_QUEUED],
+            "taken": taken, "seen": [{"client_id": "new:1", "turn": 2}]});
+        std::fs::write(&p, s.to_string()).unwrap();
+    };
+    let dead = |sent: bool| {
+        json!([{"of": {"turn": 2, "queued": [new.clone()]}, "sent": sent,
+            "by": {"pid": std::process::id(), "pid_start": 0}}])
+    };
+    for taken in [json!([]), dead(false), dead(true)] {
+        newer(&taken);
+        let (_, ev) = page_events(&d);
+        assert_eq!(ev["queued"], 0, "{ev}");
+        assert!(!chat::any_waits(&d));
+        newer(&taken);
+        assert!(chat::tick(&d, &mut HashMap::new(), record) && started(&d).is_empty());
+        newer(&taken);
+        assert_eq!(chat::take(&d, "principal").unwrap(), None);
+        newer(&taken);
+        assert_eq!(chat::taken_by(&d, "r1").unwrap(), None);
+        // The person's own goes, alone.
+        newer(&taken);
+        chat::queue(&d, "principal", "hola", "c1").unwrap();
+        let (_, t) = chat::taken_by(&d, "r1").unwrap().unwrap();
+        assert_eq!((t.text().as_str(), t.queued.len()), ("hola", 1));
+        let (_, ev) = page_events(&d);
+        assert!(!ev.to_string().contains(r#""kind":"error""#), "{ev}");
+    }
+}
+
 // A turn that died once its words were with the model ends with an error that shows them, and they
 // are never sent again, not even when the page sends them again with the same id.
 #[test]

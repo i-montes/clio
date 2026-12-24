@@ -74,7 +74,8 @@ pub(crate) type Start = fn(&Dirs, &str, &away::AwayWhy) -> Res<()>;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Queued {
     pub client_id: String,
-    /// The person's words (none, with `sign_in`).
+    /// The person's words, never empty in a message of theirs (`send`). Any other kind of item
+    /// leaves them empty, so a Clio that does not know that kind drops it (`recover`).
     pub text: String,
     pub at_ms: i64,
     /// The remote server whose sign-in ended on the page: no words of the person's, the model
@@ -163,8 +164,8 @@ impl Taken {
     pub fn text(&self) -> String {
         self.queued
             .iter()
-            .filter(|q| q.sign_in.is_none())
             .map(|q| q.text.as_str())
+            .filter(|t| !t.is_empty())
             .collect::<Vec<_>>()
             .join("\n\n")
     }
@@ -174,9 +175,9 @@ impl Taken {
         self.queued.iter().filter_map(|q| q.sign_in.as_deref())
     }
 
-    /// It took only ends of sign-ins, no message of the person's.
+    /// It took no message of the person's, only other items (ends of sign-ins).
     pub(crate) fn no_words(&self) -> bool {
-        !self.queued.is_empty() && self.queued.iter().all(|q| q.sign_in.is_some())
+        !self.queued.is_empty() && self.queued.iter().all(|q| q.text.is_empty())
     }
 
     fn ids(&self) -> Vec<&str> {
@@ -520,7 +521,8 @@ pub(crate) fn sent(d: &Dirs, key: &str, t: &Taken) -> Res<()> {
 /// The turns whose process died (killed, the machine restarted) end here. One whose words had not
 /// gone to the model gives them back; `MAX_DEATHS` of those in a row, and they are left as not
 /// sent, not tried for ever. One that had sent them may have acted on them: it ends with an error
-/// that says so, for the person to decide.
+/// that says so, for the person to decide. What waits then is only what this Clio knows: an item with
+/// no words and of no kind of its own, which a newer one left, is dropped.
 fn recover(s: &mut State) {
     let (alive, dead): (Vec<_>, Vec<_>) = std::mem::take(&mut s.taken)
         .into_iter()
@@ -565,6 +567,8 @@ fn recover(s: &mut State) {
             json!({"kind": "turn_end", "turn": t.turn, "outcome": "not_run"}),
         );
     }
+    s.queue
+        .retain(|q| !q.text.is_empty() || q.sign_in.is_some());
 }
 
 /// The messages of `t` never reached the model: sent again with their ids, they are taken.
@@ -866,7 +870,7 @@ pub(crate) fn any_waits(d: &Dirs) -> bool {
 
 /// How many messages of the person's wait.
 fn theirs(s: &State) -> usize {
-    s.queue.iter().filter(|q| q.sign_in.is_none()).count()
+    s.queue.iter().filter(|q| !q.text.is_empty()).count()
 }
 
 /// The first message that waits for a turn, those of a turn that died among them.
