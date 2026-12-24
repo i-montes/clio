@@ -1569,7 +1569,7 @@ fn shown(entries: &[Value], s: &Scrubber) -> Vec<Value> {
                     }
                 }
             }
-            Some("assistant") if !text.trim().is_empty() && !(board && answer.is_some()) => {
+            Some("assistant") if !(text.trim().is_empty() || board && answer.is_some()) => {
                 answer = Some(line("clio", &s.scrub(text.trim())));
             }
             _ => {}
