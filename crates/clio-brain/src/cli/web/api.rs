@@ -339,7 +339,9 @@ fn reject(d: &Dirs, s: &Scrubber, id: &str) -> Out {
     }
     said(
         s,
-        pending::reject(d, id).map(|p| crate::tr!("rechazado {}", "rejected {}", p.id)),
+        pending::reject(d, id)
+            .inspect(|p| chat::answered(d, p, false))
+            .map(|p| crate::tr!("rechazado {}", "rejected {}", p.id)),
     )
 }
 
@@ -381,20 +383,21 @@ fn answer_secret(d: &Dirs, s: &Scrubber, id: &str, digest: &str, value: &SecretV
 }
 
 /// `pending::answer_secret`: a remote server's key is its sign-in, so a conversation that waited on
-/// it, the one that asked for this key too, hears how it went (`chat::signed`).
+/// it, the one that asked for this key too, hears how it went (`chat::signed`); of any other, the one
+/// that asked for it (`chat::answered`).
 fn give_secret(d: &Dirs, id: &str, value: Option<&SecretValue>) -> Res<String> {
-    let waited = pending::waiting(d)
-        .into_iter()
-        .find(|p| p.id == id)
-        .and_then(|p| {
-            let name = p.args["server"].as_str()?.to_owned();
-            let mut waited = mcp_login::waits_now(d, &name).then(|| chat::waiting_on(d, &name))?;
-            waited.extend(channels::of_run(d, &p.run).map(|(key, _)| (key, p.run)));
-            Some((waited, name))
-        });
+    let asked = pending::waiting(d).into_iter().find(|p| p.id == id);
+    let waited = asked.as_ref().and_then(|p| {
+        let name = p.args["server"].as_str()?.to_owned();
+        let mut waited = mcp_login::waits_now(d, &name).then(|| chat::waiting_on(d, &name))?;
+        waited.extend(channels::of_run(d, &p.run).map(|(key, _)| (key, p.run.clone())));
+        Some((waited, name))
+    });
     let shown = pending::answer_secret(d, id, value)?.1;
     if let Some((waited, name)) = waited {
         chat::signed(d, &name, waited);
+    } else if let Some(p) = asked {
+        chat::answered(d, &p, value.is_some());
     }
     Ok(shown)
 }

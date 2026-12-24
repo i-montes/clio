@@ -861,6 +861,7 @@ fn go(d: &Dirs, key: &str, why: &AwayWhy, data: &str, chain: u8, ask: &'static s
             turned: Some(&turned),
             acted: Some(&|s: &dyn Session| chat::sign_ins(d, key, &s.sign_ins_due())),
             sending: None,
+            after_yes: false,
         },
     );
     if let Some(t) = taken.into_inner() {
