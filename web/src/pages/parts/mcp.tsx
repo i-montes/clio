@@ -201,7 +201,7 @@ function SignIn({
             )}
           </>
         ) : data?.said ? (
-          <p className="whitespace-pre-wrap">{data.said}</p>
+          <p>{fill(t.mcp.signInDone, { name: title })}</p>
         ) : data?.url ? (
           <>
             <Button asChild>
@@ -389,10 +389,7 @@ function Server({
         title={s.title}
         about={s.description}
         badge={
-          <Badge
-            title={s.state}
-            variant={todo ? "warning" : s.on ? "success" : "secondary"}
-          >
+          <Badge variant={todo ? "warning" : s.on ? "success" : "secondary"}>
             {todo?.says ?? (s.on ? t.on : t.off)}
           </Badge>
         }

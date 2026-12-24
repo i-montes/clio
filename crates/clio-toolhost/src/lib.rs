@@ -44,6 +44,7 @@ pub use ops::image_mime;
 pub mod pending;
 mod sanitize;
 pub mod scope;
+mod self_check;
 mod server;
 pub mod services;
 pub mod skill_add;
@@ -204,7 +205,7 @@ pub const ROUND_REACHES: &str = "a round reaches nothing outside by itself";
 /// Why a round's change to a unit waits for the person.
 pub const ROUND_UNITS: &str = "a round changes no service";
 /// The tools a round never uses: each changes something, or needs the person.
-const ROUND_REFUSED: [&str; 28] = [
+const ROUND_REFUSED: [&str; 29] = [
     "fs_write",
     "fs_mkdir",
     "skill_write",
@@ -240,6 +241,8 @@ const ROUND_REFUSED: [&str; 28] = [
     "channel_archive",
     "channel_rename",
     "channel_read",
+    // Her own trouble (S-58) is for her to go on with the person's work: a round only reports.
+    "self_check",
 ];
 
 /// Whether a round's call (`tool`, `args`) changes something: a refused tool, a manage act but
@@ -1080,23 +1083,46 @@ impl ToolHost {
         cancel: &dyn Fn() -> bool,
         queued: &dyn Fn(bool),
     ) -> Response {
-        if self.scope.is_none() || subagent::INTERNAL_OPS.contains(&req.tool.as_str()) {
-            return self.handle_call(req, cancel, queued);
-        }
-        // An agent service's run: each refusal is noted for its report (S-78).
         let a = |k: &str| req.args.get(k).and_then(Value::as_str).unwrap_or("");
         let what = match req.tool.as_str() {
             "mcp_call" => format!("{}.{}", a("server"), a("tool")),
             "exec" => a("command").to_owned(),
             _ => a("path").to_owned(),
         };
-        let (tool, what) = (self.clean(&req.tool), self.clean(&what));
+        let network = req.args["network"] == true;
+        let (tool, session) = (req.tool.clone(), req.session.clone());
+        host::call_begins(&tool);
         let r = self.handle_call(req, cancel, queued);
-        if !r.ok && r.decision.outcome != "allow" {
+        self.log_denied(&r.decision, &session, &tool, &what, network);
+        // An agent service's run: each refusal is noted for its report (S-78).
+        if self.scope.is_some()
+            && !subagent::INTERNAL_OPS.contains(&tool.as_str())
+            && !r.ok
+            && r.decision.outcome != "allow"
+        {
+            let (tool, what) = (self.clean(&tool), self.clean(&what));
             let why = r.decision.reason.clone();
             scope::note_refusal(&self.run_dir, &scope::Refusal { tool, what, why });
         }
         r
+    }
+
+    /// The action log's line of a denied call whose tool left none (S-58). Not of a request that
+    /// is no call (`protocol`, `NOT_WAITING`), nor of `self_check`, which would then read its own.
+    fn log_denied(&self, d: &DecisionOut, session: &str, tool: &str, what: &str, network: bool) {
+        let Some(h) = &self.host else { return };
+        if d.outcome != "deny"
+            || matches!(d.rule.as_str(), "protocol" | subagent::NOT_WAITING)
+            || tool == "self_check"
+            || host::left_a_line()
+        {
+            return;
+        }
+        let line = |s: &str| judge::one_line(&self.clean(s));
+        let (tool, what) = (line(tool), line(what));
+        if let Err(e) = h.log(session, &tool, &what, network, "deny", &d.rule, None) {
+            eprintln!("clio-toolhost: the action log lost a line: {e}");
+        }
     }
 
     fn handle_call(
@@ -1195,6 +1221,7 @@ impl ToolHost {
             "task_add" | "task_update" | "task_list" if !closing() => {
                 return self.task_op(&req, &map);
             }
+            "self_check" if !closing() => return self.self_check(&req),
             // The judge may be asked for a channel's texts: no lock held.
             "channel_create" | "channel_list" | "channel_send" | "channel_archive"
             | "channel_rename" | "channel_read"

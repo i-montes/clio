@@ -18,12 +18,9 @@ import { Create } from "./pages/create";
 import { General } from "./pages/general";
 import { KeysPage } from "./pages/keys";
 import { Login } from "./pages/login";
-import { AwayPage } from "./pages/parts/away";
+import { AutoPage } from "./pages/parts/auto";
 import { McpPage } from "./pages/parts/mcp";
-import { PartsRoundPage } from "./pages/parts/round";
-import { ServicesPage } from "./pages/parts/services";
 import { SkillsPage } from "./pages/parts/skills";
-import { WakesPage } from "./pages/parts/wakes";
 import { ConfigSection, Settings } from "./pages/settings";
 import { ActivityPage } from "./pages/state/activity";
 import { DoctorPage } from "./pages/state/doctor";
@@ -44,7 +41,11 @@ const moved = {
   "state/activity": "/settings/state/activity",
   "state/permissions": "/settings/permissions",
   "state/usage": "/usage",
-  "state/round": "/parts/round",
+  "state/round": "/parts/auto#round",
+  "parts/away": "/parts/auto#away",
+  "parts/round": "/parts/auto#round",
+  "parts/wakes": "/parts/auto#wakes",
+  "parts/services": "/parts/auto#services",
 };
 
 /** Everything but the login: the page while there is a server and a session. */
@@ -120,10 +121,7 @@ function Shell() {
         >
           <Route path="parts" element={<McpPage />} />
           <Route path="parts/skills" element={<SkillsPage />} />
-          <Route path="parts/services" element={<ServicesPage />} />
-          <Route path="parts/wakes" element={<WakesPage />} />
-          <Route path="parts/round" element={<PartsRoundPage />} />
-          <Route path="parts/away" element={<AwayPage />} />
+          <Route path="parts/auto" element={<AutoPage />} />
           <Route path="usage" element={<UsagePage />} />
           <Route path="settings" element={<Settings />}>
             <Route index element={<General onStop={stop} />} />

@@ -920,6 +920,49 @@ fn approve_runs_once_and_reject_expired_or_changed_never_run() {
     assert!(approver.approve("nada", now()).is_err());
 }
 
+// S-58: the tool's own line, or the host's when the tool leaves none.
+#[test]
+fn every_denied_call_leaves_exactly_one_line() {
+    let e = env();
+    let own = p(&e.config.join("x"));
+    let wake = json!({"name": "a", "in": "90m", "note": "call Ana"});
+    for (tool, args, what) in [
+        ("wake_set", wake, ""),
+        (
+            "mcp_call",
+            json!({"server": "notion", "tool": "search", "arguments": {"q": "Ana"}}),
+            "notion.search",
+        ),
+        ("fs_read", json!({"path": own}), own.as_str()),
+        ("fs_write", json!({"path": own, "content": "Ana"}), &own),
+        ("exec", json!({"command": ""}), ""),
+        ("no_such_tool", json!({}), ""),
+    ] {
+        let before = actions(&e).len();
+        let r = call(&e, "s", tool, args);
+        assert_eq!(r.decision.outcome, "deny", "{tool}: {r:?}");
+        let log = actions(&e);
+        assert_eq!(log.len(), before + 1, "{tool}: {log:?}");
+        let l = &log[before];
+        assert_eq!(
+            (&l["tool"], &l["outcome"], &l["what"], &l["session"]),
+            (&json!(tool), &json!("deny"), &json!(what), &json!("s"))
+        );
+        assert_eq!(l["rule"], r.decision.rule);
+        assert!(!l.to_string().contains("Ana"), "{l}");
+    }
+    // What is no call, and her look at the log itself, leave none.
+    let before = actions(&e).len();
+    for (session, tool) in [("not a session", "wake_set"), ("s", "self_check")] {
+        assert_eq!(
+            call(&e, session, tool, json!({})).decision.outcome,
+            "deny",
+            "{tool}"
+        );
+    }
+    assert_eq!(actions(&e).len(), before);
+}
+
 #[test]
 fn a_second_undo_says_there_is_nothing_left() {
     let e = env();
@@ -1517,7 +1560,9 @@ fn a_background_command_is_logged_cleaned_capped_per_session_and_stopped_with_th
         std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    let lines = actions(&e);
+    // The command's own lines: each `job_output` refused above has one too (S-58).
+    let mut lines = actions(&e);
+    lines.retain(|l| l["tool"] == "exec");
     let outcomes: Vec<_> = lines.iter().map(|l| l["outcome"].clone()).collect();
     assert_eq!(outcomes, ["start", "done"], "{lines:?}");
     assert!(lines[1]["exit_code"] == 4 && !lines[0]["what"].as_str().unwrap().contains(KEY));

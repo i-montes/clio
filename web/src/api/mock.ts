@@ -116,11 +116,7 @@ const pending = {
       class: "delete",
       reason: "Borra archivos",
       what: "rm -rf build/",
-      rows: [
-        { kind: "head", text: "Borrar la carpeta build/" },
-        { kind: "label", text: "Orden" },
-        { kind: "text", text: "rm -rf build/" },
-      ],
+      rows: null as { kind: string; text: string }[] | null,
       secret: null,
       suspect: false,
       keeps: null,
@@ -597,7 +593,7 @@ const fixed: Record<string, unknown> = {
         ms: 42_000,
         by: "timer",
         run: "r-demo-3",
-        outcome: "Terminó y avisó.",
+        outcome: "2 thing(s) found, 1 told",
         notices: ["Hay dos notas nuevas en Lecturas."],
         aside: 1,
         raw: null,
@@ -607,7 +603,7 @@ const fixed: Record<string, unknown> = {
         ms: 18_000,
         by: "person",
         run: null,
-        outcome: "Terminó sin avisos.",
+        outcome: "nothing to tell",
         notices: [],
         aside: 0,
         raw: null,
@@ -615,8 +611,28 @@ const fixed: Record<string, unknown> = {
     ],
   },
   "/api/parts/round": { running: false, said: null, error: null },
-  "/api/parts/wakes": { wakes: [] },
-  "/api/parts/away": { off: false, lines: ["Ninguna corrida sin ti todavía."] },
+  "/api/parts/wakes": {
+    wakes: [
+      {
+        id: "w1",
+        line: "w1 · mirar el envío · 2026-12-24 09:00 · esperando · «Principal»",
+        waiting: true,
+        at_ms: now + 20 * 60 * min,
+        note: "Mirar si ya llegó el paquete.",
+      },
+    ],
+  },
+  "/api/parts/away": {
+    off: false,
+    lines: [
+      "09:12 · resume · corrida r-demo-4 · done · 3 turno(s) · 2 min 10 s",
+      "  El borrador del informe quedó listo para que lo leas.",
+      "02:30 · wake w0 · corrida r-demo-5 · done · 1 turno(s) · 40 s",
+      "",
+      "avisos:",
+      "  09:14 Clio went on by herself (resume): El borrador del informe quedó listo para que lo leas.",
+    ],
+  },
   "/api/parts/mcp": mcp,
   "/api/parts/skills": {
     skills: [
@@ -631,7 +647,22 @@ const fixed: Record<string, unknown> = {
       },
     ],
   },
-  "/api/parts/services": { services: [], lines: [], timer: true },
+  "/api/parts/services": {
+    services: [
+      {
+        name: "copia-de-notas",
+        description: "Guarda una copia de tus notas cada noche",
+        enabled: true,
+        off: null,
+        version: 1,
+        versions: 1,
+        failures: 0,
+        run: { running: false, said: null, error: null },
+      },
+    ],
+    lines: ["copia-de-notas [on] · every day at 02:00 · next 02:00 · last: 02:00 ok 4 s"],
+    timer: true,
+  },
   "/api/config": {
     error: null,
     connectors: [],

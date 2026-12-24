@@ -58,13 +58,16 @@ archived ones are folded at the end.
   «Disponibles / Available» with «Conectar / Connect».
 - «Skills»: what you know how to do from instructions. On, off, «Versión anterior / Previous version»,
   «Quitar / Remove», and «Añadir skills / Add skills» from a folder or from GitHub.
-- «Servicios / Services»: what runs by itself. «Correr ahora / Run now», on, off, what each printed,
-  and the timer that starts them all.
-- «Despertares / Wakes»: when you said you would come back, with «Cancelar el despertar / Cancel the wake».
-- «Ronda / Round»: «Una ronda ahora / A round now», whether it reads their accounts
-  («Mirar los conectores / Look at the connectors»), and what the last ones said.
-- «Ausencia / Away»: whether you go on without them, «Parar la corrida de ahora / Stop the run now»,
-  and what you did in the last ones.
+- «Por su cuenta / On her own»: all you do with nobody asking. First «Temporizador / Timer»: with it
+  off no service, round or wake starts by itself. Then, one part under another:
+  - «Ausencia / Away»: whether you go on without them,
+    «Parar lo que hace ahora / Stop what she is doing now», and what you last did so.
+  - «Ronda / Round»: «Una ronda ahora / A round now», whether it reads their accounts
+    («Leer tus apps conectadas / Read your connected apps»), and what the last ones told.
+  - «Despertares / Wakes»: when you said you would come back, with
+    «Cancelar el despertar / Cancel the wake».
+  - «Servicios / Services»: what repeats by itself. «Correr ahora / Run now», on, off, and what
+    each printed.
 
 ## Memoria / Memory
 
@@ -93,7 +96,8 @@ they pay nothing more. Below, the caps.
   «Guardar un secreto / Store a secret».
 - «Estado / Status»: «Resumen / Overview», «Revisión / Check-up» (what is wrong and what to do) and
   «Actividad / Activity» (all you did).
-- «Avanzado / Advanced», one part each. A change there counts after «Guardar / Save»:
+- «Avanzado / Advanced», folded: press it and its parts open. A change there counts after
+  «Guardar / Save»:
   - «Modelo / Model»: «Conector / Connector» (from the next conversation), «Modelo / Model»,
     «Esfuerzo / Effort».
   - «Modo / Mode»: whether you work on the real machine or on a copy of a project.

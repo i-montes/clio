@@ -19,16 +19,15 @@ import {
 } from "../api/schemas";
 import { btn, chip, focus, Group, Head, Ring } from "../components/design";
 import { Alert, AlertDescription } from "../components/ui/alert";
-import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Dialog } from "../components/ui/dialog";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { toast } from "../components/ui/toast";
-import { fill, useT } from "../i18n";
+import { fill, say, useT } from "../i18n";
 import { withIdea } from "../lib/chat";
 import { when } from "../lib/format";
-import { waits } from "../lib/tasks";
+import { aboutOf, titleOf, waits } from "../lib/tasks";
 import { cn } from "../lib/utils";
 import { useDrafts, useUi } from "../store/ui";
 import { useAct } from "./parts/common";
@@ -95,9 +94,8 @@ type Pending = z.infer<typeof PendingSchema>;
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** What an item is, in one line: the chat box's own first line, or the command itself. */
-export const headOf = (item: PendingItem) =>
-  item.secret ? item.secret.name : (item.rows?.find((r) => r.kind === "head")?.text ?? item.what);
+/** What an item is, in one line, for its row and its card in the chat. */
+export const headOf = (item: PendingItem) => titleOf(item, say().web.ap);
 
 /** The board with the closed tasks too (Resueltas). */
 const TASKS = "/api/tasks?all=1";
@@ -136,7 +134,8 @@ function useApprove() {
       const body = { items: items.map((i) => ({ id: i.id, digest: i.digest })), window };
       const r = await api("/api/pending/approve", ApprovedSchema, { method: "POST", body });
       for (const d of r.done) {
-        if (d.error) toast({ kind: "error", title: `${w.failed} · ${d.id}`, body: d.error });
+        const item = items.find((i) => i.id === d.id);
+        if (d.error) toast({ kind: "error", title: item ? `${w.failed} · ${headOf(item)}` : w.failed, body: d.error });
       }
       return true;
     } catch (e) {
@@ -201,8 +200,7 @@ function ApproveDialog({ items, data, onClose }: { items: PendingItem[]; data: P
               <span className="text-muted-foreground">
                 {n + 1}/{items.length}
               </span>
-              <Badge variant="warning">{i.class}</Badge>
-              <span className="font-mono text-xs text-muted-foreground">{i.id}</span>
+              <span className="font-medium">{headOf(i)}</span>
             </p>
             {i.suspect && (
               <Alert variant="destructive">
@@ -364,31 +362,21 @@ function Fold({
   ring,
   title,
   sub,
-  mono,
   children,
 }: {
   ring: Parameters<typeof Ring>[0]["kind"];
   title: string;
   sub: string;
-  mono?: boolean;
-  children?: ReactNode;
+  children: ReactNode;
 }) {
-  const head = (
-    <>
-      <Ring kind={ring} />
-      <span className="min-w-0 flex-1">
-        <b className={cn("block text-[15px] leading-snug font-medium break-words", mono && "font-mono text-[13.5px]")}>
-          {title}
-        </b>
-        <span className="text-[12.5px] text-muted-foreground">{sub}</span>
-      </span>
-    </>
-  );
-  if (!children) return <div className="flex items-center gap-3.5 border-b py-3.5">{head}</div>;
   return (
     <details className="group border-b">
       <summary className="-mx-2.5 flex cursor-pointer list-none items-center gap-3.5 rounded-xl px-2.5 py-3.5 transition-colors outline-none hover:bg-hover focus-visible:ring-[3px] focus-visible:ring-ring/60 [&::-webkit-details-marker]:hidden">
-        {head}
+        <Ring kind={ring} />
+        <span className="min-w-0 flex-1">
+          <b className="block text-[15px] leading-snug font-medium break-words">{title}</b>
+          <span className="block truncate text-[12.5px] text-muted-foreground">{sub}</span>
+        </span>
         <ChevronRight className="size-4 text-muted-foreground transition-transform group-open:rotate-90" />
       </summary>
       <div className="pb-4 pl-[34px]">{children}</div>
@@ -453,7 +441,7 @@ function TaskRow({ task, name }: { task: Task; name: (k: string) => string }) {
   const refresh = [TASKS];
   const open = task.state !== "cerrada";
   const at = (verb: string) => `/api/tasks/${encodeURIComponent(task.id)}/${verb}`;
-  const sub = [task.due_ms ? fill(w.due, { time: when(task.due_ms) }) : task.said, task.channel && name(task.channel)]
+  const sub = [task.due_ms ? fill(w.due, { time: when(task.due_ms) }) : w.states[task.state], task.channel && name(task.channel)]
     .filter(Boolean)
     .join(" · ");
   return (
@@ -569,8 +557,13 @@ export function Approvals() {
   const p = pending.data;
   // Without the ones made only for an approval: the item is what the person answers.
   const tasks = board.data?.tasks.filter((x) => !x.aside);
-  if (error) return <Failed error={error} />;
-  if (!p || !tasks) return <Loading />;
+  if (error || !p || !tasks)
+    return (
+      <>
+        <Head title={t.web.tabs.approvals} />
+        {error ? <Failed error={error} /> : <Loading />}
+      </>
+    );
 
   const name = (k: string) => channels?.find((c) => c.key === k)?.name ?? k;
   const items = p.items.filter((i) => !only || i.channel === only);
@@ -630,7 +623,7 @@ export function Approvals() {
         </button>
       )}
       {items.map((i) => (
-        <Fold key={i.id} ring="wait" title={headOf(i)} sub={`${t.web.waits} · ${i.class}`} mono={!i.rows && !i.secret}>
+        <Fold key={i.id} ring="wait" title={headOf(i)} sub={aboutOf(i, w) ?? t.web.waits}>
           <PendingBody item={i} hours={p.window_hours} />
         </Fold>
       ))}
@@ -650,7 +643,9 @@ export function Approvals() {
             <TriangleAlert className="mt-0.5 size-4 shrink-0" /> {t.estado.approvals.interruptedHelp}
           </p>
           {p.interrupted.map((i) => (
-            <Fold key={i.id} ring="off" title={i.line} sub={i.id} mono />
+            <Fold key={i.id} ring="off" title={w.cut} sub={w.cutSub}>
+              <p className="font-mono text-xs break-words">{i.line}</p>
+            </Fold>
           ))}
         </>
       )}

@@ -11,7 +11,7 @@ import { Switch } from "../../components/ui/switch";
 import { toast } from "../../components/ui/toast";
 import { useT } from "../../i18n";
 import { Rounds } from "../state/round";
-import { Confirm, PartsPage, useAct } from "./common";
+import { Confirm, Part, useAct } from "./common";
 
 const NOW = "/api/parts/round";
 
@@ -90,7 +90,7 @@ function Connectors() {
 }
 
 /** The round: one now, whether it looks at the connectors, and the last ones. */
-export function PartsRoundPage() {
+export function Round() {
   const t = useT().piezas;
   const w = t.round;
   const { mutate } = useSWRConfig();
@@ -112,7 +112,7 @@ export function PartsRoundPage() {
     was.current = running;
   }, [running, data, mutate, w.finished, t.failed]);
   return (
-    <PartsPage title={w.title} subtitle={w.subtitle}>
+    <Part id="round" title={w.title} subtitle={w.subtitle}>
       <Card>
         <CardContent className="flex flex-col gap-4">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -144,6 +144,6 @@ export function PartsRoundPage() {
         </CardContent>
       </Card>
       <Rounds />
-    </PartsPage>
+    </Part>
   );
 }

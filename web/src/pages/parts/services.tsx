@@ -11,8 +11,8 @@ import { cn } from "../../lib/utils";
 import { Failed, Loading } from "../state/tabs";
 import {
   Empty,
-  Lines,
-  PartsPage,
+  Log,
+  Part,
   RecordCard,
   ShowDialog,
   useAct,
@@ -63,59 +63,63 @@ function Service({
   );
 }
 
-export function ServicesPage() {
+/** The switch of all of «Por su cuenta»: the timer starts the services, the rounds and the wakes. */
+export function StartsAlone() {
   const w = useT().piezas.services;
   const { data, error } = useLive(LIST, ServicesSchema);
   const { busy, run } = useAct();
+  if (error) return <Failed error={error} />;
+  if (!data) return <Loading />;
   return (
-    <PartsPage title={w.title} subtitle={w.subtitle}>
+    <Card>
+      <CardContent className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-start gap-3">
+          <Timer className="mt-0.5 size-5 shrink-0 text-muted-foreground" />
+          <div className="flex flex-col gap-0.5">
+            <span className="font-medium">{w.timer}</span>
+            <span className="text-sm text-muted-foreground">
+              {data.timer ? w.timerOn : w.timerOff}
+            </span>
+          </div>
+        </div>
+        <Button
+          variant={data.timer ? "outline" : "default"}
+          size="sm"
+          className="self-start sm:self-center"
+          disabled={busy !== null}
+          onClick={() =>
+            void run(`${LIST}/timer`, { on: !data.timer }, [LIST])
+          }
+        >
+          {data.timer ? w.disable : w.enable}
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}
+
+/** What runs on a schedule. */
+export function Services() {
+  const w = useT().piezas.services;
+  const { data, error } = useLive(LIST, ServicesSchema);
+  return (
+    <Part id="services" title={w.title} subtitle={w.subtitle}>
       {error ? (
         <Failed error={error} />
       ) : !data ? (
         <Loading />
+      ) : data.services.length === 0 ? (
+        <Empty>{w.none}</Empty>
       ) : (
         <>
-          <Card>
-            <CardContent className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-start gap-3">
-                <Timer className="mt-0.5 size-5 shrink-0 text-muted-foreground" />
-                <div className="flex flex-col gap-0.5">
-                  <span className="font-medium">{w.timer}</span>
-                  <span className="text-sm text-muted-foreground">
-                    {data.timer ? w.timerOn : w.timerOff}
-                  </span>
-                </div>
-              </div>
-              <Button
-                variant={data.timer ? "outline" : "default"}
-                size="sm"
-                className="self-start sm:self-center"
-                disabled={busy !== null}
-                onClick={() =>
-                  void run(`${LIST}/timer`, { on: !data.timer }, [LIST])
-                }
-              >
-                {data.timer ? w.disable : w.enable}
-              </Button>
-            </CardContent>
-          </Card>
-          {data.services.length === 0 ? (
-            <Empty>{w.none}</Empty>
-          ) : (
-            <>
-              <div className="flex flex-col gap-4">
-                {data.services.map((r) => (
-                  <Service key={r.name} r={r} />
-                ))}
-              </div>
-              <section className="flex flex-col gap-2">
-                <h2 className="text-lg font-semibold">{w.status}</h2>
-                <Lines lines={data.lines} />
-              </section>
-            </>
-          )}
+          <div className="flex flex-col gap-4">
+            {data.services.map((r) => (
+              <Service key={r.name} r={r} />
+            ))}
+          </div>
+          <Log lines={data.lines} />
         </>
       )}
-    </PartsPage>
+    </Part>
   );
 }
