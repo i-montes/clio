@@ -1175,8 +1175,10 @@ pub(crate) fn route(d: &Dirs, method: &str, path: &str, query: &str, body: &Valu
         .strip_prefix("/api/channels")
         .filter(|r| r.is_empty() || r.starts_with('/'))?;
     let w: Vec<&str> = rest.split('/').skip(1).collect();
+    // A page opened for the first time asks for `principal` before the list, which is what makes it.
     if let [key, ..] = w.as_slice()
         && channels::get(&person_channels::dir(d), key).is_none()
+        && person_channels::all(d).iter().all(|c| c.key != **key)
     {
         return Some(not_found());
     }

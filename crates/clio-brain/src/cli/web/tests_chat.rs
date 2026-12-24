@@ -1965,6 +1965,18 @@ fn all_die(d: &Dirs) {
     std::fs::write(&p, s.to_string()).unwrap();
 }
 
+// The very first thing a page asks for is the main channel: it is there, with nothing made before.
+#[test]
+fn the_main_channel_is_there_from_the_first_request() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    let get = |key: &str| {
+        let path = format!("/api/channels/{key}/messages");
+        chat::route(&d, "GET", &path, "", &Value::Null).unwrap().0
+    };
+    assert_eq!((get("principal"), get("other")), (200, 404));
+}
+
 // A turn that took messages and died before they went to the model gives them back, first and once
 // (the page's retry with the same id finds them waiting), and they are taken again; one that lives
 // keeps them. The state is one that Clio 0.21.0 wrote.
