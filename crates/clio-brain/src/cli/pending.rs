@@ -1048,6 +1048,9 @@ fn spanish(why: &str) -> Option<&'static str> {
         ask::SUDO_DELETES => {
             "borra con sudo, por encima de toda protección y sin vuelta atrás: solo se hace con tu propio sí"
         }
+        ask::DOCKER_DELETES => {
+            "borra volúmenes de Docker, o todo lo que Docker no usa, sin vuelta atrás: solo se hace con tu propio sí"
+        }
         ask::SSH_DIR => "~/.ssh es solo tuyo: un archivo de ahí se lee o se cambia solo con tu sí",
         ask::SIGNS_IN => {
             "entrar a un servidor MCP o salir de él, y su credencial en el baúl, nunca son un comando del modelo: para entrar, lo pide con mcp_manage (acción sign-in) y Clio lo abre en tu pantalla; nunca lo corre, ni te pide su dirección, código o token"
@@ -1063,6 +1066,9 @@ fn spanish(why: &str) -> Option<&'static str> {
         }
         clio_toolhost::ROUND_REACHES => "una ronda no llega a nada de fuera por sí sola",
         clio_toolhost::ROUND_UNITS => "una ronda no cambia ningún servicio",
+        clio_toolhost::docker::UNSEEN => {
+            "Clio no puede saber qué arrancaría o abriría en la máquina este comando de Docker"
+        }
         mcp::ASK_TOOL => "esta herramienta del servidor puede cambiar algo",
         mcp::TOOL_CHANGED => "la herramienta cambió desde que la confirmaste",
         manage::PERSON_OFF => "lo apagaste tú: solo tú lo vuelves a encender",
@@ -2352,12 +2358,14 @@ pub(crate) mod tests {
             clio_toolhost::ask::MACHINE,
             clio_toolhost::ask::SSH_DIR,
             clio_toolhost::ask::SUDO_DELETES,
+            clio_toolhost::ask::DOCKER_DELETES,
             clio_toolhost::ask::SIGNS_IN,
             clio_toolhost::ask::OWN_COMMAND,
             clio_toolhost::ask::BODY_LINE,
             clio_toolhost::SUSPECT_REASON,
             clio_toolhost::ROUND_REACHES,
             clio_toolhost::ROUND_UNITS,
+            clio_toolhost::docker::UNSEEN,
             clio_toolhost::mcp::ASK_TOOL,
             clio_toolhost::mcp::TOOL_CHANGED,
             clio_toolhost::manage::PERSON_OFF,

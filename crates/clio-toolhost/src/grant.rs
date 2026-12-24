@@ -141,14 +141,17 @@ pub fn boot_id() -> Option<String> {
 /// class delete, spend or send, an `ask` MCP tool call, a skill that would wait, `on`, `undo` or
 /// `remove` of what Clio created). Never control, a secret, a change to the person's blocks, a new
 /// service or MCP server, a tool that changed since the person confirmed it, a suspect session's
-/// act, a delete with `sudo`, `on` of what the person turned off or `remove` of a shipped skill:
+/// act, a delete with `sudo` or of Docker's volumes, `on` of what the person turned off or `remove` of a shipped skill:
 /// those always ask.
 pub fn covers(p: &Pending) -> bool {
     // Turning back on, back or away what Clio created ends with the act and can be recovered
     // (`removed/`); one that carries a reason (the person turned it off, a skill Clio ships, a
     // suspect session) always asks. Registering a service or a server never comes here.
     let manage = crate::manage::is_manage(p);
-    if matches!(p.reason.as_deref(), Some(AWAY_KEPT | SUDO_KEPT)) {
+    if matches!(
+        p.reason.as_deref(),
+        Some(AWAY_KEPT | SUDO_KEPT | DOCKER_KEPT)
+    ) {
         return false;
     }
     match p.class {
@@ -268,6 +271,8 @@ pub const SSH_KEPT: &str =
 
 /// … a delete with `sudo` (S-81): the item's own reason, so no bypass or window answers it.
 pub const SUDO_KEPT: &str = crate::ask::SUDO_DELETES;
+/// … a delete of what Docker keeps (S-81): as `SUDO_KEPT`.
+pub const DOCKER_KEPT: &str = crate::ask::DOCKER_DELETES;
 
 /// … what `away.keeps` names (send and spend by default), set aside in a turn nobody was at the
 /// chat for (`--away`) or one Clio started by herself (`own_turn`, S-81): the item's own reason,
@@ -290,7 +295,7 @@ pub const SERVER_CONFIRMS: &str =
 
 /// Every reason `bypass_keeps` gives, and only those (a test walks it): the envelope's bypass
 /// line names each one.
-pub const KEPT_REASONS: [&str; 20] = [
+pub const KEPT_REASONS: [&str; 21] = [
     UNJUDGED_KEPT,
     SUSPECT_KEPT,
     ROUND_KEPT,
@@ -305,6 +310,7 @@ pub const KEPT_REASONS: [&str; 20] = [
     OUTSIDE_LIST_KEPT,
     SSH_KEPT,
     SUDO_KEPT,
+    DOCKER_KEPT,
     AWAY_KEPT,
     PERSON_TOOL,
     crate::mcp::ASK_ARGS,
@@ -334,9 +340,10 @@ pub fn bypass_keeps(p: &Pending, c: Conversation) -> Option<&'static str> {
     }
     // S-84: an MCP call that sends in the person's name, reaches other people, or may be a
     // renamed sender, and freeing a tool: its own reason says so, and it is theirs whatever the
-    // conversation. So is a delete with `sudo` (S-81).
+    // conversation. So is a delete with `sudo`, or of Docker's volumes (S-81).
     if let Some(why) = [
         SUDO_KEPT,
+        DOCKER_KEPT,
         PERSON_TOOL,
         crate::mcp::ASK_ARGS,
         UNLISTED_KEPT,
@@ -1065,6 +1072,7 @@ mod tests {
                 Some(crate::ask::BODY_LINE),
                 Some(crate::ask::SSH_DIR),
                 Some(SUDO_KEPT),
+                Some(DOCKER_KEPT),
                 Some(AWAY_KEPT),
                 Some(PERSON_TOOL),
                 Some(crate::mcp::ASK_ARGS),
