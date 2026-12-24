@@ -780,6 +780,13 @@ fn notions_connection_alone_has_the_switch_of_new_tasks() {
             .starts_with("The vault is locked")
     );
     p.ok(at, &json!({"on": true}));
+    assert!(
+        ended()["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("The vault is locked")
+    );
+    p.ok(at, &json!({"on": true, "person": "a1"}));
     assert!(ended()["error"].as_str().unwrap().starts_with("Choose who"));
     assert_eq!(watch("notion"), off);
 

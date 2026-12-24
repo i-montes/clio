@@ -1,8 +1,10 @@
-//! The person's new tasks in Notion: the pages of the bases they chose whose property of people
-//! names them. Read through the server they installed from Clio's catalog, in a copy of its own.
+//! The person's new tasks in Notion: the pages whose property of people names them, in the bases
+//! that keep tasks (they have a status), or in those they chose. Read through the server they
+//! installed from Clio's catalog, in a copy of its own.
 
 use std::time::Duration;
 
+use clio_brain::memory_link::{EmbedModel, MemoryLink};
 use clio_toolhost::mcp::{self as m, McpPort};
 use serde_json::{Value, json};
 
@@ -34,6 +36,16 @@ type Ask<'a> = dyn FnMut(&str, &Value) -> Result<Value, Fail> + 'a;
 /// whatever name it was installed.
 pub(super) fn reads(d: &Dirs, n: &str) -> bool {
     mcp_servers::installed_package(d, n).is_some_and(|e| e.package == PACKAGE)
+}
+
+/// Whether connection `n` can be read through now.
+pub(super) fn usable(d: &Dirs, n: &str) -> bool {
+    m::is_on(&mcp_servers::root(d), n) && reads(d, n)
+}
+
+/// The connection to read through when none was chosen.
+pub(super) fn connection(d: &Dirs) -> Option<String> {
+    (m::names(&mcp_servers::root(d)).into_iter()).find(|n| usable(d, n))
 }
 
 /// A copy of connection `name` for code alone: no conversation asks it anything, and it is asked
@@ -247,19 +259,25 @@ fn for_page<T>(
     }
 }
 
-/// What the page's dialog offers, as JSON: everyone in their Notion, and every property of people
-/// of every base that Clio can see there.
+/// What the page's dialog offers, as JSON: who they can be, the owner of the connection alone when
+/// it says who that is or else everyone in their Notion; and every property of people of every base
+/// that Clio can see there, `task` in one that keeps tasks.
 pub(crate) fn options(d: &Dirs, n: &str) -> Res<String> {
     for_page(d, n, choices).map(|v| v.to_string())
 }
 
 fn choices(ask: &mut Ask<'_>) -> Result<Res<Value>, Fail> {
     let name = |s: &str| cut(&sanitize::line(&clio_toolhost::sanitize(s)), NAME);
-    let people = all(ask, "API-get-users", json!({"page_size": 100}), &|u| {
-        (u["type"] == "person").then(|| {
-            Some(json!({"id": u["id"].as_str()?, "name": name(u["name"].as_str().unwrap_or("?"))}))
-        })?
-    });
+    let person = |u: &Value| {
+        Some(json!({"id": u["id"].as_str()?, "name": name(u["name"].as_str().unwrap_or("?"))}))
+    };
+    let me = ask("API-get-self", &json!({}))?;
+    let people = match person(&me["bot"]["owner"]["user"]) {
+        Some(owner) => Ok(vec![owner]),
+        None => all(ask, "API-get-users", json!({"page_size": 100}), &|u| {
+            (u["type"] == "person").then(|| person(u))?
+        }),
+    };
     let mut people = match people {
         // The connection was made without leave to read who is in it.
         Err(e) if e.status == 403 => {
@@ -284,12 +302,12 @@ fn choices(ask: &mut Ask<'_>) -> Result<Res<Value>, Fail> {
     )?;
     let mut places = vec![];
     for (id, base, props) in &bases {
+        let task = (props.as_object().into_iter().flatten()).any(|(_, p)| p["type"] == "status");
         for (key, p) in props.as_object().into_iter().flatten() {
             if p["type"] == "people" {
                 let base = if base.is_empty() { "?" } else { base };
-                places.push(
-                    json!({"id": id, "prop": p["id"], "name": format!("{base} · {}", name(key))}),
-                );
+                let name = format!("{base} · {}", name(key));
+                places.push(json!({"id": id, "prop": p["id"], "name": name, "task": task}));
             }
         }
     }
@@ -312,14 +330,14 @@ fn choices(ask: &mut Ask<'_>) -> Result<Res<Value>, Fail> {
     Ok(Ok(json!({"people": people, "places": places})))
 }
 
-/// The person chose who they are (`person`) and where they are assigned tasks (`places`): what is
-/// theirs now is taken as seen, and from then on what is new is told.
-pub(crate) fn turn_on(d: &Dirs, n: &str, person: &str, places: &[Value]) -> Res<String> {
+/// Who they are and where they are assigned tasks, as the page or `choices` gives them; `None`
+/// when that is not a whole choice.
+fn choice(person: &str, places: &[Value]) -> Option<(String, Vec<Place>)> {
     let id_ok = |s: &str| {
         (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
     };
     let s = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_owned();
-    let mut places: Vec<Place> = (places.iter())
+    let places: Vec<Place> = (places.iter())
         .map(|p| Place {
             id: s(p, "id"),
             prop: s(p, "prop"),
@@ -330,46 +348,141 @@ pub(crate) fn turn_on(d: &Dirs, n: &str, person: &str, places: &[Value]) -> Res<
     let read = |p: &Place| {
         id_ok(&p.id) && (1..=200).contains(&p.prop.len()) && p.name.chars().count() <= 2 * NAME + 3
     };
-    if !id_ok(person) || places.is_empty() || places.len() > 100 || !places.iter().all(read) {
-        return Err(tr!(
-            "Elige quién eres y al menos un lugar.",
-            "Choose who you are and at least one place."
-        ));
+    let whole = id_ok(person) && (1..=100).contains(&places.len()) && places.iter().all(read);
+    whole.then(|| (person.to_owned(), places))
+}
+
+/// The choice `v` (`choices`) leaves no doubt of: the only one they can be, or the only one whose
+/// name is among what Clio keeps of them (`about`); and every property of people of the bases that
+/// keep tasks.
+fn sure(v: &Value, about: &[String]) -> Option<(String, Vec<Place>)> {
+    let line = |t: &str| format!(" {} ", clio_toolhost::catalog::words(t).join(" "));
+    let about: Vec<String> = about.iter().map(|t| line(t)).collect();
+    let people = v["people"].as_array()?;
+    // One word alone can be any word: «clara» is also how she must answer.
+    let named = |p: &&Value| {
+        let name = line(p["name"].as_str().unwrap_or(""));
+        name.split_whitespace().count() > 1 && about.iter().any(|t| t.contains(&name))
+    };
+    let person = match people.as_slice() {
+        [one] => one,
+        _ => {
+            let mut named = people.iter().filter(named);
+            named.next().filter(|_| named.next().is_none())?
+        }
+    };
+    let places: Vec<Value> = (v["places"].as_array()?.iter())
+        .filter(|p| p["task"] == true)
+        .cloned()
+        .collect();
+    choice(person["id"].as_str()?, &places)
+}
+
+/// What Clio keeps of the person: their name is there from their first day.
+fn about(d: &Dirs) -> Vec<String> {
+    (MemoryLink::open_read(&d.data, &EmbedModel::none())
+        .ok()
+        .flatten())
+    .and_then(|l| l.block_rows("preferencias").ok())
+    .map(|rows| rows.into_iter().map(|r| r.content).collect())
+    .unwrap_or_default()
+}
+
+/// What to look at in connection `server`, found with no question: `None` when something is in
+/// doubt or missing. What `was` saw in a place that stays is kept.
+pub(super) fn find(
+    d: &Dirs,
+    ask: &mut Ask<'_>,
+    server: &str,
+    was: &State,
+    now: i64,
+) -> Result<Option<State>, Fail> {
+    let sure = choices(ask)?.ok().and_then(|v| sure(&v, &about(d)));
+    let Some((person, places)) = sure else {
+        return Ok(None);
+    };
+    begin(ask, server, person, places, was, now).map(Some)
+}
+
+/// `person`'s watch of `places`, on: all of theirs there now is taken as seen, but what is new in a
+/// place that `was` had already is still to be told.
+fn begin(
+    ask: &mut Ask<'_>,
+    server: &str,
+    person: String,
+    mut places: Vec<Place>,
+    was: &State,
+    now: i64,
+) -> Result<State, Fail> {
+    let me = ask("API-get-self", &json!({}))?;
+    let same = (&was.server[..], &was.person) == (server, &person);
+    for p in &mut places {
+        let had = (was.places.iter()).find(|w| same && (&w.id, &w.prop) == (&p.id, &p.prop));
+        if let Some(w) = had {
+            (p.since_ms, p.seen) = (w.since_ms, w.seen.clone());
+            continue;
+        }
+        p.seen = (found(ask, &person, p)?.into_iter())
+            .map(|i| i.id)
+            .collect();
+        p.since_ms = now;
     }
+    Ok(State {
+        on: true,
+        found_ms: now,
+        server: server.to_owned(),
+        own: vec![person.clone(), me["id"].as_str().unwrap_or("").to_owned()],
+        person,
+        places,
+        next_ms: now + 5 * MIN_MS,
+        ..was.clone()
+    })
+}
+
+/// The person turned it on: with who they are and where they are assigned tasks when they chose
+/// them, or Clio finds both. When she cannot be sure, what there is to choose, as `options`.
+pub(crate) fn turn_on(d: &Dirs, n: &str, chose: Option<(&str, &[Value])>) -> Res<String> {
+    let chose = match chose.map(|(person, places)| choice(person, places)) {
+        Some(None) => {
+            return Err(tr!(
+                "Elige quién eres y al menos un lugar.",
+                "Choose who you are and at least one place."
+            ));
+        }
+        c => c.flatten(),
+    };
     if services::timer_kept_off(d) {
         return Err(tr!(
             "El temporizador está apagado, y sin él no puedo mirar. Enciéndelo en Herramientas, Por su cuenta.",
             "The timer is off, and I cannot look without it. Turn it on in Tools, On her own."
         ));
     }
-    let now = now_ms();
-    let me = for_page(d, n, |ask| Ok(Ok(begin(ask, person, &mut places, now)?)))?;
-    change(d, SOURCE, |k| {
-        *k = State {
-            on: true,
-            server: n.to_owned(),
-            person: person.to_owned(),
-            own: vec![person.to_owned(), me],
-            places,
-            next_ms: now + 5 * MIN_MS,
-            ..State::default()
-        }
+    let (now, chosen) = (now_ms(), chose.is_some());
+    let on = for_page(d, n, |ask| {
+        let (person, places) = match chose {
+            Some(c) => c,
+            None => {
+                let v = match choices(ask)? {
+                    Ok(v) => v,
+                    Err(why) => return Ok(Err(why)),
+                };
+                match sure(&v, &about(d)) {
+                    Some(c) => c,
+                    None => return Ok(Ok(Err(v.to_string()))),
+                }
+            }
+        };
+        let s = begin(ask, n, person, places, &State::default(), now)?;
+        Ok(Ok(Ok(State { chosen, ..s })))
     })?;
-    Ok(tr!("encendido", "on"))
-}
-
-/// Takes as seen all of `person`'s tasks in `places` as they are at `now`; who Clio is there.
-fn begin(ask: &mut Ask<'_>, person: &str, places: &mut [Place], now: i64) -> Result<String, Fail> {
-    let me = ask("API-get-self", &json!({}))?;
-    for p in places {
-        p.seen = (found(ask, person, p)?.into_iter()).map(|i| i.id).collect();
-        p.since_ms = now;
+    match on {
+        Ok(s) => change(d, SOURCE, |k| *k = s).map(|()| String::new()),
+        Err(options) => Ok(options),
     }
-    Ok(me["id"].as_str().unwrap_or("").to_owned())
 }
 
 pub(crate) fn turn_off(d: &Dirs) -> Res<String> {
-    change(d, SOURCE, |k| k.on = false)?;
+    change(d, SOURCE, |k| (k.on, k.chosen) = (false, true))?;
     Ok(tr!("apagado", "off"))
 }
 

@@ -168,6 +168,27 @@ fn a_look_waits_for_its_time_and_a_good_moment() {
     assert_eq!(due(WED), 0);
 }
 
+// Notion connected is enough for the first look, at any hour: it only finds where. Off is off.
+#[test]
+fn a_connection_begins_to_be_watched_with_nobody_asking() {
+    let (_t, d) = home("00:00-00:00");
+    let starts = |now| run_due_with(&d, now, &|_| Ok(())).len();
+    assert_eq!(starts(WED), 0);
+    super::super::mcp_servers::tests::old_notion(&d, "2.0.0");
+    assert_eq!(starts(WED), 0, "its tools wait for the person's yes");
+    let confirmed = json!({"name": "notion", "package": "", "version": "", "entry": "", "tree": "",
+        "integrity": "", "tools": [], "confirmed": true});
+    let confirmed: m::State = serde_json::from_value(confirmed).unwrap();
+    m::save_state(&mcp_servers::root(&d), &confirmed).unwrap();
+    assert_eq!((starts(WED), starts(WED + MIN_MS)), (1, 0));
+    assert_eq!(starts(WED + 5 * MIN_MS), 1);
+    notion::turn_off(&d).unwrap();
+    assert_eq!(starts(WED + HOUR), 0);
+    // On again, it waits for a good moment like any other.
+    change(&d, "notion", |s| (s.on, s.chosen) = (true, false)).unwrap();
+    assert_eq!(starts(WED + HOUR), 0);
+}
+
 fn item(id: &str, title: &str, by: &str) -> Item {
     Item {
         id: id.into(),
@@ -331,6 +352,61 @@ fn a_base_that_fails_does_not_silence_the_others_and_a_wait_asked_for_is_kept() 
     });
     assert_eq!(asked.take(), ["a"]);
     assert_eq!(s.next_ms, WED + HOUR + 90 * MIN_MS);
+}
+
+/// What Clio finds by herself in base `a`, with `e1` theirs already.
+fn found_by_her(now: i64) -> State {
+    State {
+        on: true,
+        found_ms: now,
+        server: "notes".into(),
+        person: "me".into(),
+        places: vec![place("a", &["e1"])],
+        ..State::default()
+    }
+}
+
+// Nobody turned it on: she finds it, waits a day when it is in doubt and less when it failed; and
+// off, or a place they chose, is never touched, not even when they said so while she looked.
+#[test]
+fn what_the_person_decided_stays() {
+    let (_t, d) = home("");
+    let none = State::default();
+    let kept = || state(&d, "notion").unwrap();
+    let find = |s: &State, found| super::find(&d, "notion", "notes", s, WED, found).unwrap();
+
+    assert!(matches!(find(&none, Ok(None)), Ok(None)));
+    assert_eq!((kept().on, kept().next_ms), (false, WED + DAY_MS));
+    let down = || Err("no connection".to_owned().into());
+    assert!(matches!(find(&none, down()), Ok(None)));
+    assert_eq!((kept().fails, kept().next_ms), (1, WED + 5 * MIN_MS));
+    assert!(notices(&d).is_empty());
+    let new = found_by_her(WED);
+    assert_eq!(
+        find(&none, Ok(Some(new.clone()))).unwrap(),
+        Some(new.clone())
+    );
+    assert_eq!(kept(), new);
+
+    // On: a doubt changes nothing until tomorrow, and a failure is its look's to count.
+    assert!(find(&new, down()).is_err());
+    assert_eq!(kept(), new);
+    let on = find(&new, Ok(None)).unwrap().unwrap();
+    assert_eq!((on.found_ms, on.places), (WED, new.places.clone()));
+
+    for on in [false, true] {
+        let theirs = State {
+            on,
+            chosen: true,
+            places: vec![place("mine", &[])],
+            ..new.clone()
+        };
+        change(&d, "notion", |k| *k = theirs.clone()).unwrap();
+        for found in [Ok(Some(new.clone())), Ok(None)] {
+            assert_eq!(find(&new, found).unwrap(), None);
+            assert_eq!(kept(), theirs);
+        }
+    }
 }
 
 // With the vault closed or its connection off nothing is looked at, and it counts as no failure.

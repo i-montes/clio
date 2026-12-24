@@ -401,8 +401,9 @@ fn mcp_act(live: &Live, d: &Dirs, n: &str, verb: &str, body: &Value) -> Out {
 }
 
 /// The switch of what connection `n` tells the person of (S-93). `on: false` turns it off; `on:
-/// true`, with who they are and where to look, turns it on; with no `on`, what there is to choose
-/// is looked up. The last two ask the connection on a worker: `GET` here says how that went.
+/// true` turns it on, with who they are and where to look when they chose it (else Clio finds it, or
+/// says what there is to choose); with no `on`, what there is to choose is looked up. The last two
+/// ask the connection on a worker: `GET` here says how that went.
 fn watch_act(live: &Live, d: &Dirs, n: &str, body: &Value) -> Out {
     if notion::view(d, n).is_null() {
         return not_found();
@@ -416,7 +417,7 @@ fn watch_act(live: &Live, d: &Dirs, n: &str, body: &Value) -> Out {
             return notion::options(&d, &n);
         }
         let places = body["places"].as_array().map_or(&[][..], Vec::as_slice);
-        notion::turn_on(&d, &n, body["person"].as_str().unwrap_or(""), places)
+        notion::turn_on(&d, &n, body["person"].as_str().map(|p| (p, places)))
     });
     if !started {
         return said(Err(crate::tr!(

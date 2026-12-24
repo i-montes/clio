@@ -389,9 +389,9 @@ const watchOptions = {
     (name) => ({ id: name.toLowerCase(), name }),
   ),
   places: [
-    { id: "d1", prop: "p1", name: "Proyectos · Encargado" },
-    { id: "d1", prop: "p2", name: "Proyectos · Revisa" },
-    { id: "d2", prop: "p1", name: "作業 · 担当" },
+    { id: "d1", prop: "p1", name: "Proyectos · Encargado", task: true },
+    { id: "d1", prop: "p2", name: "Proyectos · Revisa", task: true },
+    { id: "d2", prop: "p1", name: "作業 · 担当", task: false },
   ],
 };
 let watchJob = { running: false, said: null as string | null, error: null };
@@ -461,10 +461,11 @@ function mcpAnswer(method: string, path: string, body: Record<string, unknown>):
     }
     if (body.on === false) s.watch.on = false;
     else if (body.on) {
-      const places = (body.places as typeof watchOptions.places).map((p, i) => ({ ...p, yours: i ? 0 : 23 }));
-      Object.assign(s.watch, { on: true, person: body.person, places });
+      const chosen = (body.places as typeof watchOptions.places) ?? watchOptions.places.slice(0, 1);
+      const places = chosen.map((p, i) => ({ ...p, yours: i ? 0 : 23 }));
+      Object.assign(s.watch, { on: true, person: body.person ?? "ana", places });
     }
-    watchJob = { running: true, said: body.on ? "encendido" : JSON.stringify(watchOptions), error: null };
+    watchJob = { running: true, said: body.on ? "" : JSON.stringify(watchOptions), error: null };
     return { said: "hecho" };
   }
   if (method === "GET") {

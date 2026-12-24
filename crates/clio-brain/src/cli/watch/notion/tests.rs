@@ -127,9 +127,11 @@ fn the_notice_fits_and_a_title_cannot_leave_its_quotes() {
     }
 }
 
-/// What the dialog offers with these people and bases.
+/// What the dialog offers with these people and bases, in a connection of the workspace.
 fn offered(users: Result<Value, Fail>, bases: Value) -> Result<Res<Value>, Fail> {
     choices(&mut |tool, args| match tool {
+        "API-get-self" => Ok(json!({"object": "user", "id": "b1",
+            "bot": {"owner": {"type": "workspace", "workspace": true}}})),
         "API-get-users" => match args["start_cursor"].as_str() {
             None => users.clone(),
             _ => Ok(json!({"results": [{"id": "u9", "type": "person", "name": "Last"}]})),
@@ -149,6 +151,7 @@ fn the_dialog_offers_everyone_and_every_property_of_people() {
     let bases = json!([
         {"id": "d1", "title": [{"plain_text": "仕事"}], "properties": {
             "担当": {"id": "p1", "type": "people"}, "Reviewer": {"id": "p2", "type": "people"},
+            "状態": {"id": "p3", "type": "status"},
             "Name": {"id": "title", "type": "title"}}},
         {"id": "d2", "title": [], "properties": {"Name": {"id": "title", "type": "title"}}},
     ]);
@@ -159,8 +162,8 @@ fn the_dialog_offers_everyone_and_every_property_of_people() {
     );
     assert_eq!(
         v["places"],
-        json!([{"id": "d1", "prop": "p2", "name": "仕事 · Reviewer"},
-            {"id": "d1", "prop": "p1", "name": "仕事 · 担当"}])
+        json!([{"id": "d1", "prop": "p2", "name": "仕事 · Reviewer", "task": true},
+            {"id": "d1", "prop": "p1", "name": "仕事 · 担当", "task": true}])
     );
 
     // What keeps the person from choosing is said with what to do.
@@ -180,6 +183,96 @@ fn the_dialog_offers_everyone_and_every_property_of_people() {
     assert!(offered(Err("down".to_owned().into()), json!([])).is_err());
 }
 
+// A connection someone made for themselves says whose it is: nobody else is asked for, and Notion
+// may well refuse it.
+#[test]
+fn the_owner_of_the_connection_is_who_they_are() {
+    let v = choices(&mut |tool, _| match tool {
+        "API-get-self" => Ok(json!({"object": "user", "id": "b1", "bot": {"owner":
+            {"type": "user", "user": {"id": "a1", "type": "person", "name": "Ana"}}}})),
+        "API-post-search" => Ok(json!({"results": [{"id": "d1", "title": [], "properties":
+            {"Owner": {"id": "p1", "type": "people"}, "State": {"id": "p2", "type": "status"}}}]})),
+        t => panic!("{t}"),
+    });
+    let v = v.unwrap().unwrap();
+    assert_eq!(v["people"], json!([{"id": "a1", "name": "Ana"}]));
+    let (person, places) = sure(&v, &[]).unwrap();
+    assert_eq!((&person[..], &places[0].prop[..]), ("a1", "p1"));
+}
+
+#[test]
+fn only_a_choice_without_a_doubt_is_made_for_them() {
+    let places = json!([{"id": "d1", "prop": "p1", "name": "Work · Owner", "task": true},
+        {"id": "d2", "prop": "p1", "name": "Meetings · Who", "task": false}]);
+    let who = |names: &[&str], about: &str| {
+        let people: Vec<Value> = (names.iter().enumerate())
+            .map(|(i, n)| json!({"id": format!("a{i}"), "name": n}))
+            .collect();
+        let about = ["First day: done.".to_owned(), about.to_owned()];
+        sure(&json!({"people": people, "places": places}), &about)
+    };
+    let said = "Se llama Iván Montes. Quiere respuestas claras; clara y directa.";
+    for (names, about, want) in [
+        (&["Zoe Paz", "ivan  montes"][..], said, Some("a1")),
+        (&["Zoe Paz"], "", Some("a0")),
+        // A word alone, part of a name, two of them, and none.
+        (&["Clara", "Zoe Paz"], said, None),
+        (&["Iván Montes Ruiz", "Van Montes"], said, None),
+        (&["Iván Montes", "Ivan Montes"], said, None),
+        (&["Ana Díaz", "Zoe Paz"], said, None),
+        (&["Ana Díaz", "Zoe Paz"], "", None),
+        (&[], said, None),
+    ] {
+        let got = who(names, about);
+        assert_eq!(got.as_ref().map(|(p, _)| &p[..]), want, "{names:?}");
+        // Only where tasks are kept.
+        assert!(got.is_none_or(|(_, at)| at.len() == 1 && at[0].id == "d1"));
+    }
+    let nowhere = json!({"people": [{"id": "a1", "name": "Ana"}], "places": [places[1]]});
+    assert_eq!(sure(&nowhere, &[]), None);
+}
+
+// Once a day she looks again for where: what is new in a place she had is still to be told, and
+// all there is in a new one is not.
+#[test]
+fn a_place_found_later_begins_with_what_it_has() {
+    let had = Place {
+        id: "d1".into(),
+        prop: "p1".into(),
+        seen: BTreeSet::from(["old".to_owned()]),
+        since_ms: T,
+        ..Place::default()
+    };
+    let new = Place {
+        id: "d2".into(),
+        ..had.clone()
+    };
+    let was = State {
+        on: true,
+        server: "notion".into(),
+        person: "a1".into(),
+        places: vec![had.clone()],
+        fails: 2,
+        ..State::default()
+    };
+    let again = |person: &str| {
+        let mut ask = |tool: &str, _: &Value| {
+            Ok(match tool {
+                "API-get-self" => json!({"id": "b1"}),
+                _ => json!({"results": [page("e1", "One")]}),
+            })
+        };
+        let places = vec![had.clone(), new.clone()];
+        begin(&mut ask, "notion", person.into(), places, &was, T + DAY_MS).unwrap()
+    };
+    let s = again("a1");
+    assert_eq!((&s.places[0], s.fails, s.found_ms), (&had, 2, T + DAY_MS));
+    let e1 = BTreeSet::from(["e1".to_owned()]);
+    assert_eq!((&s.places[1].seen, s.places[1].since_ms), (&e1, T + DAY_MS));
+    // Someone else's now: nothing seen for the other counts.
+    assert_eq!(again("a2").places[0].seen, e1);
+}
+
 // What the page sends is checked before anything is asked.
 #[test]
 fn only_a_whole_choice_turns_it_on() {
@@ -193,16 +286,18 @@ fn only_a_whole_choice_turns_it_on() {
         ("a1", vec![place("d1", "")]),
         ("a1", vec![json!(7)]),
     ] {
-        let why = turn_on(&d, "notion", person, &places).unwrap_err();
+        let why = turn_on(&d, "notion", Some((person, &places))).unwrap_err();
         assert!(why.starts_with("Choose who"), "{why}");
     }
-    let why = turn_on(&d, "notion", "a1", &[place("d1", "p")]).unwrap_err();
-    assert!(why.starts_with("The vault is locked"), "{why}");
+    for chose in [Some(("a1", &[place("d1", "p")][..])), None] {
+        let why = turn_on(&d, "notion", chose).unwrap_err();
+        assert!(why.starts_with("The vault is locked"), "{why}");
+    }
     assert_eq!(state(&d, SOURCE).unwrap(), State::default());
 }
 
-// S-93, through the server's own process in its jail: what was theirs when it was turned on is
-// counted and never told; what comes after is, once.
+// S-93, through the server's own process in its jail: with nobody asked, who they are comes from
+// what Clio keeps of them, and what was theirs then is never told; what comes after is, once.
 #[test]
 fn a_new_task_is_told_through_the_server_in_its_jail() {
     let Some(e) = env() else { return };
@@ -211,23 +306,18 @@ fn a_new_task_is_told_through_the_server_in_its_jail() {
     installed(&e, "notion", false);
     let mut ask = open_in(&e.port, "notion").unwrap();
     let v = choices(&mut ask).unwrap().unwrap();
-    assert_eq!(v["people"][0], json!({"id": "a1", "name": "Ana"}));
+    assert_eq!(v["people"][0], json!({"id": "a1", "name": "Ana Díaz"}));
     assert_eq!(v["people"].as_array().unwrap().len(), 2, "both pages: {v}");
-    let mut places = vec![Place {
-        id: v["places"][0]["id"].as_str().unwrap().into(),
-        prop: v["places"][0]["prop"].as_str().unwrap().into(),
-        ..Place::default()
-    }];
-    assert_eq!(begin(&mut ask, "a1", &mut places, T).unwrap(), "b0");
+    let mut by_her = || find(e.d(), &mut ask, "notion", &State::default(), T).unwrap();
+    assert_eq!(by_her(), None, "nobody told her their name yet");
+    MemoryLink::open_write(&e.d().data, &EmbedModel::none())
+        .unwrap()
+        .block_add("preferencias", "Se llama Ana Diaz.")
+        .unwrap();
+    let on = by_her().unwrap();
+    assert_eq!((&on.person[..], &on.own[1][..]), ("a1", "b0"));
     let had = BTreeSet::from(["e1".to_owned(), "e2".to_owned()]);
-    assert_eq!(places[0].seen, had);
-    let on = State {
-        on: true,
-        server: "notion".into(),
-        person: "a1".into(),
-        places,
-        ..State::default()
-    };
+    assert_eq!(on.places[0].seen, had);
     change(e.d(), SOURCE, |k| *k = on).unwrap();
     let mut once = |now| {
         let s = state(e.d(), SOURCE).unwrap();

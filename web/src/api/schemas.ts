@@ -343,7 +343,8 @@ const WatchPlaceSchema = z.object({ id: z.string(), prop: z.string(), name: z.st
 /** What there is to choose from to be told of new tasks: what its job says, as JSON. */
 export const WatchOptionsSchema = z.object({
   people: z.array(z.object({ id: z.string(), name: z.string() })),
-  places: z.array(WatchPlaceSchema),
+  /** `task`: of a base that keeps tasks. */
+  places: z.array(WatchPlaceSchema.extend({ task: z.boolean() })),
 });
 
 export const McpListSchema = z.object({

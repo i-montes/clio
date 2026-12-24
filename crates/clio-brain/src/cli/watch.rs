@@ -2,9 +2,12 @@
 //! code alone (S-93). No model, no judge and no conversation sees what it reads: it compares with
 //! what it saw, and one notice says what is new.
 //!
-//! - **When**: `clio services run-due` (every minute) asks `run_due`: each row of `SOURCES` the
-//!   person turned on, once its time came and only at a good moment (`good_moment`). At any other
-//!   nothing is asked: the first look after it brings all of what came meanwhile, in one notice.
+//! - **Whose**: with its connection on, Clio finds by herself who the person is there and where
+//!   they are assigned tasks, and looks again for that once a day (`find`). It is on unless they
+//!   turn it off, or choose otherwise, in the page.
+//! - **When**: `clio services run-due` (every minute) asks `run_due`: each row of `SOURCES`, once
+//!   its time came and only at a good moment (`good_moment`). At any other nothing is asked: the
+//!   first look after it brings all of what came meanwhile, in one notice.
 //! - **What**: `clio services run-watch <source>`, a process of its own stopped from outside past
 //!   its time; its source says what is new (`notion`).
 //! - **Kept**: `<data>/watch/<source>.json` (`State`): what was seen, and no title nor text.
@@ -37,6 +40,10 @@ const MAX_SECONDS: u64 = 300;
 #[serde(default)]
 struct State {
     on: bool,
+    /// The person decided: off, or on where they chose. Otherwise Clio finds it by herself.
+    chosen: bool,
+    /// When she last found it.
+    found_ms: i64,
     /// The connection it is read through, by the name it is installed under.
     server: String,
     /// Who they are there.
@@ -139,8 +146,14 @@ fn run_due_with(d: &Dirs, now: i64, start: &dyn Fn(&str) -> Res<()>) -> Vec<Stri
     for &(source, every) in SOURCES {
         let started = state(d, source).and_then(|s| {
             // A next time over a day ahead: the clock was set back.
-            let due = s.on && (now >= s.next_ms || s.next_ms - now > DAY_MS);
-            if !due || !good_moment(d, &Config::load(d)?, now) {
+            let due = now >= s.next_ms || s.next_ms - now > DAY_MS;
+            // Not on yet: to find where to look tells nothing, so any moment is good for it.
+            let ready = if s.on {
+                due && good_moment(d, &Config::load(d)?, now)
+            } else {
+                due && !s.chosen && notion::connection(d).is_some()
+            };
+            if !ready {
                 return Ok(false);
             }
             // Kept before it starts: one that hangs or dies waits its turn too.
@@ -158,8 +171,9 @@ fn run_due_with(d: &Dirs, now: i64, start: &dyn Fn(&str) -> Res<()>) -> Vec<Stri
 
 // ---- one look --------------------------------------------------------------------------------
 
-/// `clio services run-watch <source>`: one look, only at a good moment and one at a time. With the
-/// vault closed or its connection off there is nothing to look with, and it is no failure.
+/// `clio services run-watch <source>`: one look, only at a good moment and one at a time; the first
+/// one finds where to look. With the vault closed or its connection off there is nothing to look
+/// with, and it is no failure.
 pub fn run(d: &Dirs, source: &str) -> Res<String> {
     if !SOURCES.iter().any(|(s, _)| *s == source) {
         return Err(tr!(
@@ -175,23 +189,82 @@ pub fn run(d: &Dirs, source: &str) -> Res<String> {
         return Ok(format!("{source}: a look is still going"));
     }
     let now = now_ms();
-    let s = state(d, source)?;
-    let root = mcp_servers::root(d);
-    if !s.on
-        || !good_moment(d, &Config::load(d)?, now)
-        || !notion::reads(d, &s.server)
-        || !m::is_on(&root, &s.server)
-        || vault::open_now(d).is_err()
-    {
+    let mut s = state(d, source)?;
+    let server = if notion::usable(d, &s.server) {
+        Some(s.server.clone())
+    } else if s.chosen {
+        None
+    } else {
+        notion::connection(d)
+    };
+    let wanted = if s.on {
+        good_moment(d, &Config::load(d)?, now)
+    } else {
+        !s.chosen
+    };
+    let Some(server) = server.filter(|_| wanted && vault::open_now(d).is_ok()) else {
         return Ok(format!("{source}: nothing to look at now"));
+    };
+    let mut ask = notion::open(d, &server);
+    if !s.chosen && (server != s.server || now - s.found_ms >= DAY_MS) {
+        let found = match &mut ask {
+            Ok(ask) => notion::find(d, ask, &server, &s, now),
+            Err(e) => Err(e.clone()),
+        };
+        match find(d, source, &server, &s, now, found)? {
+            Ok(Some(new)) => s = new,
+            Ok(None) => return Ok(format!("{source}: nothing to look at yet")),
+            Err(e) => ask = Err(e),
+        }
     }
     let clean = cleaner(d);
-    match notion::open(d, &s.server) {
+    match ask {
         Ok(mut ask) => look(d, source, &s, now, &clean, &mut |p| {
             notion::found(&mut ask, &s.person, p)
         }),
         Err(e) => look(d, source, &s, now, &clean, &mut |_| Err(e.clone())),
     }
+}
+
+/// Keeps what came of looking for where to look (`found`; `None`: nothing certain), and says what
+/// to look at now: nothing when it is still off, and a failure of one that is on is its look's.
+fn find(
+    d: &Dirs,
+    source: &str,
+    server: &str,
+    s: &State,
+    now: i64,
+    found: Result<Option<State>, Fail>,
+) -> Res<Result<Option<State>, Fail>> {
+    let found = match found {
+        Err(e) if s.on => return Ok(Err(e)),
+        Err(e) => {
+            m::log_event(&mcp_servers::root(d), server, "watch", "failed", &e.why);
+            change(d, source, |k| {
+                k.fails = k.fails.saturating_add(1);
+                k.next_ms = now + e.wait_ms.max(wait_after(k.fails));
+            })?;
+            return Ok(Ok(None));
+        }
+        Ok(found) => found,
+    };
+    change(d, source, |k| {
+        // They turned it off, or chose, meanwhile.
+        if k.chosen {
+            return Ok(None);
+        }
+        match found {
+            Some(new) => *k = new,
+            // Asked again tomorrow; one that is on goes on where it was.
+            None => {
+                k.found_ms = now;
+                if !k.on {
+                    k.next_ms = now + DAY_MS;
+                }
+            }
+        }
+        Ok(k.on.then(|| k.clone()))
+    })
 }
 
 /// Something of the person's that a source has: which, its title, and who changed it last.
