@@ -106,8 +106,14 @@ fn run_due_looks_only_in_the_persons_hours_and_with_no_model() {
     clio(r, &["services", "run-due"]);
     let looks = looks();
     assert_eq!(looks.len(), 1, "{looks:?}");
+    // On macOS `outside-guard` stops it.
+    let limit = if cfg!(target_os = "macos") {
+        "--secs 300 "
+    } else {
+        "RuntimeMaxSec=300"
+    };
     assert!(
-        looks[0].contains("RuntimeMaxSec=300") && looks[0].ends_with("services run-watch notion"),
+        looks[0].contains(limit) && looks[0].ends_with("services run-watch notion"),
         "{looks:?}"
     );
 
