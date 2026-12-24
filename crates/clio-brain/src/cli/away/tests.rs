@@ -19,6 +19,8 @@ pub(super) struct Fake {
     turns: AtomicUsize,
     judged: Result<String, String>,
     waiting: usize,
+    /// More items wait from its first turn on.
+    set_aside: usize,
     go_on: bool,
     said: Mutex<Vec<String>>,
     /// Files that must be gone, and files that must be there, when the session shuts down (and
@@ -50,6 +52,7 @@ impl Fake {
             turns: AtomicUsize::new(0),
             judged: Ok("judged".into()),
             waiting: 0,
+            set_aside: 0,
             go_on: true,
             said: Mutex::default(),
             gone: Vec::new(),
@@ -113,7 +116,8 @@ impl Session for Fake {
         Err(PiError::Protocol("no Pi here".into()))
     }
     fn waiting(&self) -> Vec<Pending> {
-        (0..self.waiting).map(item).collect()
+        let since = self.set_aside * self.turns().min(1);
+        (0..self.waiting + since).map(item).collect()
     }
     fn go_on(&self, why: Why) -> bool {
         self.say(format!("go_on {why:?}"));
@@ -1001,6 +1005,88 @@ fn the_notice_keeps_what_the_run_showed_on_the_desktop() {
     assert_eq!(
         notices(&d).last().unwrap().text,
         "Clio went on by herself (resume): listo"
+    );
+}
+
+// S-81 (B7, design 2026-12-24): a turn of hers with nothing for the person leaves no notice and the
+// channel as read as it was, and the record keeps it. What she said before it, what she notified, what
+// waits since and what failed are told as ever.
+#[test]
+fn a_turn_with_nothing_for_the_person_is_only_in_the_record() {
+    use crate::cli::web::chat;
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    crate::cli::channels::all(&d);
+    pi_session(&d, "r1");
+    let file = crate::cli::pi::paths(&d).sessions_dir().join("r1.jsonl");
+    // As Pi does, each turn writes in the session's file.
+    let run = |says: fn(usize) -> RunSummary, tweak: &dyn Fn(&mut Fake)| {
+        let file = file.clone();
+        let mut fake = Fake::new(Box::new(move |n, _, w| {
+            std::thread::sleep(Duration::from_millis(20));
+            let text = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, text + "\n").unwrap();
+            w(&list(n == 1));
+            says(n)
+        }));
+        tweak(&mut fake);
+        drive_with(&d, "r1", &Arc::new(fake), Some("a wake"), |_| {})
+    };
+    let read = || chat::is_read(&d, "principal");
+    assert!(!read(), "never opened");
+    run(|_| said("nothing"), &|_| {});
+    assert!(!read(), "what was new before it still is");
+    assert_eq!(notices(&d).len(), 0);
+    let last = log(&d).pop().unwrap();
+    assert_eq!((&*last.outcome, &*last.first_line), ("done", "nothing"));
+
+    std::thread::sleep(Duration::from_millis(20));
+    chat::mark_read(&d, "principal");
+    assert_eq!(run(|_| said("`nothing`"), &|_| {}), Outcome::Done);
+    assert!(read() && notices(&d).is_empty());
+    // What waited before it is no news of this turn.
+    assert_eq!(
+        run(|_| said("nothing"), &|f| f.waiting = 1),
+        Outcome::Left(1)
+    );
+    assert!(read() && notices(&d).is_empty());
+
+    // What it set aside is: its card is new.
+    let aside = |f: &mut Fake| (f.waiting, f.set_aside) = (1, 1);
+    assert_eq!(run(|_| said("nothing"), &aside), Outcome::Left(2));
+    assert!(!read());
+    let told = || notices(&d).pop().unwrap().text;
+    assert_eq!(
+        told(),
+        "Clio went on by herself (resume) · 2 decisions wait for you"
+    );
+
+    // Words of hers before it stay hers.
+    chat::mark_read(&d, "principal");
+    run(
+        |n| {
+            said(if n == 1 {
+                "Apagué el servicio."
+            } else {
+                "nothing"
+            })
+        },
+        &|_| {},
+    );
+    assert!(!read());
+    assert!(told().ends_with(": Apagué el servicio."), "{}", told());
+
+    chat::mark_read(&d, "principal");
+    let failed = |n| RunSummary {
+        errors: (n > 1).then(|| "quota".into()).into_iter().collect(),
+        ..said(if n == 1 { "nothing" } else { "" })
+    };
+    assert!(matches!(run(failed, &|_| {}), Outcome::Failed(_)));
+    assert!(!read());
+    assert!(
+        told().contains("her model failed") && !told().contains("nothing"),
+        "{}",
+        told()
     );
 }
 

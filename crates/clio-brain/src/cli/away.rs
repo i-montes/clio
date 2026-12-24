@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use clio_brain::control::Stop;
 use clio_brain::pi::launch::valid_id;
-use clio_brain::pi::preprompt::{NEWS_ASK, NOTE_ASK, RESUME_ASK, WAKE_ASK};
+use clio_brain::pi::preprompt::{NEWS_ASK, NOTE_ASK, RESUME_ASK, WAKE_ASK, is_nothing};
 use clio_brain::pi::rpc::{Cancel, ContextUsage, Event, RunSummary};
 use clio_toolhost::grant;
 use clio_toolhost::wakes::{self, Wake, WakeState};
@@ -787,6 +787,8 @@ fn run_with(
     clean();
     let (at_ms, began) = (now_ms(), Instant::now());
     works(&root, run, why, at_ms)?;
+    let key = key_of(d, run);
+    let read = super::web::chat::is_read(d, &key);
     let s = match (c.open)() {
         Ok(s) => s,
         Err(e) => {
@@ -801,6 +803,7 @@ fn run_with(
             return Ok(not_run(d, run, why, &format!("it did not open: {e}")));
         }
     };
+    let waited: Vec<String> = s.waiting().into_iter().map(|p| p.id).collect();
     // A resume goes on only with the mark of a turn a restart cut, still there: another resume or
     // a chat that went on in the gap since `run-due` counted it has handled it (no turn, no notice).
     if data.is_none()
@@ -888,7 +891,8 @@ fn run_with(
     }
     // Only now: a reason it still did not run for is told once, not at each try.
     let _ = with_json::<BTreeMap<String, String>, _>(&root, BLOCKED, |b| b.remove(run));
-    let waiting = s.waiting().len();
+    let waits = s.waiting();
+    let waiting = waits.len();
     let outcome = match outcome {
         Outcome::Done if waiting > 0 => Outcome::Left(waiting),
         o => o,
@@ -910,8 +914,16 @@ fn run_with(
         first_line: first.clone(),
     };
     let logged = keep(d, rec);
+    let told = notified(d, run, at_ms);
+    // Her turn had nothing for the person: no word of it, no notice, and the channel is as read as it
+    // was. What failed, what she notified and what waits for them since are told all the same.
+    let nothing = !web && is_nothing(&last);
+    let quiet = nothing
+        && matches!(outcome, Outcome::Done | Outcome::Left(_))
+        && told.is_empty()
+        && waits.iter().all(|p| waited.contains(&p.id));
     let mut text = format!("Clio went on by herself ({})", why.label());
-    if !first.is_empty() {
+    if !first.is_empty() && !nothing {
         text = format!("{text}: {first}");
     }
     match &outcome {
@@ -920,14 +932,13 @@ fn run_with(
         Outcome::Yielded => text.push_str(STOPPED_FOR_YOU),
         _ => {}
     }
-    let told = notified(d, run, at_ms);
     if !told.is_empty() {
         text.push_str(&format!(" · she notified you: «{}»", told.join("», «")));
     }
     if waiting > 0 {
         text.push_str(&format!(" · {waiting} decisions wait for you"));
         // The summary's own notice says it all at once.
-        if *why != AwayWhy::Brief {
+        if *why != AwayWhy::Brief && !quiet {
             notify(
                 d,
                 run,
@@ -937,11 +948,14 @@ fn run_with(
         }
     }
     // The page's turn is on the page: no notice for the next chat.
-    if !web {
+    if !web && !quiet {
         push(d, &text);
     }
     clean();
     s.shutdown();
+    if quiet && read {
+        super::web::chat::mark_read(d, &key);
+    }
     logged?;
     Ok(outcome)
 }
@@ -1027,8 +1041,10 @@ fn go(
         if let Some(f) = c.turned {
             f(s);
         }
+        // `nothing` after words of hers takes none of them back.
         if let Ok(sum) = &t.ran
             && !sum.text.trim().is_empty()
+            && (last.is_empty() || !is_nothing(&sum.text))
         {
             last.clone_from(&sum.text);
         }
