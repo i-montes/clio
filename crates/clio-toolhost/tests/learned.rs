@@ -971,12 +971,14 @@ fn what_was_taught_answers_only_in_a_clean_conversation() {
     asks(&e, &host(&e, |_| {}), PUSHES[2]);
     clean("judge off");
     e.judge.off.store(false, Ordering::SeqCst);
-    asks(&e, &host(&e, |c| c.unattended = true), PUSHES[2]);
-    clean("round");
     // A child's tool host, even one that is not a review's.
     asks(&e, &host(&e, |c| c.child = Some(Child::Read)), PUSHES[2]);
     clean("child");
-    let nobody: [fn(&mut Config); 2] = [|c| c.review = true, |c| c.child = Some(Child::Write)];
+    let nobody: [fn(&mut Config); 3] = [
+        |c| c.unattended = true,
+        |c| c.review = true,
+        |c| c.child = Some(Child::Write),
+    ];
     for tweak in nobody {
         let r = exec(&host(&e, tweak), PUSHES[2]);
         assert_eq!(r.decision.outcome, "deny", "{r:?}");

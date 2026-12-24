@@ -495,6 +495,9 @@ fn push_told(d: &Dirs, text: &str, seen: bool) {
     }
 }
 
+/// How the reason of a turn whose session did not start begins.
+pub(crate) const NOT_OPEN: &str = "it did not open";
+
 /// It did not run, and why: told once per conversation and reason.
 fn not_run(d: &Dirs, run: &str, why: &AwayWhy, reason: &str) -> Outcome {
     let new = with_json::<BTreeMap<String, String>, _>(&root(d), BLOCKED, |b| {
@@ -982,7 +985,7 @@ fn run_with(
             if e == PI_GONE && data.is_some() {
                 return Ok(Outcome::Gone);
             }
-            return Ok(not_run(d, run, why, &format!("it did not open: {e}")));
+            return Ok(not_run(d, run, why, &format!("{NOT_OPEN}: {e}")));
         }
     };
     let waited: Vec<String> = s.waiting().into_iter().map(|p| p.id).collect();

@@ -2110,6 +2110,32 @@ fn messages_not_sent_go_when_they_are_sent_again() {
     assert!(chat::take(&d, "principal").unwrap().is_some());
 }
 
+// A turn whose session did not start: when it is Pi's failure the person reads that they may send
+// it again, never how Clio starts; what they can settle is said.
+#[test]
+fn a_turn_that_did_not_open_says_only_what_is_the_persons_to_settle() {
+    use super::super::away::{NOT_OPEN, Outcome};
+    let slow = clio_brain::pi::PiError::Timeout {
+        what: "comando get_state".into(),
+        secs: 120,
+    };
+    let locked = "the vault is locked: clio vault start";
+    for (e, told) in [(slow.to_string(), false), (locked.to_owned(), true)] {
+        let t = tempfile::tempdir().unwrap();
+        let d = dirs_in(t.path());
+        person_channels::all(&d);
+        chat::queue(&d, "principal", "hola", "c1").unwrap();
+        let taken = chat::take(&d, "principal").unwrap().unwrap();
+        let why = Outcome::NotRun(format!("{NOT_OPEN}: {e}"));
+        chat::ended(&d, "principal", taken, &why);
+        let (_, ev) = page_events(&d);
+        let all = ev["events"].as_array().unwrap();
+        let said = all.iter().find(|e| e["kind"] == "error").unwrap();
+        assert_eq!(said["client_ids"], json!(["c1"]), "{ev}");
+        assert_eq!(said["text"].as_str().unwrap().contains(&e), told, "{ev}");
+    }
+}
+
 // A Clio 0.21.0 still open (the page's service before its restart) writes the state again without
 // what it does not know, `taken`: what a live turn took still goes, or waits again, once.
 #[test]

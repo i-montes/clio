@@ -999,6 +999,23 @@ fn failed(d: &Dirs, key: &str, t: &Taken, why: &str) {
         eprintln!("clio: what the person did on the page was not told to Clio: {why}");
         return;
     }
+    // A failure of Pi's to start is Clio's own business: the reason goes to the log. Any other (a
+    // locked vault) is the person's to settle.
+    if why
+        .strip_prefix(away::NOT_OPEN)
+        .is_some_and(|e| e.starts_with(": Pi "))
+    {
+        eprintln!(
+            "clio: a turn of the page did not start: {}",
+            sanitize::line(why)
+        );
+        let again = words::pick(
+            "Clio no pudo empezar ahora. Envíalo otra vez en un momento",
+            "Clio could not start now. Send it again in a moment",
+        );
+        push(d, key, not_sent(t, again));
+        return;
+    }
     push(d, key, not_sent(t, why));
 }
 

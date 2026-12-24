@@ -2291,12 +2291,12 @@ fn a_yes_on_the_page_has_clio_go_on_with_what_came_of_it() {
     let shown = shown["items"].as_array().unwrap();
     assert_eq!(shown.iter().filter(theirs).count(), 1, "{shown:?}");
     let events = std::fs::read_to_string(data.join("web/chat/principal.events.jsonl")).unwrap();
-    // Nothing failed for the person: both turns ended well, and the only calls that did not run are
-    // the two the first one set aside.
+    // Nothing failed for the person: both turns ended with a yes of theirs still waiting (the mail),
+    // and the only calls that did not run are the two the first one set aside.
     let count = |what: &str| events.matches(what).count();
     assert_eq!(count("\"kind\":\"error\""), 0, "{events}");
     assert_eq!(count("\"kind\":\"turn_start\""), 2, "{events}");
-    assert_eq!(count("\"outcome\":\"done\""), 2, "{events}");
+    assert_eq!(count("\"outcome\":\"left\""), 2, "{events}");
     assert_eq!(count("\"error\":true"), 2, "{events}");
 
     assert!(marks(&data, &sessions(r)[0]).contains("suspect"));
