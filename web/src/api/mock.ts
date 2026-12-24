@@ -461,7 +461,7 @@ function mcpAnswer(method: string, path: string, body: Record<string, unknown>):
     }
     if (body.on === false) s.watch.on = false;
     else if (body.on) {
-      const chosen = (body.places as typeof watchOptions.places) ?? watchOptions.places.slice(0, 1);
+      const chosen = (body.places as typeof watchOptions.places) ?? watchOptions.places.filter((p) => p.task);
       const places = chosen.map((p, i) => ({ ...p, yours: i ? 0 : 23 }));
       Object.assign(s.watch, { on: true, person: body.person ?? "ana", places });
     }
