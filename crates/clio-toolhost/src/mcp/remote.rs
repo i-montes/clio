@@ -151,9 +151,9 @@ pub fn waits(off: &str) -> Option<&'static str> {
     }
 }
 
-/// How the model learns that a sign-in or a key it waited for is done: true at the terminal, whose
-/// chat tells it, and on the page, where the person does it in the page's own dialog.
-const WHEN_DONE: &str = "mcp_tools lists its tools once it is done (at the terminal you are also told, in a turn she starts by herself)";
+/// How the model learns that a sign-in or a key it waited for is done: the conversation goes on by
+/// itself, at the terminal and on the page alike.
+const WHEN_DONE: &str = "you are told when it is done, in a turn she starts by herself";
 
 /// The model's fixed words for a call of remote server `server`, off for `off`, that waits for the
 /// person (`waits`): Clio opens it for them; nothing of the server's, no address, no code.
@@ -692,7 +692,7 @@ pub fn told(id: &str, m: &Manifest, later: bool) -> String {
     let url = m.remote.as_ref().map_or("", |r| r.url.as_str());
     if later {
         format!(
-            "set aside {id}: the remote MCP server «{}» ({url}) is added by Clio by herself when this turn ends, since the person's bypass is on. No code of it runs on this machine. If it needs a sign-in or a key, Clio opens it on the person's screen herself and they approve it in their browser or type the key in her box ({NEVER_YOU}); you are told what came of adding it in a turn she starts by herself; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest.",
+            "set aside {id}: the remote MCP server «{}» ({url}) is added by Clio by herself when this turn ends, since the person's bypass is on. No code of it runs on this machine. If it needs a sign-in or a key, Clio opens it on the person's screen herself and they approve it in their browser or type the key in her box ({NEVER_YOU}); you are told what came of each step in a turn she starts by herself; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest.",
             m.name
         )
     } else {

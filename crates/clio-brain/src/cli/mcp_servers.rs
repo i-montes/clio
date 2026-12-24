@@ -2681,7 +2681,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         confirm_rows(e.d(), name).unwrap().1
     }
 
-    fn pending_id(r: &Response) -> String {
+    pub(crate) fn pending_id(r: &Response) -> String {
         r.content
             .split_whitespace()
             .nth(2)
@@ -4566,10 +4566,10 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         }
     }
 
-    type Networks = std::rc::Rc<std::cell::RefCell<Vec<Vec<String>>>>;
+    pub(crate) type Networks = std::rc::Rc<std::cell::RefCell<Vec<Vec<String>>>>;
 
     /// Every start of the bridge goes to `f`, its jail's hosts noted in what this returns.
-    fn seam(mut f: impl FnMut(&str) -> mcp_look::Ran + 'static) -> Networks {
+    pub(crate) fn seam(mut f: impl FnMut(&str) -> mcp_look::Ran + 'static) -> Networks {
         let seen = Networks::default();
         let noted = seen.clone();
         mcp_look::SEAM.with_borrow_mut(|s| {
@@ -4626,7 +4626,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
     }
 
     /// The bridge answering `v` (an error with code 1).
-    fn answers(v: &Value) -> mcp_look::Ran {
+    pub(crate) fn answers(v: &Value) -> mcp_look::Ran {
         mcp_look::Ran {
             stdout: format!("{v}\n"),
             stderr: String::new(),

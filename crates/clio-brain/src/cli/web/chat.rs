@@ -8,6 +8,7 @@
 //! the turn writes as it goes, one JSON line per event with its `seq`. The server only reads and
 //! writes these files: the turn is a process of its own, started by `tick` when nothing else holds
 //! the channel's conversation.
+//! A sign-in that ended on the page waits there too (`signed`), for a turn Clio starts by herself.
 //! While the terminal holds it, the terminal takes what waits (`taken_by`) and runs it as its next
 //! turn; every turn of the terminal writes the same events (`begin`, `push`, `ended`), and a
 //! terminal that opens the channel while the page's turn runs shows it as it goes (`follow`).
@@ -30,7 +31,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::super::chat::carry::person_words;
-use super::super::chat::local::{SUMMARY_AFTER_PROMPTS, channel_head, closer_alive, starting};
+use super::super::chat::local::{
+    STOPPED, SUMMARY_AFTER_PROMPTS, channel_head, closer_alive, starting,
+};
 use super::super::home::Dirs;
 use super::super::tui::chat::{content_text, new_session_note};
 use super::super::tui::sanitize;
@@ -67,12 +70,18 @@ const MAX_DEATHS: u8 = 3;
 /// own.
 pub(crate) type Start = fn(&Dirs, &str, &away::AwayWhy) -> Res<()>;
 
-/// A message waiting for its turn.
+/// A message waiting for its turn, or the end of a sign-in (`signed`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Queued {
     pub client_id: String,
+    /// The person's words, never empty in a message of theirs (`send`). Any other kind of item
+    /// leaves them empty, so a Clio that does not know that kind drops it (`recover`).
     pub text: String,
     pub at_ms: i64,
+    /// The remote server whose sign-in ended on the page: no words of the person's, the model
+    /// hears of it in Clio's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -119,7 +128,8 @@ struct State {
     /// (`clio_toolhost::notify::on_page` reads it).
     #[serde(default)]
     page: bool,
-    /// When the person last said something in the channel, from the page or the terminal.
+    /// When the person last said something in the channel, from the page or the terminal, or ended
+    /// on the page a sign-in it waited on.
     #[serde(default)]
     word_ms: i64,
     /// The session the person left for a new conversation (`new_session`), and one starting then,
@@ -155,8 +165,19 @@ impl Taken {
         self.queued
             .iter()
             .map(|q| q.text.as_str())
+            .filter(|t| !t.is_empty())
             .collect::<Vec<_>>()
             .join("\n\n")
+    }
+
+    /// The servers whose sign-in ended (`signed`).
+    pub(crate) fn sign_ins(&self) -> impl Iterator<Item = &str> {
+        self.queued.iter().filter_map(|q| q.sign_in.as_deref())
+    }
+
+    /// It took no message of the person's, only other items (ends of sign-ins).
+    pub(crate) fn no_words(&self) -> bool {
+        !self.queued.is_empty() && self.queued.iter().all(|q| q.text.is_empty())
     }
 
     fn ids(&self) -> Vec<&str> {
@@ -311,13 +332,96 @@ pub(crate) fn approved(d: &Dirs, p: &clio_toolhost::pending::Pending) {
         return;
     };
     if mcp_login::can_start(d, &name)
-        && !pending::suspect_run(d, &p.run)
-        && !pending::unjudged_run(d, &p.run)
+        && !marked(d, &p.run)
         && (!held(d, &p.run) || away::working_in(d, &p.run).is_some())
         && let Some((key, _)) = person_channels::of_run(d, &p.run)
     {
         sign_ins(d, &key, &[name]);
     }
+}
+
+/// Whether a mark of the judge holds conversation `run`: nothing of a sign-in goes on in it (S-70).
+pub(crate) fn marked(d: &Dirs, run: &str) -> bool {
+    pending::suspect_run(d, run) || pending::unjudged_run(d, run)
+}
+
+/// The conversations that wait on the sign-in of remote server `name`, or of another it turns on
+/// with it (`mcp_login::profile_of`): those whose chat has a button for it (`sign_ins`), by channel
+/// and run.
+pub(crate) fn waiting_on(d: &Dirs, name: &str) -> Vec<(String, String)> {
+    let all = mcp_login::profile_of(d, name);
+    let since = now_ms() - SIGN_IN_KEPT_MS;
+    let waits = |s: &mut State| {
+        let mut due = s.sign_ins.iter();
+        due.any(|(n, at)| *at > since && all.contains(n))
+    };
+    keys(d)
+        .into_iter()
+        .filter(|k| with_state(d, k, waits).unwrap_or(false))
+        .filter_map(|k| channel_head(d, &k).map(|(run, _)| (k, run)))
+        .collect()
+}
+
+/// The sign-in of remote server `name` ended on the page, well or not (its key given there, or
+/// declined, too): each conversation that waited on it hears of it in a turn Clio starts by
+/// herself (`away::web`, or the terminal that holds it), as at the terminal
+/// (`tui::signed`), once for all it turned on. `before`: those that waited when it began
+/// (`waiting_on`), whose button a page open meanwhile may have taken away (`messages`). Nothing for
+/// one the person left meanwhile, nor one a mark holds.
+pub(crate) fn signed(d: &Dirs, name: &str, before: Vec<(String, String)>) {
+    let mut told = waiting_on(d, name);
+    told.extend(before);
+    told.sort();
+    told.dedup();
+    let all = mcp_login::profile_of(d, name);
+    for (key, run) in told {
+        if channel_head(d, &key).is_none_or(|(now, _)| now != run)
+            || is_left(d, &key, &run)
+            || marked(d, &run)
+        {
+            continue;
+        }
+        let r = with_state(d, &key, |s| {
+            s.sign_ins.retain(|n, _| !mcp_login::is_on(d, n));
+            let again = |q: &Queued| q.sign_in.as_ref().is_some_and(|n| all.contains(n));
+            // The last one says how they are now.
+            s.queue.retain(|q| !again(q));
+            // The person is at the page: they ended it there now.
+            s.page = true;
+            s.word_ms = now_ms();
+            s.queue.push(Queued {
+                client_id: format!("signin:{name}"),
+                text: String::new(),
+                at_ms: s.word_ms,
+                sign_in: Some(name.to_owned()),
+            });
+        });
+        if let Err(e) = r {
+            eprintln!("clio: the page's sign-in was not told to Clio: {e}");
+        }
+    }
+}
+
+/// The terminal holds conversation `run`: the sign-ins that ended on the page for it, taken for its
+/// own turn (`Session::signed_in`). A page's turn takes them with its messages (`take`).
+pub(crate) fn signed_here(d: &Dirs, run: &str) -> Vec<String> {
+    let Some((key, _)) = person_channels::of_run(d, run) else {
+        return vec![];
+    };
+    let ends = |s: &mut State| -> Vec<String> {
+        recover(s);
+        s.queue.iter().filter_map(|q| q.sign_in.clone()).collect()
+    };
+    // Looked at first, as in `taken_by`.
+    if with_state(d, &key, ends).is_ok_and(|e| e.is_empty()) || channel_of(d, run).is_none() {
+        return vec![];
+    }
+    with_state(d, &key, |s| {
+        let all = ends(s);
+        s.queue.retain(|q| q.sign_in.is_none());
+        all
+    })
+    .unwrap_or_default()
 }
 
 /// The person's message from the page: queued for channel `key`'s next turn. The turn it goes
@@ -332,7 +436,7 @@ pub(crate) fn queue(d: &Dirs, key: &str, text: &str, client_id: &str) -> Result<
         if s.queue.iter().any(|q| q.client_id == client_id) {
             return Ok((s.next_turn.max(1), s.seq));
         }
-        if s.queue.len() >= MAX_QUEUED {
+        if theirs(s) >= MAX_QUEUED {
             return Err(err(
                 429,
                 &crate::tr!(
@@ -346,6 +450,7 @@ pub(crate) fn queue(d: &Dirs, key: &str, text: &str, client_id: &str) -> Result<
             client_id: client_id.to_owned(),
             text: text.to_owned(),
             at_ms: now_ms(),
+            sign_in: None,
         });
         Ok((s.next_turn.max(1), s.seq))
     });
@@ -363,12 +468,14 @@ pub(crate) fn take(d: &Dirs, key: &str) -> Res<Option<Taken>> {
         trim(d, key);
         let turn = s.next_turn.max(1);
         s.next_turn = turn + 1;
-        s.page = true;
-        s.word_ms = now_ms();
         let t = Taken {
             turn,
             queued: std::mem::take(&mut s.queue),
         };
+        if !t.no_words() {
+            s.page = true;
+            s.word_ms = now_ms();
+        }
         for id in t.ids() {
             s.seen.push(Seen {
                 client_id: id.to_owned(),
@@ -414,7 +521,8 @@ pub(crate) fn sent(d: &Dirs, key: &str, t: &Taken) -> Res<()> {
 /// The turns whose process died (killed, the machine restarted) end here. One whose words had not
 /// gone to the model gives them back; `MAX_DEATHS` of those in a row, and they are left as not
 /// sent, not tried for ever. One that had sent them may have acted on them: it ends with an error
-/// that says so, for the person to decide.
+/// that says so, for the person to decide. What waits then is only what this Clio knows: an item with
+/// no words and of no kind of its own, which a newer one left, is dropped.
 fn recover(s: &mut State) {
     let (alive, dead): (Vec<_>, Vec<_>) = std::mem::take(&mut s.taken)
         .into_iter()
@@ -428,10 +536,12 @@ fn recover(s: &mut State) {
                 "Clio was cut off in the middle of this message and will not repeat it by herself. See what she got done before you send it again: «{}»",
                 clio_brain::pi::round::cap(&t.text(), 2000)
             );
-            append(
-                s,
-                json!({"kind": "error", "turn": t.turn, "text": sanitize::line(&text)}),
-            );
+            if !t.no_words() {
+                append(
+                    s,
+                    json!({"kind": "error", "turn": t.turn, "text": sanitize::line(&text)}),
+                );
+            }
             append(
                 s,
                 json!({"kind": "turn_end", "turn": t.turn, "outcome": "stopped"}),
@@ -448,13 +558,17 @@ fn recover(s: &mut State) {
             "Clio no pudo empezar: se cortó 3 veces",
             "Clio could not start: she was cut off 3 times",
         );
-        append(s, not_sent(&t, why));
+        if !t.no_words() {
+            append(s, not_sent(&t, why));
+        }
         forget(s, &t);
         append(
             s,
             json!({"kind": "turn_end", "turn": t.turn, "outcome": "not_run"}),
         );
     }
+    s.queue
+        .retain(|q| !q.text.is_empty() || q.sign_in.is_some());
 }
 
 /// The messages of `t` never reached the model: sent again with their ids, they are taken.
@@ -700,8 +814,13 @@ pub(crate) fn ended(d: &Dirs, key: &str, t: Taken, o: &away::Outcome) {
     }
 }
 
-/// The turn did not run: why, and which messages it carried (the page has their words).
+/// The turn did not run: why, and which messages it carried (the page has their words); with none
+/// of the person's there is nothing for them to send again, and only the log says it.
 fn failed(d: &Dirs, key: &str, t: &Taken, why: &str) {
+    if t.no_words() {
+        eprintln!("clio: a sign-in that ended was not told to Clio: {why}");
+        return;
+    }
     push(d, key, not_sent(t, why));
 }
 
@@ -731,14 +850,27 @@ pub(crate) fn held(d: &Dirs, run: &str) -> bool {
     fs::File::open(d.runs.join(run).join("session.lock")).is_ok_and(|f| !super::super::lock_now(&f))
 }
 
-/// Whether a message of the page waits for its turn.
+/// The channels that have a state here.
+fn keys(d: &Dirs) -> Vec<String> {
+    fs::read_dir(dir(d))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter_map(|n| n.strip_suffix(".json").map(str::to_owned))
+        .filter(|k| channels::valid_name(k))
+        .collect()
+}
+
+/// Whether a message of the person's waits on the page for its turn.
 pub(crate) fn any_waits(d: &Dirs) -> bool {
-    fs::read_dir(dir(d)).is_ok_and(|all| {
-        all.flatten()
-            .filter_map(|e| e.file_name().into_string().ok())
-            .filter_map(|n| n.strip_suffix(".json").map(str::to_owned))
-            .any(|k| with_state(d, &k, waits).is_ok_and(|q| q.is_some()))
-    })
+    let said = |s: &mut State| waits(s).is_some() && theirs(s) > 0;
+    (keys(d).iter()).any(|k| with_state(d, k, said).unwrap_or(false))
+}
+
+/// How many messages of the person's wait.
+fn theirs(s: &State) -> usize {
+    s.queue.iter().filter(|q| !q.text.is_empty()).count()
 }
 
 /// The first message that waits for a turn, those of a turn that died among them.
@@ -751,28 +883,29 @@ fn waits(s: &mut State) -> Option<Queued> {
 /// else holds its conversation (another away run, the terminal) and it was not started just now
 /// for the same first message (`kicked`; the same one sent again is another). One at a time, as
 /// away runs are. A start that fails says why and drops what waited. A turn Clio began herself gives
-/// way to them. Whether nothing waits nor works: a new channel may begin (`away::initiative`).
+/// way to them, not to the end of a sign-in, which is told once that turn ends, or, after a limit cut
+/// one there, with the person's next message. Whether nothing waits nor works: a new channel may
+/// begin (`away::initiative`).
 pub(crate) fn tick(
     d: &Dirs,
     kicked: &mut HashMap<String, (Instant, Queued)>,
     start: Start,
 ) -> bool {
     // Every channel is looked at, also while a turn runs: one that died is closed now.
-    let waiting: Vec<(String, Queued)> = fs::read_dir(dir(d))
+    let mut words = false;
+    let waiting: Vec<(String, Queued)> = keys(d)
         .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let n = e.file_name().into_string().ok()?;
-            let key = n
-                .strip_suffix(".json")
-                .filter(|k| channels::valid_name(k))?;
-            let first = with_state(d, key, waits).ok()??;
-            Some((key.to_owned(), first))
+        .filter_map(|key| {
+            let (first, said) = with_state(d, &key, |s| (waits(s), theirs(s) > 0)).ok()?;
+            words |= said;
+            let held = !said
+                && channel_head(d, &key)
+                    .is_some_and(|(run, _)| d.runs.join(run).join(STOPPED).exists());
+            Some((key, first.filter(|_| !held)?))
         })
         .collect();
     if away::working_now(d).is_some() {
-        if !waiting.is_empty() {
+        if words {
             away::initiative::give_way(d);
         }
         return false;
@@ -904,7 +1037,8 @@ pub(super) fn new_session(d: &Dirs, key: &str, hand: &dyn Fn(&str)) -> Out {
     let works = running || away::working_in(d, &run).is_some();
     let new = starting(d, key);
     let r = with_state(d, key, |s| {
-        if works || waits(s).is_some() || !s.taken.is_empty() {
+        recover(s);
+        if works || theirs(s) > 0 || !s.taken.is_empty() {
             return None;
         }
         if s.left.contains(&run) {
@@ -912,6 +1046,8 @@ pub(super) fn new_session(d: &Dirs, key: &str, hand: &dyn Fn(&str)) -> Out {
         }
         s.left = std::iter::once(run.clone()).chain(new).collect();
         s.sign_ins.clear();
+        // Of a sign-in the conversation left waited on.
+        s.queue.clear();
         // The end of no turn: every page open on the channel reads its messages again, with the line
         // under them.
         append(s, json!({"kind": "turn_end", "turn": null}));
@@ -964,7 +1100,7 @@ fn list(d: &Dirs) -> Value {
                 i64::try_from(ms).ok()
             });
             let (read_ms, queued) =
-                with_state(d, &c.key, |s| (s.read_ms, s.queue.len())).unwrap_or((0, 0));
+                with_state(d, &c.key, |s| (s.read_ms, theirs(s))).unwrap_or((0, 0));
             // Principal's icon and colour are fixed (its icon, the ink).
             let main = c.key == MAIN;
             json!({
@@ -1201,7 +1337,7 @@ fn events(d: &Dirs, key: &str, after: u64) -> Out {
         n => n,
     };
     let (list, gap) = events_after(d, key, from);
-    let queued = match with_state(d, key, |s| s.queue.len()) {
+    let queued = match with_state(d, key, |s| theirs(s)) {
         Ok(n) => n,
         Err(e) => return err(500, &e),
     };

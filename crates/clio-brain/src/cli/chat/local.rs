@@ -2112,7 +2112,8 @@ impl HostSide {
 
     /// `Session::signed_in`: the model's fixed words, in a turn Clio starts by herself.
     fn signed_in(&self, name: &str, on: bool, clio: bool) -> bool {
-        let words = locked(&self.sign_ins).ended(name, on, clio);
+        let names = crate::cli::mcp_login::on_with(&self.dirs, name);
+        let words = locked(&self.sign_ins).ended(&names, on, clio);
         words.map(|w| self.acted(w, String::new())).is_some()
     }
 
@@ -5499,7 +5500,7 @@ pub(crate) mod tests {
         };
         assert_eq!((id.as_str(), &said[..]), ("s1", &[note.to_owned()][..]));
         let told = std::mem::take(&mut *locked(&s.h.notes));
-        assert_eq!(told, [crate::cli::mcp_login::signed_words("notes")]);
+        assert_eq!(told, [crate::cli::mcp_login::signed_words(&["notes"])]);
         assert!(s.h.acted.swap(false, Ordering::SeqCst));
         for no in ["http", "state", "code", "token", "/mcp login"] {
             assert!(!told[0].contains(no), "{no}: {told:?}");

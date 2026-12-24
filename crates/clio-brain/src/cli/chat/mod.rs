@@ -577,15 +577,18 @@ impl SignIns {
         (open, again)
     }
 
-    /// A sign-in of `name` ended (`on`: it is on; `clio`: Clio opened it): the model's fixed words
-    /// for a turn Clio starts by herself, when the conversation waited on it and it is on, or Clio
-    /// opened it and it is not; `None`: nothing to tell (the person signed in to one this
+    /// A sign-in of the first of `names` ended (`on`: it is on, and the rest, of its profile, with
+    /// it: `mcp_login::on_with`; `clio`: Clio opened it): the model's fixed words for a turn Clio
+    /// starts by herself, once for all of them, when the conversation waited on one and it is on, or
+    /// Clio opened it and it is not; `None`: nothing to tell (the person signed in to one this
     /// conversation does not wait on, or theirs failed).
-    pub fn ended(&mut self, name: &str, on: bool, clio: bool) -> Option<String> {
+    pub fn ended(&mut self, names: &[String], on: bool, clio: bool) -> Option<String> {
         if on {
-            (self.waits.remove(name) || clio).then(|| crate::cli::mcp_login::signed_words(name))
+            let waited = self.waits.len();
+            self.waits.retain(|n| !names.contains(n));
+            (self.waits.len() < waited || clio).then(|| crate::cli::mcp_login::signed_words(names))
         } else {
-            clio.then(|| crate::cli::mcp_login::unfinished_words(name))
+            (names.first().filter(|_| clio)).map(|n| crate::cli::mcp_login::unfinished_words(n))
         }
     }
 }
@@ -606,6 +609,7 @@ mod tests {
     fn clio_opens_what_the_turn_touched_once_a_message() {
         let mut s = SignIns::default();
         let none = |_: &str| false;
+        let names = |all: &[&str]| all.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
         let waits = |n: &str| n != "gone";
         let boxed = |n: &str| n == "keyed";
         let nothing: (Vec<String>, Vec<String>) = (vec![], vec![]);
@@ -622,19 +626,34 @@ mod tests {
             "not again"
         );
         assert_eq!(
-            s.ended("notes", false, true),
+            s.ended(&names(&["notes"]), false, true),
             Some(crate::cli::mcp_login::unfinished_words("notes"))
         );
         s.person_spoke();
         assert_eq!(s.due(waits, none), nothing, "a new message alone");
         s.wait("notes", false);
         assert_eq!(s.due(waits, none), (vec!["notes".into()], vec![]));
-        let words = s.ended("notes", true, false).unwrap();
-        assert_eq!(words, crate::cli::mcp_login::signed_words("notes"));
-        assert!(words.contains("«notes» is signed in and on"), "{words}");
-        assert_eq!(s.ended("notes", true, false), None, "once");
-        assert_eq!(s.ended("other", true, false), None);
-        assert_eq!(s.ended("keyed", false, false), None);
+        let words = s.ended(&names(&["notes"]), true, false).unwrap();
+        assert_eq!(
+            words,
+            "«notes» is signed in and on: the person approved it, and mcp_tools lists its tools. Go on with the person's request."
+        );
+        assert_eq!(s.ended(&names(&["notes"]), true, false), None, "once");
+        assert_eq!(s.ended(&names(&["other"]), true, false), None);
+        assert_eq!(s.ended(&names(&["keyed"]), false, false), None);
+        // One sign-in of a profile, of a server it did not wait on: all told at once, once.
+        s.wait("drive", false);
+        s.wait("calendar", false);
+        let all = names(&["gmail", "calendar", "drive"]);
+        assert_eq!(
+            s.ended(&all, true, false).unwrap(),
+            "«gmail», «calendar» and «drive» are signed in and on: the person approved it, and mcp_tools lists their tools. Go on with the person's request."
+        );
+        assert_eq!(
+            s.ended(&names(&["drive"]), true, false),
+            None,
+            "told already"
+        );
     }
 
     #[test]
