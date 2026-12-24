@@ -1864,6 +1864,30 @@ impl ToolHost {
             Some(raw) => Some(h.path(raw).map_err(|(_, why)| why)?),
             None => None,
         };
+        // Set aside before nobody could get into this machine from the chat (S-96): it does not
+        // run, and it waits no more.
+        let command = p.args.get("command").and_then(Value::as_str);
+        if h.rules()
+            .call_gives_access(&p.tool, command, real.as_deref())
+        {
+            reject(state, id)?;
+            if let Err(e) = log_line(
+                state,
+                &p.run,
+                &p.session,
+                &p.tool,
+                &p.what,
+                p.args["network"].as_bool() == Some(true),
+                "deny",
+                "access/refused",
+                None,
+            ) {
+                eprintln!("clio-toolhost: the action log lost a line: {e}");
+            }
+            return Err(format!(
+                "{id} would let somebody into this machine: nobody gets in from the chat, so it does not run"
+            ));
+        }
         // Claimed before it runs: a second approval, even from another process, finds it.
         claim(state, id).map_err(|_| format!("{id} already ran"))?;
         // Under a window, as the call it answers: its result is judged when the guard filters it.

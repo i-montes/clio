@@ -4088,3 +4088,38 @@ fn words_stopped_before_the_model_had_them_are_not_sent() {
         }
     }
 }
+
+// S-96: a turn in which what opens the machine changed (whatever changed it) ends with one notice
+// in fixed words and one line of the action log, also when it fails; one in which nothing did, with
+// none; and what a turn that was killed left is told by the next.
+#[test]
+fn a_turn_that_ends_with_the_machine_open_is_told() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let keys = d.home.join(".ssh/authorized_keys");
+    std::fs::create_dir_all(keys.parent().unwrap()).unwrap();
+    let told = |d: &Dirs| {
+        let n = take_notices(d);
+        n.iter().filter(|n| n.contains("«clio actions»")).count()
+    };
+    let quiet = Arc::new(Fake::new(Box::new(|_, _, _| said("listo"))));
+    drive(&d, &quiet, |_| {});
+    assert_eq!(told(&d), 0);
+    for fails in [None, Some("killed")] {
+        let k = keys.clone();
+        let mut f = Fake::new(Box::new(move |n, _, _| {
+            std::fs::write(&k, "k".repeat(n)).unwrap();
+            said("listo")
+        }));
+        f.fail_after = fails;
+        drive(&d, &Arc::new(f), |_| {});
+        assert_eq!(told(&d), 1, "{fails:?}");
+    }
+    std::mem::forget(doors::watch(&d, "r1", None));
+    std::fs::remove_file(&keys).unwrap();
+    drive(&d, &quiet, |_| {});
+    assert_eq!(told(&d), 1);
+    let log = std::fs::read_to_string(super::super::pending::state(&d).join("actions.jsonl"));
+    let log = log.unwrap();
+    assert_eq!(log.matches("access/changed").count(), 3, "{log}");
+}

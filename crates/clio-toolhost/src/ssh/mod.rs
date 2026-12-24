@@ -36,7 +36,7 @@ pub const NO_AGENT: &str = "[clio] Clio's ssh agent could not start here, so thi
 /// refused at once, and no yes opens it (S-75).
 pub const SSH_DIR_REFUSED: &str = "~/.ssh and the key files Clio's ssh agent uses are the person's alone: no command sees them, even with their yes. Run ssh, scp, sftp, rsync or git as a line of its own (it reaches their keys through Clio's agent); a change there is theirs to make.";
 /// What the model reads when a line would forward Clio's agent or a local socket to a remote host.
-pub const FORWARD_REFUSED: &str = "Clio's ssh agent and this machine's sockets are never forwarded to another host: no -A or ForwardAgent, and no -R or RemoteForward to a local socket path. A line without them reaches the person's keys through Clio's agent; a TCP port forward (-L, -D, or -R to a host and port) is fine.";
+pub const FORWARD_REFUSED: &str = "Clio's ssh agent and this machine's sockets are never forwarded to another host: no -A or ForwardAgent, and no -R or RemoteForward to a local socket path. A line without them reaches the person's keys through Clio's agent; a TCP port forward from here (-L, -D) is fine.";
 /// Where the unlock box says the passphrase goes; a `request_secret`'s destination always has a
 /// `:`, so no request of the model's reads as this box.
 pub const UNLOCK_DESTINATION: &str = "Clio's ssh agent";
@@ -967,10 +967,38 @@ pub fn destinations(command: &str) -> Vec<String> {
 /// `ForwardAgent` (but `no`) or `RemoteForward` of that kind. Every option word counts, after the
 /// destination too.
 pub fn forwards(w: &[String]) -> bool {
+    any_option(w, |program, _, c, v| match c {
+        'A' => program != "ssh-copy-id",
+        'R' => program == "ssh" && !tcp_local(v),
+        'o' => forwards_option(v),
+        _ => false,
+    })
+}
+
+/// `w` (one simple command) is an `ssh` that opens a way back into this machine from the remote
+/// end (S-96): `-R`, whatever it leads to, or `-o RemoteForward`. What runs there (`ssh host ls
+/// -R`) has its own options.
+pub fn opens_back(w: &[String]) -> bool {
+    any_option(w, |program, plain, c, v| {
+        plain < 2
+            && program == "ssh"
+            && (c == 'R'
+                || (c == 'o' && v.trim_start().to_lowercase().starts_with("remoteforward")))
+    })
+}
+
+/// Whether `hit` takes an option of ssh client `w`: its program, how many words that are no option
+/// came before (the destination, then what runs there), the letter, and its value (empty when it
+/// takes none).
+fn any_option(w: &[String], hit: impl Fn(&str, usize, char, &str) -> bool) -> bool {
     let Some((program, args)) = w.split_first() else {
         return false;
     };
-    let program = program.rsplit('/').next().unwrap_or(program);
+    let program = match program.rsplit('/').next().unwrap_or(program) {
+        // It hands its options to `ssh`.
+        "autossh" => "ssh",
+        p => p,
+    };
     let values = match program {
         "ssh" => SSH_VALUES,
         // Its `-i` takes a value or none: read as none, a key's name is a plain word.
@@ -979,18 +1007,16 @@ pub fn forwards(w: &[String]) -> bool {
         "sftp" => SFTP_VALUES,
         _ => return false,
     };
-    let mut it = args.iter();
+    let (mut it, mut plain) = (args.iter(), 0);
     while let Some(a) = it.next() {
         if a == "--" {
             break;
         }
         if !a.starts_with('-') || a.starts_with("--") {
+            plain += 1;
             continue;
         }
         for (i, c) in a.char_indices().skip(1) {
-            if c == 'A' && program != "ssh-copy-id" {
-                return true;
-            }
             if values.contains(c) {
                 let rest = &a[i + c.len_utf8()..];
                 let v = if rest.is_empty() {
@@ -998,12 +1024,13 @@ pub fn forwards(w: &[String]) -> bool {
                 } else {
                     rest
                 };
-                if (c == 'R' && program == "ssh" && !tcp_local(v))
-                    || (c == 'o' && forwards_option(v))
-                {
+                if hit(program, plain, c, v) {
                     return true;
                 }
                 break;
+            }
+            if hit(program, plain, c, "") {
+                return true;
             }
         }
     }
@@ -1126,8 +1153,37 @@ mod tests {
         c.split_whitespace().map(str::to_owned).collect()
     }
 
+    // S-96: `-R` and `RemoteForward`, whatever they lead to; not what runs at the other end, nor a
+    // forward from here.
+    #[test]
+    fn a_way_back_into_this_machine_is_seen() {
+        for c in [
+            "ssh -R 2222:localhost:22 h",
+            "ssh -R 8080 h",
+            "ssh -fNR 8080:localhost:80 h",
+            "ssh h -R 8080:localhost:80",
+            "ssh -oRemoteForward=8080:localhost:80 h",
+            "ssh -o remoteforward=8080:localhost:80 h",
+            "autossh -M 0 -N -R 2222:localhost:22 h",
+            "/usr/bin/ssh -R 2222:localhost:22 h",
+        ] {
+            assert!(opens_back(&words(c)), "{c}");
+        }
+        for c in [
+            "ssh h",
+            "ssh -L 8080:localhost:80 h",
+            "ssh -D 1080 h",
+            "ssh h ls -R /srv",
+            "ssh h chown -R 1000 /srv",
+            "sftp -R 64 h",
+            "scp -r a h:",
+        ] {
+            assert!(!opens_back(&words(c)), "{c}");
+        }
+    }
+
     // S-75: what carries an agent or a local socket to the remote end, in every spelling ssh
-    // takes; a TCP forward, a local one and a SOCKS proxy do not.
+    // takes; a TCP forward (`opens_back` sees it), a local one and a SOCKS proxy do not.
     #[test]
     fn forwarding_an_agent_or_a_local_socket_is_seen() {
         for c in [

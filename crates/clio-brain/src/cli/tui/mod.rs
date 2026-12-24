@@ -1859,6 +1859,7 @@ impl Ctx {
                 if let Some(w) = &mut wake {
                     w.start();
                 }
+                let doors = super::away::doors::watch(d, &id, None);
                 let mut run = || session.run_prompt(&text, &cancel, &mut forward);
                 // The page's message is kept as sent before it goes: it never goes twice.
                 let kept = web.as_ref().map_or(Ok(()), |(k, t)| page::sent(d, k, t));
@@ -1875,6 +1876,10 @@ impl Ctx {
                     }
                     None => run(),
                 });
+                // What gives access to this machine changed meanwhile: said here (S-96).
+                if let Some(w) = doors.ended() {
+                    let _ = tx.send(Input::Bg(Bg::Granted(Ok(w.into()))));
+                }
                 let stopped = match &result {
                     Ok(s) => s.aborted && cancel.is_cancelled(),
                     Err(e) => matches!(e, clio_brain::pi::PiError::Cancelled),
