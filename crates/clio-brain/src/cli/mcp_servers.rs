@@ -555,9 +555,9 @@ impl Port {
             let _ = fs::remove_dir_all(&to);
             fs::rename(&stage, &to).map_err(|e| io_err(&to, &e))?;
         }
-        // Exactly a catalog entry: the tools it lists as only reading start free too, and its
+        // The tools the catalog lists as only reading in this package start free too, and its
         // rules are on them.
-        st.tools = m::first_look(&root, &mf, tools);
+        st.tools = m::first_look(&root, &mf, integrity, tools);
         {
             let _l = m::lock_root(&root)?;
             m::save_state(&root, &st)?;
@@ -2369,7 +2369,7 @@ pub fn proposal_rows(p: &Pending) -> Option<Vec<String>> {
     } else {
         "This is someone else's code: it will hold these credentials and can send them to the hosts above.".into()
     });
-    rows.push("Its tools are not known yet: approving downloads it, starts it once without network or secrets to list them, and turns it on: tools it marks read-only then run without asking, and every other call asks you (or runs under your bypass or an open permission window).".into());
+    rows.push("Its tools are not known yet: approving downloads it, starts it once without network or secrets to list them, and turns it on: tools it marks read-only, or that Clio's catalog lists as only reading, then run without asking, and every other call asks you (or runs under your bypass or an open permission window).".into());
     Some(rows.into_iter().map(|r| sanitize::line(&r)).collect())
 }
 
@@ -2798,6 +2798,39 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             .flatten()
             .collect();
         assert!(removed[0].path().join("servers/1.0.0").is_dir());
+    }
+
+    // S-84, with bwrap: a catalog package the person adds by hand (another name and description, so
+    // not the catalog's install) gets the catalog's list of what reads, by the integrity npm gave.
+    #[test]
+    fn a_catalog_package_added_by_hand_starts_with_what_reads_free() {
+        let Some(e) = env() else { return };
+        let entry = clio_toolhost::catalog::entry("notion-local").unwrap();
+        let secret = &entry.secrets[0];
+        for (name, integrity, mode) in [
+            ("notas", entry.integrity.as_str(), Mode::Free),
+            ("otras", INTEGRITY, Mode::Ask),
+        ] {
+            e.npm_conf(json!({"mode": "by-hand", "integrity": integrity}));
+            let r = e.host().handle(Request {
+                id: "i".into(),
+                tool: "mcp_propose".into(),
+                args: json!({"name": name, "description": "My notes and tasks in Notion.",
+                    "package": entry.package, "version": entry.version, "network": entry.network,
+                    "secrets": [{"name": secret.name, "env": secret.env, "host": secret.host}],
+                    "reason": "the tests ask for it"}),
+                session: "s".into(),
+                call_id: "c".into(),
+                tainted: false,
+            });
+            assert!(r.ok, "{r:?}");
+            approve(&e, &pending_id(&r)).unwrap();
+            let st = m::load_state(&e.root(), name).unwrap();
+            let of = |n: &str| st.tools.iter().find(|t| t.name == n).unwrap().mode;
+            assert!(st.lock.is_empty(), "not the catalog's install");
+            assert_eq!(of("API-post-search"), mode, "{name}");
+            assert_eq!(of("write_note"), Mode::Ask, "{name}");
+        }
     }
 
     // S-70, with bwrap: npm is confined: it sees nothing of the home, not `/run` or Clio's data
