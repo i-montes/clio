@@ -57,7 +57,9 @@ archived ones are folded at the end.
   name always ask), and in its menu «Cerrar sesión / Sign out» and «Quitar / Remove». A Google one
   without its client has «Pedírselo a Clio / Ask Clio» and «Ya tengo el archivo del cliente / I have
   the client's file», to choose the file Google gave them. Below,
-  «Disponibles / Available» with «Conectar / Connect».
+  «Disponibles / Available» with «Conectar / Connect». Notion, when it connects with a key, has
+  «Avisarme de tareas nuevas / Tell me of new tasks»: they choose who they are and where they are
+  assigned tasks, and get a notice minutes after someone else assigns them one. No model reads it.
 - «Skills»: what you know how to do from instructions. On, off, «Versión anterior / Previous version»,
   «Quitar / Remove», and «Añadir skills / Add skills» from a folder or from GitHub.
 - «Por su cuenta / On her own»: all you do with nobody asking. First «Temporizador / Timer»: with it
@@ -108,6 +110,8 @@ they pay nothing more. Below, the caps.
   - «Juez / Judge»: who checks each action, and «Memorias en cada mensaje / Memories with each message».
   - «Ausencia / Away»: «Lo que te espera / What waits for you», and how long you go on alone.
   - «Buenos días / Good morning»: «Hora / Time» and «Días / Days».
+  - «Tu horario / Your hours»: when they are told of what is new at once (factory 08:00-18:00, on
+    the days of the good morning); outside it, only while they are writing with you.
   - «Ronda / Round»: «Cada / Every», «Horas de silencio / Quiet hours»,
     «Leer tus apps conectadas / Read your connected apps», and its limits.
   - «Revisor / Reviewer»: a second agent that checks your work.

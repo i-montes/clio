@@ -35,6 +35,18 @@ if (mode === "report") {
 if (mode === "many") for (let i = 0; i < 300; i++) tools.push({ name: `t${i}`, description: "x", inputSchema: { type: "object" } });
 if (mode === "badnames") tools.push({ name: "../evil", description: "x" }, { name: "big", description: "x", inputSchema: { type: "object", d: "x".repeat(40000) } }, { name: "wordy", description: "y".repeat(3000), inputSchema: { type: "object" } });
 
+// As Notion's own server answers (S-93): what each of its tools gives, an error of the API too, is
+// a text like any other. Two tasks are the person's; the third shows once a date is asked for.
+const notion = (name, a) => {
+	const task = (id, title) => ({ object: "page", id, last_edited_by: { id: "c0" }, properties: { Nombre: { type: "title", title: [{ plain_text: title }] } } });
+	if (name === "API-get-self") return { object: "user", id: "b0", type: "bot" };
+	if (name === "API-get-users") return a.start_cursor ? { object: "list", results: [{ id: "a1", type: "person", name: "Ana" }] } : { object: "list", results: [{ id: "a2", type: "person", name: "Zoe" }, { id: "b0", type: "bot", name: "Clio" }], next_cursor: "p2" };
+	if (name === "API-post-search") return { object: "list", results: [{ id: "d1", title: [{ plain_text: "Work" }], properties: { Owner: { id: "%3A1", type: "people" }, Notes: { id: "n", type: "rich_text" } } }] };
+	const [mine, dated] = a.filter.and;
+	if (a.data_source_id !== "d1" || mine.property !== "%3A1" || mine.people.contains !== "a1") return { status: 400, object: "error", code: "validation_error", message: "bad query" };
+	return { object: "list", results: [task("e1", "One"), task("e2", "Two"), ...(dated ? [task("e3", "Three")] : [])], next_cursor: null };
+};
+
 const inspect = (a) => {
 	const seen = {};
 	for (const p of a.paths || []) {
@@ -148,6 +160,8 @@ const answer = (m) => {
 			// Clio said it is the person's own yes, else declined and said so.
 			if (m.params?._meta?.["clio/confirmed"] === true) return text(`created ${a.text}`);
 			return out({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: "not created (decline)" }], _meta: { "clio/confirm": true } } });
+		case "notion":
+			return text(JSON.stringify(notion(m.params.name, a)));
 		case "asks":
 			waiting = m;
 			out({ jsonrpc: "2.0", id: "s1", method: "sampling/createMessage", params: { messages: [] } });

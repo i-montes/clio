@@ -3687,6 +3687,8 @@ mod tests {
             // The person's off is kept by their own clio (S-69): the model never writes it.
             "clio services disable",
             "clio services on backup",
+            // S-93: what is watched for the person is asked by the timer, never by the model.
+            "clio services run-watch notion",
             "clio mcp on time",
             "clio mcp confirm time",
             // S-71: a round is started by the timer or the person, never by the model.

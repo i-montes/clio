@@ -14,16 +14,18 @@ use serde_json::{Value, json};
 use super::super::home::{Config, Dirs};
 use super::super::mcp_login::{self, redirect_url};
 use super::super::mcp_servers::tests::{
-    add_remote, answers, bridge_env, holds_part, pending_id, remote_manifest, seam, vault_up, walk,
+    add_remote, answers, bridge_env, holds_part, old_notion, pending_id, remote_manifest, seam,
+    vault_up, walk,
 };
 use super::super::services::tests::{approve, dirs_in, manifest};
 use super::super::{away, mcp_look, mcp_servers, services, skills, vault};
 use super::auth;
 use super::tests::{Got, LOG, Running, call, get, json_post, login, start};
 
-const READS: [&str; 8] = [
+const READS: [&str; 9] = [
     "/api/parts/mcp",
     "/api/parts/mcp/srv",
+    "/api/parts/mcp/srv/watch",
     "/api/parts/skills",
     "/api/parts/services",
     "/api/parts/wakes",
@@ -32,11 +34,12 @@ const READS: [&str; 8] = [
     "/api/tasks",
 ];
 
-const WRITES: [&str; 18] = [
+const WRITES: [&str; 19] = [
     "/api/parts/mcp/srv/on",
     "/api/parts/mcp/srv/confirm",
     "/api/parts/mcp/srv/remove",
     "/api/parts/mcp/srv/login",
+    "/api/parts/mcp/srv/watch",
     "/api/parts/mcp/add",
     "/api/parts/mcp/client",
     "/api/parts/skills/show",
@@ -733,6 +736,64 @@ fn a_pasted_address_finishes_the_sign_in_from_another_device() {
         .unwrap();
     assert_eq!(s["kind"], "unreachable", "{s}");
     assert_eq!(told(), None, "nobody waited on this one");
+}
+
+// S-93: only the connection of Notion's package tells of new tasks. Its switch shows what is looked
+// at and how many of theirs are there; what is missing to turn it on is said in the person's words.
+#[test]
+fn notions_connection_alone_has_the_switch_of_new_tasks() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    configured(&d);
+    installed_server(&d);
+    old_notion(&d, "2.0.0");
+    let p = Page::new(&d);
+    let watch = |name: &str| {
+        let v = p.get("/api/parts/mcp");
+        let s = v["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == name);
+        s.unwrap()["watch"].clone()
+    };
+    assert_eq!(watch("srv"), Value::Null);
+    let off = json!({"on": false, "person": "", "places": [], "failing_ms": null});
+    assert_eq!(watch("notion"), off);
+    let at = "/api/parts/mcp/notion/watch";
+    assert_eq!(p.post("/api/parts/mcp/srv/watch", &json!({})).status, 404);
+
+    let ended = || {
+        (0..200)
+            .map(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                p.get(at)
+            })
+            .find(|j| j["running"] == false)
+            .unwrap()
+    };
+    p.ok(at, &json!({}));
+    assert!(
+        ended()["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("The vault is locked")
+    );
+    p.ok(at, &json!({"on": true}));
+    assert!(ended()["error"].as_str().unwrap().starts_with("Choose who"));
+    assert_eq!(watch("notion"), off);
+
+    let kept = json!({"on": true, "server": "notion", "person": "a1", "failing_ms": 7,
+        "places": [{"id": "d1", "prop": "p1", "name": "Work · Owner", "seen": ["e1", "e2"]}]});
+    fs::create_dir_all(d.data.join("watch")).unwrap();
+    fs::write(d.data.join("watch/notion.json"), kept.to_string()).unwrap();
+    let mut on = json!({"on": true, "person": "a1", "failing_ms": 7,
+        "places": [{"id": "d1", "prop": "p1", "name": "Work · Owner", "yours": 2}]});
+    assert_eq!(watch("notion"), on);
+    // Off keeps the choice, for the next time.
+    p.ok(at, &json!({"on": false}));
+    on["on"] = json!(false);
+    assert_eq!(watch("notion"), on);
 }
 
 // S-68: the page shows every file of a skill before the person's yes, and the yes adds exactly

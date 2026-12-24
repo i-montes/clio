@@ -19,7 +19,7 @@ use super::super::tui::ask::Part;
 use super::super::tui::sanitize;
 use super::super::{
     Res, away, mcp_client_file, mcp_login, mcp_servers, now_ms, pending, round, services,
-    suggestions, tasks, vault, wakes,
+    suggestions, tasks, vault, wakes, watch::notion,
 };
 use super::chat;
 
@@ -138,6 +138,7 @@ pub(crate) fn route(live: &Live, d: &Dirs, method: &str, path: &str, body: &Valu
         (["mcp", "add"], _, true) => mcp_add(d, body),
         (["mcp", n], true, _) if name_ok(n) => mcp_show(d, n),
         (["mcp", n, "login"], true, _) if name_ok(n) => (200, login_state(live, n)),
+        (["mcp", n, "watch"], true, _) if name_ok(n) => (200, live.job(&format!("watch:{n}"))),
         (["mcp", n, verb], _, true) if name_ok(n) => mcp_act(live, d, n, verb, body),
         (["skills"], true, _) => (200, skills_list(d)),
         (["skills", "show"], _, true) => skills_show(d, body),
@@ -298,6 +299,7 @@ fn mcp_list(d: &Dirs) -> Value {
                 ),
                 "tools": tools,
                 "last_error": l.last_error.as_deref().map(sanitize::line),
+                "watch": notion::view(d, &l.name),
             })
         })
         .collect();
@@ -392,9 +394,37 @@ fn mcp_act(live: &Live, d: &Dirs, n: &str, verb: &str, body: &Value) -> Out {
             said(mcp_servers::remove(d, n))
         }
         "logout" => said(mcp_login::logout(d, n)),
+        "watch" => watch_act(live, d, n, body),
         "login" => ask_key(d, n).unwrap_or_else(|| login_start(live, d, n, body["pasted"] == true)),
         _ => not_found(),
     }
+}
+
+/// The switch of what connection `n` tells the person of (S-93). `on: false` turns it off; `on:
+/// true`, with who they are and where to look, turns it on; with no `on`, what there is to choose
+/// is looked up. The last two ask the connection on a worker: `GET` here says how that went.
+fn watch_act(live: &Live, d: &Dirs, n: &str, body: &Value) -> Out {
+    if notion::view(d, n).is_null() {
+        return not_found();
+    }
+    if body["on"] == false {
+        return said(notion::turn_off(d));
+    }
+    let (d, n, body, key) = (d.clone(), n.to_owned(), body.clone(), format!("watch:{n}"));
+    let started = live.start(&key, move || {
+        if body["on"] != true {
+            return notion::options(&d, &n);
+        }
+        let places = body["places"].as_array().map_or(&[][..], Vec::as_slice);
+        notion::turn_on(&d, &n, body["person"].as_str().unwrap_or(""), places)
+    });
+    if !started {
+        return said(Err(crate::tr!(
+            "todavía estoy en eso: espera un momento",
+            "I am still at it: wait a moment"
+        )));
+    }
+    (200, json!({ "said": crate::tr!("arrancó", "started") }))
 }
 
 /// Leaves the request for the key or token installed server `n` waits for, as its install in a

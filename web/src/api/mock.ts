@@ -234,6 +234,7 @@ const installed = (e: McpEntry, extra: Partial<McpServer> = {}): McpServer => ({
   description: e.description,
   tools: [],
   last_error: null,
+  watch: null,
   ...extra,
 });
 
@@ -355,6 +356,7 @@ for (const [name, extra] of [
         tool("notion-fetch", "Lee una página o una base de datos.", { free: true, read_only: true }),
         tool("notion-update-page", "Cambia el contenido o las propiedades de una página."),
       ],
+      watch: { on: false, person: "", places: [], failing_ms: null },
     },
   ],
   ["gmail", {}],
@@ -380,6 +382,19 @@ propose(entryOf("stripe"));
 /** How the sign-ins on the pasted way go, by server: gone once the address came. */
 const pasting: Record<string, z.infer<typeof LoginStateSchema>> = {};
 const BACK = "http://127.0.0.1:47823/callback";
+
+/** What there is to choose from to be told of new tasks, and the job that says it. */
+const watchOptions = {
+  people: ["Ana", "Bruno", "Carla", "Diego", "Elena", "Fabio", "Gala", "Hugo", "Inés", "Joel", "Karim", "Lía", "Mateo", "Zoe"].map(
+    (name) => ({ id: name.toLowerCase(), name }),
+  ),
+  places: [
+    { id: "d1", prop: "p1", name: "Proyectos · Encargado" },
+    { id: "d1", prop: "p2", name: "Proyectos · Revisa" },
+    { id: "d2", prop: "p1", name: "作業 · 担当" },
+  ],
+};
+let watchJob = { running: false, said: null as string | null, error: null };
 
 /** What the connections answer besides their list: `null`, it is not theirs. */
 function mcpAnswer(method: string, path: string, body: Record<string, unknown>): unknown {
@@ -437,6 +452,20 @@ function mcpAnswer(method: string, path: string, body: Record<string, unknown>):
       logs: s.last_error ? [s.last_error] : [],
       confirm: { rows: [{ kind: "head", text: `Las ${rows.length} herramientas de «${s.name}»` }, ...rows], digest: "d" },
     };
+  }
+  if (verb === "watch" && s.watch) {
+    if (method === "GET") {
+      const now = watchJob;
+      watchJob = { ...now, running: false };
+      return now;
+    }
+    if (body.on === false) s.watch.on = false;
+    else if (body.on) {
+      const places = (body.places as typeof watchOptions.places).map((p, i) => ({ ...p, yours: i ? 0 : 23 }));
+      Object.assign(s.watch, { on: true, person: body.person, places });
+    }
+    watchJob = { running: true, said: body.on ? "encendido" : JSON.stringify(watchOptions), error: null };
+    return { said: "hecho" };
   }
   if (method === "GET") {
     if (pasting[s.name]) return pasting[s.name];
@@ -678,6 +707,7 @@ const fixed: Record<string, unknown> = {
       ...["model", "mode", "limits", "approvals"].map((id) => ({ id, fields: [field("enabled", true)] })),
       { id: "jev", fields: [field("enabled", true, true), field("memory", true)] },
       { id: "away", fields: [field("enabled", true)] },
+      { id: "hours", fields: [{ ...field("work", "08:00-18:00"), kind: "text", default: "08:00-18:00" }] },
       { id: "round", fields: [field("connectors", true)] },
       { id: "review", fields: [field("enabled", true)] },
       { id: "subagent", fields: [{ ...field("max_parallel", 3), kind: "int", default: 3 }] },

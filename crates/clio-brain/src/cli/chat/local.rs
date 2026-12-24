@@ -2578,7 +2578,7 @@ fn service_note(name: &str, id: &str, by: Option<&str>) -> String {
 
 /// How long after their last words the person is taken to be still looking at the chat: about what
 /// one waits for an answer; past it they come back to it, and are told what was left to them.
-const HERE_MS: i64 = 10 * 60 * 1000;
+pub(crate) const HERE_MS: i64 = 10 * 60 * 1000;
 
 /// Whether the person is there in a turn Clio starts by herself: it follows their words (not `own`:
 /// a wake, a round, an away run), and those are recent or more of them wait (`chat::said_in`).

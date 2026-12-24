@@ -1692,6 +1692,8 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
             }
             // A round next: it needs no service jail, and it is started, never waited for.
             print(super::round::run_due(d, now_ms()))?;
+            // And what is watched for the person, by code alone (S-93).
+            print(super::watch::run_due(d, now_ms()))?;
             let jail = service_jail()?;
             let runner = Runner::new(d, &jail)?;
             print(run_due(&runner, now_ms()))
@@ -1705,6 +1707,11 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
                 Some(r) => println!("{n}: {}", r.outcome),
                 None => println!("{n}: not due, or a run of it is still going"),
             }
+            Ok(())
+        }
+        // One look of what is watched, from `run-due`, in its own scope.
+        Some("run-watch") => {
+            println!("{}", super::watch::run(d, &name()?)?);
             Ok(())
         }
         // The person's `run` of an agent service, in its own scope (`run_now`): not only if due.
@@ -1725,8 +1732,8 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
         // An agent service's trial, from the person's first yes (`agent_service::start_trial`).
         Some("trial") => super::agent_service::trial_main(d, &name()?),
         Some(other) => Err(crate::tr!(
-            "clio services: no conozco {other:?} (list, show, on, off, undo, remove, run, logs, enable, disable, run-due, run-timer, run-now, trial)",
-            "clio services: unknown {other:?} (list, show, on, off, undo, remove, run, logs, enable, disable, run-due, run-timer, run-now, trial)"
+            "clio services: no conozco {other:?} (list, show, on, off, undo, remove, run, logs, enable, disable, run-due, run-timer, run-watch, run-now, trial)",
+            "clio services: unknown {other:?} (list, show, on, off, undo, remove, run, logs, enable, disable, run-due, run-timer, run-watch, run-now, trial)"
         )),
     }
 }
