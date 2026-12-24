@@ -736,6 +736,39 @@ pub(crate) fn already_text(p: &Pending) -> String {
     )
 }
 
+/// What the model is told of a line that would wait for the person and that their yes would not
+/// make work: `sudo` where commands get no new privileges.
+pub const NO_SUDO_HERE: &str = "there is no sudo here, and the person's approval would not change that, so they were not asked: do it without sudo, or tell them the exact command to run in their own terminal";
+/// The same for this machine's Docker, its socket hidden from the line.
+pub const NO_DOCKER_HERE: &str = "this command does not reach this machine's Docker, and the person's approval would not change that, so they were not asked: do it without Docker, or tell them the exact command to run in their own terminal";
+
+/// Why `command` would not work here even with the person's yes, from how this host runs its
+/// commands now: `sudo` under a launcher that gives no new privileges, or this machine's Docker
+/// with its socket hidden from this very line (`docker_hidden`). `None`: it may work, or it is not
+/// sure that the line runs one of them (it waits, as anything else).
+fn cannot_work_here(
+    launcher: clio_node::Launcher,
+    command: &str,
+    docker_hidden: impl FnOnce() -> bool,
+) -> Option<&'static str> {
+    let runs = crate::ask::surely_runs(command);
+    if launcher != clio_node::Launcher::Systemd && runs.iter().any(|(sudo, _)| *sudo) {
+        return Some(NO_SUDO_HERE);
+    }
+    // Another daemon may be named by a variable or an option (`-H ssh://host`).
+    let own_docker = |w: &[String]| {
+        matches!(
+            w.first().map(String::as_str),
+            Some("docker" | "docker-compose")
+        ) && w.get(1).is_some_and(|a| !a.starts_with('-'))
+            && !w.iter().any(|a| {
+                a.starts_with("-H") || matches!(a.split('=').next(), Some("--host" | "--context"))
+            })
+    };
+    (!command.contains("DOCKER_") && runs.iter().any(|(_, w)| own_docker(w)) && docker_hidden())
+        .then_some(NO_DOCKER_HERE)
+}
+
 /// What follows the words of an MCP call closed as not run (`not_run`), wherever it is told.
 pub const NOT_RUN_CLOSED: &str = "it is closed, and the same call asked again is a new item";
 
@@ -1161,6 +1194,11 @@ impl ToolHost {
                 self.cannot_ask(),
             );
         }
+        // Nor does a round leave anything waiting (S-71): what it would set aside goes in its notice.
+        if self.unattended {
+            let why = crate::ROUND_ONLY_READS;
+            return self.refuse_in_review(Some((state, run)), req, &args, "round/read-only", why);
+        }
         let now = now_ms();
         let network = args["network"].as_bool() == Some(true);
         // Nobody is at the chat, or the turn is Clio's own (S-81): what `away.keeps` names is the
@@ -1209,6 +1247,27 @@ impl ToolHost {
             }
             Err(Held::Aside(text)) => (false, Some(text)),
         };
+        // Nobody is asked for a yes that cannot help (S-81). What bypass or a window answers now
+        // asks nobody, and runs as it did.
+        let asks = held.is_some() || !(judged || crate::grant::answering(state, &draft).is_some());
+        let command = draft.args["command"].as_str().unwrap_or("");
+        if req.tool == "exec"
+            && asks
+            && let Some(h) = &self.host
+            && let Some(jail) = &h.jail
+            && let Some(why) = cannot_work_here(jail.launcher(), command, || {
+                let hidden = self.job_walls(h, command, true).hidden;
+                hidden.iter().any(|p| p.ends_with("run/docker.sock"))
+            })
+        {
+            return self.refuse_in_review(
+                Some((state, run)),
+                req,
+                &draft.args,
+                "host/cannot-work",
+                why,
+            );
+        }
         let (content, rule) = match set_aside_or_found(state, draft) {
             Ok((p, found)) => {
                 if let Err(e) = log_line(
@@ -2009,6 +2068,41 @@ mod tests {
                 .1
                 .is_empty()
         );
+    }
+
+    // S-81: what is refused instead of asked follows how the host runs the line now: `sudo` only
+    // where the launcher gives no new privileges, Docker only with its socket hidden from it, and
+    // never a line that may reach another daemon or only names one of them.
+    #[test]
+    fn what_cannot_work_follows_how_the_host_runs_it() {
+        use clio_node::Launcher::{Bwrap, Seatbelt, Systemd};
+        for l in [Bwrap, Seatbelt] {
+            let why = cannot_work_here(l, "sudo -n du /x", || false);
+            assert_eq!(why, Some(NO_SUDO_HERE), "{l:?}");
+        }
+        assert_eq!(cannot_work_here(Systemd, "sudo -n du /x", || true), None);
+        for l in [Bwrap, Systemd] {
+            for c in [
+                "docker logs x",
+                "cd p && docker compose up -d",
+                "docker-compose up",
+            ] {
+                assert_eq!(cannot_work_here(l, c, || true), Some(NO_DOCKER_HERE), "{c}");
+                assert_eq!(cannot_work_here(l, c, || false), None, "{c}");
+            }
+            for c in [
+                "docker -H ssh://otra ps",
+                "docker --context otra ps",
+                "docker compose -H ssh://otra ps",
+                "DOCKER_HOST=ssh://otra docker ps",
+                "export DOCKER_HOST=ssh://otra; docker ps",
+                "bash -c 'sudo docker ps'",
+                "ssh host docker ps",
+                "rm -r docker",
+            ] {
+                assert_eq!(cannot_work_here(l, c, || true), None, "{c}");
+            }
+        }
     }
 
     // Reading the store removes what is more than a week past its time, answered or not, with

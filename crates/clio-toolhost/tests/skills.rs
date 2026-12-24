@@ -611,7 +611,8 @@ fn a_skill_script_runs_read_only_and_its_command_line_is_classified_as_typed() {
     );
     let before = tree(&skills::live(&e.skills));
     // A command that writes there, typed or run by a program, is stopped by the jail: asking
-    // the person for it would change nothing. One that could act outside the jail's view waits.
+    // the person for it would change nothing. One that could act outside the jail's view would
+    // wait, and with no `sudo` here it is refused instead (S-81).
     for write in [
         format!("echo x > {}/SKILL.md", live.display()),
         format!("rm -f {}/scripts/hello.sh", live.display()),
@@ -625,7 +626,7 @@ fn a_skill_script_runs_read_only_and_its_command_line_is_classified_as_typed() {
     }
     let sudo = format!("sudo rm -f {}/scripts/hello.sh", live.display());
     let r = call(&e, "s", "exec", json!({"command": sudo}));
-    assert_eq!(r.decision.outcome, "ask", "{r:?}");
+    assert_eq!(r.decision.rule, "host/cannot-work", "{r:?}");
     write_script(&e);
     let cmd = format!(
         "bash {s}/scripts/hello.sh; sh {w} {s}",

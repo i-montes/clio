@@ -9,7 +9,7 @@
 //! - **What**: one unattended session of the agent in host mode (`LocalSource::round`): its own run
 //!   folder and Pi session (never in the sessions drawer), the prompt `clio-round`, the host
 //!   tools in a tool host that only reads (`--unattended`: commands read-only, no `sudo`, what
-//!   changes something refused, what reaches out set aside, no permission window), nobody to ask.
+//!   changes something or reaches out refused, no permission window), nobody to ask.
 //!   Its only message is built here: Clio's request (`ROUND_ASK`) and, as data the judge must
 //!   clear first, what to look at (`request`).
 //! - **Its answer** is read strictly (`pi::round::parse`); what is told is filtered so a thing is
@@ -84,7 +84,8 @@ pub struct Rec {
     /// What the person was told, as the chat shows it.
     #[serde(default)]
     pub notices: Vec<String>,
-    /// What it set aside for the person.
+    /// What it set aside for the person: only in the record of a round from before it stopped
+    /// leaving anything waiting.
     #[serde(default)]
     pub aside: usize,
     /// Its answer when it could not report: data, cleaned and capped, sent nowhere.
@@ -786,7 +787,6 @@ pub fn run(d: &Dirs, by: &str, now: i64) -> Res<Option<Rec>> {
     let began = std::time::Instant::now();
     let ended = Arc::new(AtomicBool::new(false));
     let mut run_id = None;
-    let mut aside = 0;
     let src = super::chat::local::LocalSource::new(Arc::new(d.clone())).round();
     let ran = src
         .open(&Target::New {
@@ -799,7 +799,6 @@ pub fn run(d: &Dirs, by: &str, now: i64) -> Res<Option<Rec>> {
             let cancel = Cancel::new();
             let mut watch = ender(d, &o.id, &ended, &cancel);
             let r = ran_of(s.run_prompt("", &cancel, &mut watch));
-            aside = s.new_pending().len();
             s.shutdown();
             r
         })
@@ -808,16 +807,10 @@ pub fn run(d: &Dirs, by: &str, now: i64) -> Res<Option<Rec>> {
     let ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
     let at = (!second && cfg.round.every_hours > 0)
         .then(|| now.saturating_add_unsigned(ms).saturating_add(AGAIN_MS));
-    let (outcome, mut told, raw) = with_state(&root, |st| {
+    let (outcome, told, raw) = with_state(&root, |st| {
         let said = settle(st, ran, marked, now);
         again(st, said, at)
     })?;
-    if aside > 0 {
-        told.push((
-            String::new(),
-            format!("{aside} action(s) it found wait for your yes: the approval box asks when a chat opens (or clio pending)"),
-        ));
-    }
     for (key, text) in &told {
         push(&root, now, key, text);
     }
@@ -841,7 +834,7 @@ pub fn run(d: &Dirs, by: &str, now: i64) -> Res<Option<Rec>> {
                 })
             })
             .collect(),
-        aside,
+        aside: 0,
         raw,
     };
     with_state(&root, |st| st.rounds.push(rec.clone()))?;

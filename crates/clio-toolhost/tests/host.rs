@@ -518,7 +518,7 @@ fn foreign_text_marks_the_session_and_home_does_not() {
         assert!(x.ok && x.tainted, "{x:?}");
         assert_eq!(actions(&e).last().unwrap()["network"], true);
         // A program that reaches a daemon's socket or another machine marks without asking.
-        let x = call(&e, "s6", "exec", json!({"command": "rsync --version"}));
+        let x = call(&e, "s6", "exec", json!({"command": "ssh -V"}));
         assert!(x.tainted, "{x:?}");
         let x = call(
             &e,

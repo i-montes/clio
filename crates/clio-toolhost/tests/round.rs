@@ -1,6 +1,6 @@
 //! A round's tool host (`--unattended`, S-71): nobody watches it, so it only reads. What changes
-//! something is refused outright, what reaches out waits for the person, no permission window
-//! covers it, and a judge that does not answer withholds the text. Commands run with `bwrap` only
+//! something or reaches out is refused outright and nothing waits for the person, no permission
+//! window covers it, and a judge that does not answer withholds the text. Commands run with `bwrap` only
 //! where it works here (else the parts that need them say `SKIPPED`).
 #![allow(clippy::unwrap_used)]
 #![allow(
@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clio_toolhost::ask::HostRules;
-use clio_toolhost::pending::{self, State};
+use clio_toolhost::pending;
 use clio_toolhost::{
     Config, Found, HostCfg, JailMode, Judging, MemoryItem, MemoryPort, ProposalDraft, Proposed,
     ROUND_ONLY_READS, Request, Response, TextVerdict, ToolHost, grant,
@@ -120,11 +120,12 @@ fn exec_ok(e: &Env) -> bool {
 
 // S-71: a round changes nothing: a write, an edit, a folder, a background command, every act on
 // what Clio created but `status` and `logs`, a skill, a service, a server, a block change and a
-// secret are refused outright with a fixed text and nothing waits; a plain read works; what
-// reaches out (the network, a program that does by itself, `sudo`) waits for the person as
-// `send`; a listed command waits as today; its commands cannot write the machine.
+// secret are refused outright with a fixed text; a plain read works, and so does asking the
+// service manager or this machine's Docker what they have; what reaches out (the network, a
+// program that does by itself, `sudo`), a change to a unit and a listed command are refused the
+// same way; nothing waits for the person; its commands cannot write the machine.
 #[test]
-fn a_round_only_reads_and_what_reaches_out_waits() {
+fn a_round_only_reads_and_what_reaches_out_is_refused() {
     let e = env(true);
     let f = e.home.join("notes.txt");
     std::fs::write(&f, "old").unwrap();
@@ -196,32 +197,46 @@ fn a_round_only_reads_and_what_reaches_out_waits() {
         json!({"command": "echo hi", "network": true}),
         json!({"command": "ssh host true"}),
         json!({"command": "sudo -n true"}),
+        json!({"command": "rm -r ~/old.bak"}),
+        // The service manager's sockets are visible: reading through them runs, a change does not.
+        json!({"command": "systemctl --user restart backup"}),
+        json!({"command": "systemctl > status restart backup"}),
+        json!({"command": "docker system df; docker push x/y"}),
     ] {
         let o = call(&e, "exec", args.clone());
-        assert!(!o.ok && o.decision.rule == "host/aside", "{args}: {o:?}");
+        assert!(!o.ok, "{args}: {o:?}");
+        assert_eq!(o.decision.rule, "round/read-only", "{args}: {o:?}");
+        assert!(o.content.ends_with(ROUND_ONLY_READS), "{args}: {o:?}");
     }
-    let o = call(&e, "exec", json!({"command": "rm -r ~/old.bak"}));
-    assert!(!o.ok && o.decision.rule == "host/aside", "{o:?}");
-    // The service manager's sockets are visible: reading through them runs, a change waits.
-    let o = call(
-        &e,
-        "exec",
-        json!({"command": "systemctl --user restart backup"}),
-    );
-    assert!(!o.ok && o.decision.rule == "host/aside", "{o:?}");
-    let o = call(
-        &e,
-        "exec",
-        json!({"command": "systemctl --user is-system-running; true"}),
-    );
-    assert_ne!(o.decision.rule, "host/aside", "{o:?}");
+    // A credential store's contents are the person's to open: refused too, and nothing waits.
+    let store = e.home.join(".aws");
+    std::fs::create_dir_all(&store).unwrap();
+    let o = call(&e, "fs_list", json!({"path": store.to_string_lossy()}));
+    assert_eq!(o.decision.rule, "round/read-only", "{o:?}");
+    for c in [
+        "systemctl --user is-system-running; true",
+        "systemctl --failed --no-legend 2>/dev/null | head; true",
+        "docker system df 2>&1 | head -3; df -h",
+    ] {
+        let o = call(&e, "exec", json!({"command": c}));
+        assert!(o.ok, "{c}: {o:?}");
+    }
     let waiting = pending::list(&e.state);
-    assert_eq!(waiting.len(), 5, "{waiting:?}");
-    let sends = waiting
-        .iter()
-        .filter(|p| p.class.to_string() == "send")
-        .count();
-    assert_eq!(sends, 3, "{waiting:?}");
+    assert!(waiting.is_empty(), "{waiting:?}");
+}
+
+// S-71: a conversation the judge flagged asks before it reaches out; a round that was (its opinion
+// on, it goes on) asks for nothing: what would wait there is refused.
+#[test]
+fn a_flagged_round_leaves_nothing_waiting() {
+    let e = env(true);
+    if !exec_ok(&e) {
+        return;
+    }
+    call(&e, "taint", json!({"suspect": true}));
+    let o = call(&e, "exec", json!({"command": "docker system df"}));
+    assert_eq!(o.decision.rule, "round/read-only", "{o:?}");
+    assert!(pending::list(&e.state).is_empty());
 }
 
 // S-71: a round given no connected apps (the person turned `round.connectors` off) is told so in
@@ -245,28 +260,25 @@ fn a_round_without_connectors_is_told_it_reads_none() {
     assert!(!r.content.contains(clio_toolhost::ROUND_NO_MCP), "{r:?}");
 }
 
-// S-71: no permission window covers a round: with one open and the judge on, what a round sets
-// aside waits for the person, the window's record stays empty and the window is not extended.
+// S-71: no permission window covers a round: with one open and the judge on, what a round may not
+// do is refused, nothing waits, the window's record stays empty and the window is not extended.
 #[test]
 fn a_round_under_an_open_window_acts_on_nothing_and_opens_none() {
     let e = env(true);
-    // A round sets aside only commands: without a launcher there is nothing to set aside.
     if !exec_ok(&e) {
         return;
     }
     let w = grant::open(&e.state, 4, &["x".into()]).unwrap().unwrap();
     let o = call(&e, "exec", json!({"command": "rm -r /srv/site.bak"}));
-    assert!(!o.ok && o.decision.rule == "host/aside", "{o:?}");
-    let waiting = pending::list(&e.state);
-    assert_eq!(waiting.len(), 1);
-    assert!(matches!(waiting[0].state, State::Waiting), "{waiting:?}");
+    assert!(!o.ok && o.decision.rule == "round/read-only", "{o:?}");
+    assert!(pending::list(&e.state).is_empty());
     let (now, acts) = grant::record(&e.state, &w.id).unwrap();
     assert!(acts.is_empty(), "{acts:?}");
     assert_eq!(now.ends_ms, w.ends_ms, "not extended");
 }
 
-// S-71 S-72: bypass does not cover a round either: with it on and the judge on, what a round
-// sets aside (its reach out and its unit changes too) waits for the person, nothing is recorded
+// S-71 S-72: bypass does not cover a round either: with it on and the judge on, what a round may
+// not do (its reach out and its unit changes too) is refused, nothing waits, nothing is recorded
 // under bypass, and it stays on.
 #[test]
 fn a_round_under_bypass_acts_on_nothing() {
@@ -281,11 +293,9 @@ fn a_round_under_bypass_acts_on_nothing() {
         ("systemctl --user restart backup.service", false),
     ] {
         let o = call(&e, "exec", json!({"command": c, "network": network}));
-        assert!(!o.ok && o.decision.rule == "host/aside", "{c}: {o:?}");
+        assert!(!o.ok && o.decision.rule == "round/read-only", "{c}: {o:?}");
     }
-    let waiting = pending::list(&e.state);
-    assert_eq!(waiting.len(), 3, "{waiting:?}");
-    assert!(waiting.iter().all(|p| matches!(p.state, State::Waiting)));
+    assert!(pending::list(&e.state).is_empty());
     let (_, acts) = grant::Kind::Bypass.record(&e.state, &b.id).unwrap();
     assert!(acts.is_empty(), "{acts:?}");
     assert!(grant::Kind::Bypass.current(&e.state).is_some());
