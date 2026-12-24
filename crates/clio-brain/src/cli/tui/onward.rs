@@ -506,15 +506,22 @@ pub fn own_turn(s: &dyn crate::cli::chat::Session, chain: Option<u8>) -> bool {
     chain.map_or_else(|| s.own_turn(true), |c| s.own_turn_chain(c))
 }
 
+/// `own_turn` for the turn a restart cut, as its mark in `run_dir` says it was: one the person asked
+/// for still counts as such (S-81), and a wake's goes on at its place in the chain of wakes.
+pub fn own_resume(s: &dyn crate::cli::chat::Session, run_dir: &std::path::Path) -> bool {
+    match crate::cli::turn_mark::read(run_dir) {
+        Some(m) if m.ordered() => s.ordered_turn(),
+        m => own_turn(s, m.and_then(|m| m.chain)),
+    }
+}
+
 /// Starts the turn a restart cut in the run folder `run_dir` (S-54, S-55, S-81): the tool host is
 /// told first that the turn is Clio's own, and only if it took that does the runtime look again
 /// (`go_on`). A no anywhere leaves the turns the person's again and the mark gone (the chat says
 /// it was cut). Whether the turn may go.
 pub fn start_resume(s: &dyn crate::cli::chat::Session, run_dir: &std::path::Path) -> bool {
     // Fail closed: without it what `away.keeps` names would not wait in a turn nobody may be at.
-    // A wake's turn is resumed at its place in the chain of wakes.
-    let chain = crate::cli::turn_mark::read(run_dir).and_then(|m| m.chain);
-    let ok = own_turn(s, chain)
+    let ok = own_resume(s, run_dir)
         && (s.go_on(Why::Resume) || {
             s.own_turn(false);
             false
@@ -2155,6 +2162,10 @@ mod tests {
                 .push(format!("own_turn chain {chain}"));
             self.own_ok
         }
+        fn ordered_turn(&self) -> bool {
+            self.said.lock().unwrap().push("ordered_turn".into());
+            self.own_ok
+        }
         fn go_on(&self, why: Why) -> bool {
             self.said.lock().unwrap().push(format!("go_on {why:?}"));
             self.go_on_ok
@@ -2185,6 +2196,19 @@ mod tests {
         assert!(start_resume(&s, run.path()));
         assert_eq!(*s.said.lock().unwrap(), ["own_turn true", "go_on Resume"]);
         assert!(crate::cli::turn_mark::read(run.path()).is_some());
+    }
+
+    // S-81: a cut turn the person asked for is resumed as asked for, again if the resume is cut.
+    #[test]
+    fn a_cut_turn_of_the_persons_is_resumed_as_asked_for() {
+        use crate::cli::turn_mark;
+        for by in ["person", turn_mark::ORDERED] {
+            let run = tempfile::tempdir().unwrap();
+            turn_mark::write(run.path(), by, &Default::default(), None).unwrap();
+            let s = rec(true, true);
+            assert!(start_resume(&s, run.path()));
+            assert_eq!(*s.said.lock().unwrap(), ["ordered_turn", "go_on Resume"]);
+        }
     }
 
     // Fail closed: the tool host did not take `own_turn`, so what `away.keeps` names would not wait

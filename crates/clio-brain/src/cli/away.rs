@@ -832,18 +832,16 @@ fn run_with(
         }
     }
     // The turns of this run are Clio's own (its tool host is `--away` already): a wake's, at its
-    // place in the chain of wakes; a resumed one, at the place the cut turn's mark kept. If the
+    // place in the chain of wakes; a resumed one, as the cut turn's mark says it was. If the
     // tool host does not take that, nothing would wait for the person in the turn: none runs.
-    let chain = c.chain.or_else(|| {
-        data.is_none()
-            .then(|| turn_mark::read(&dir).and_then(|m| m.chain))
-            .flatten()
-    });
     // The page's turn is the person's, as one they type in the chat.
     let web = *why == AwayWhy::Web;
     if web {
         s.own_turn(false);
-    } else if !onward::own_turn(&*s, chain) {
+    } else if !(match c.chain {
+        None if data.is_none() => onward::own_resume(&*s, &dir),
+        chain => onward::own_turn(&*s, chain),
+    }) {
         s.shutdown();
         clean();
         return Ok(not_run(
@@ -1243,8 +1241,9 @@ pub fn take_notices(d: &Dirs) -> Vec<String> {
     services::take_from(&root(d), NOTICES, |n| sanitize::line(&n.text))
 }
 
-/// Starts `clio away run <run> <why>` in a transient user scope of its own, stopped from outside 5
-/// minutes past `away.max_seconds`, and does not wait.
+/// Starts `clio away run <run> <why>` in a transient user service of its own (`outside::start_turn`:
+/// `sudo` works in it as at a terminal), stopped from outside 5 minutes past `away.max_seconds`,
+/// and does not wait.
 pub fn start(d: &Dirs, systemd_run: &Path, exe: &Path, run: &str, why: &AwayWhy) -> Res<()> {
     let max = Config::load(d)
         .map(|c| c.away)
@@ -1252,7 +1251,7 @@ pub fn start(d: &Dirs, systemd_run: &Path, exe: &Path, run: &str, why: &AwayWhy)
         .max_seconds;
     let mut args = vec!["away", "run", run];
     args.extend(why.args());
-    super::outside::start_detached(systemd_run, Some(max.saturating_add(300)), exe, &args)
+    super::outside::start_turn(systemd_run, max.saturating_add(300), exe, &args)
 }
 
 /// In `<data>/away/`: the tries of each wake, and of the round's news, that failed for a reason that
@@ -2357,12 +2356,7 @@ pub(crate) fn start_apart(d: &Dirs, key: &str, why: &AwayWhy) -> Res<()> {
         .map(|c| c.away)
         .unwrap_or_default()
         .max_seconds;
-    super::outside::start_detached(
-        &tool,
-        Some(max.saturating_add(300)),
-        &exe,
-        &["away", "web", key],
-    )
+    super::outside::start_turn(&tool, max.saturating_add(300), &exe, &["away", "web", key])
 }
 
 /// Session `s` of `run`, just opened, holds more than the terminal's cap (`home::context_cap`), and

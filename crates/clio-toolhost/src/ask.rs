@@ -70,6 +70,10 @@ impl fmt::Display for Class {
 /// (`grant::bypass_judges`).
 pub const MACHINE: &str = "it acts on the machine (turning it off, its users or sudo), not on Clio, and starts nothing outside the jail";
 
+/// Why a command that deletes with `sudo` waits (S-81, `HostRules::sudo_deletes`): set where the
+/// item is classified; neither bypass nor a permission window answers it.
+pub const SUDO_DELETES: &str = "it deletes with sudo, past every guard and with no way back: only the person's own yes does it";
+
 /// Why a file tool on a file in `~/.ssh` waits (S-75): set where the item is classified; bypass
 /// keeps it for the person and no judge is asked (`grant::SSH_KEPT`).
 pub const SSH_DIR: &str =
@@ -370,12 +374,7 @@ fn base(w: &str) -> &str {
 /// backticks, `eval $(…)`), or a printed text is piped into anything but a reader that is the
 /// stage's own program (no assignment or wrapper before it).
 fn runs_what_it_prints(text: &str) -> bool {
-    let shell = split(text).iter().any(|raw| {
-        let w = unwrap(raw);
-        w.first()
-            .is_some_and(|p| SHELLS.contains(&base(p)) && script(&with_base(w)).is_none())
-    });
-    shell
+    shell_reads(text)
         || text.contains("$(")
         || text.contains('`')
         || piped_stages(text).iter().any(|stage| {
@@ -390,6 +389,15 @@ fn runs_what_it_prints(text: &str) -> bool {
                 _ => true,
             }
         })
+}
+
+/// A shell on the line reads its input or a file: it has no script of its own (`-c`).
+fn shell_reads(text: &str) -> bool {
+    split(text).iter().any(|raw| {
+        let w = unwrap(raw);
+        w.first()
+            .is_some_and(|p| SHELLS.contains(&base(p)) && script(&with_base(w)).is_none())
+    })
 }
 
 /// `w` with its program by its bare name.
@@ -1427,6 +1435,150 @@ const EXEC: &[&str] = &[
     "--detach-keys",
 ];
 
+/// The verbs of `systemctl` that only read.
+const UNIT_READS: [&str; 14] = [
+    "status",
+    "show",
+    "cat",
+    "help",
+    "list-units",
+    "list-unit-files",
+    "list-timers",
+    "list-sockets",
+    "list-dependencies",
+    "list-jobs",
+    "is-active",
+    "is-enabled",
+    "is-failed",
+    "is-system-running",
+];
+
+/// What `sudo` may run in a turn Clio starts by herself (`HostRules::sudo_reads`): each program,
+/// the letters no short option of its may hold (another file, machine or namespace, `ss -K`, which
+/// closes connections), and its long options, whole: any other waits (`journalctl --vacuum-size`,
+/// `--rotate`, `--flush`, `du --files0-from`…).
+const SUDO_READS: [(&str, &str, &[&str]); 5] = [
+    (
+        "du",
+        "X",
+        &[
+            "--all",
+            "--apparent-size",
+            "--block-size",
+            "--bytes",
+            "--exclude",
+            "--human-readable",
+            "--inodes",
+            "--max-depth",
+            "--one-file-system",
+            "--si",
+            "--summarize",
+            "--threshold",
+            "--time",
+            "--total",
+        ],
+    ),
+    (
+        "df",
+        "",
+        &[
+            "--all",
+            "--block-size",
+            "--exclude-type",
+            "--human-readable",
+            "--inodes",
+            "--local",
+            "--output",
+            "--portability",
+            "--print-type",
+            "--si",
+            "--total",
+            "--type",
+        ],
+    ),
+    (
+        "ss",
+        "DFKN",
+        &[
+            "--all",
+            "--extended",
+            "--info",
+            "--ipv4",
+            "--ipv6",
+            "--listening",
+            "--memory",
+            "--no-header",
+            "--numeric",
+            "--options",
+            "--processes",
+            "--summary",
+            "--tcp",
+            "--udp",
+            "--unix",
+        ],
+    ),
+    (
+        "journalctl",
+        "DMi",
+        &[
+            "--all",
+            "--boot",
+            "--catalog",
+            "--disk-usage",
+            "--dmesg",
+            "--grep",
+            "--identifier",
+            "--lines",
+            "--list-boots",
+            "--no-full",
+            "--no-hostname",
+            "--no-pager",
+            "--output",
+            "--priority",
+            "--quiet",
+            "--reverse",
+            "--since",
+            "--unit",
+            "--until",
+            "--user-unit",
+            "--utc",
+        ],
+    ),
+    (
+        "systemctl",
+        "HM",
+        &[
+            "--all",
+            "--failed",
+            "--full",
+            "--lines",
+            "--no-legend",
+            "--no-pager",
+            "--output",
+            "--plain",
+            "--property",
+            "--quiet",
+            "--state",
+            "--system",
+            "--type",
+            "--value",
+        ],
+    ),
+];
+
+/// What may stand beside them on the line: programs that only read or print text.
+const SUDO_BESIDE: [&str; 14] = [
+    "head", "tail", "wc", "grep", "egrep", "fgrep", "sort", "uniq", "cut", "nl", "tr", "echo",
+    "printf", "ls",
+];
+
+/// The words that delete after `sudo` (`HostRules::sudo_deletes`), as a program or, for the
+/// options and `purge`, a package manager's or `find`'s; `mkfs.<type>` too.
+const DELETERS: [&str; 11] = [
+    "rm", "rmdir", "unlink", "shred", "wipefs", "truncate", "dropdb", "purge", "--purge",
+    "-delete", "mkfs",
+];
+
 /// Programs that reach outside the launcher by themselves: a daemon's socket (`docker`, which is
 /// root and has the network; `cron` and `atd`, which run a job later outside it; the service
 /// manager over D-Bus), another network namespace (`nsenter`, `unshare`, `machinectl`), or
@@ -2351,29 +2503,13 @@ impl HostRules {
     /// A command that changes a unit through the service manager: `systemctl` or `service` with a
     /// verb that does more than read. A round (S-71) sees `/run`, so its sockets reach the manager.
     pub fn changes_units(&self, command: &str) -> bool {
-        const READS: [&str; 14] = [
-            "status",
-            "show",
-            "cat",
-            "help",
-            "list-units",
-            "list-unit-files",
-            "list-timers",
-            "list-sockets",
-            "list-dependencies",
-            "list-jobs",
-            "is-active",
-            "is-enabled",
-            "is-failed",
-            "is-system-running",
-        ];
         simple_commands(command)
             .iter()
             .any(|w| match w[0].as_str() {
                 "systemctl" => w[1..]
                     .iter()
                     .find(|a| !a.starts_with('-'))
-                    .is_some_and(|v| !READS.contains(&v.as_str())),
+                    .is_some_and(|v| !UNIT_READS.contains(&v.as_str())),
                 "service" => w.get(2).is_some_and(|v| v != "status"),
                 _ => false,
             })
@@ -2384,6 +2520,102 @@ impl HostRules {
     /// a line that only reads or prints text (`text_only`: `grep sudo src`).
     pub fn uses_sudo(&self, command: &str) -> bool {
         self.sudo.is_match(command) && !text_only(command)
+    }
+
+    /// `sudo` only looks (S-81): every `sudo` of the line runs one of `SUDO_READS` with options that
+    /// only read, and whatever else is on it reads or prints text (`SUDO_BESIDE`). A closed list
+    /// that fails closed: what is built at run time (a substitution, a variable, a brace, an option
+    /// a glob may become), a redirection to a file, an assignment and any other program are not on it.
+    pub fn sudo_reads(&self, command: &str) -> bool {
+        if ["$", "`", "<<", "<(", ">("]
+            .iter()
+            .any(|t| command.contains(t))
+        {
+            return false;
+        }
+        let quiet = |w: &&String| {
+            !matches!(
+                w.as_str(),
+                "2>&1" | "2>/dev/null" | ">/dev/null" | "1>/dev/null"
+            )
+        };
+        split(&joined(command)).iter().all(|raw| {
+            let w: Vec<&str> = raw.iter().filter(quiet).map(String::as_str).collect();
+            if w.iter().any(|a| a.contains(['<', '>'])) {
+                return false;
+            }
+            match w.as_slice() {
+                [] => true,
+                ["sudo", "-n" | "--non-interactive", rest @ ..] | ["sudo", rest @ ..] => {
+                    root_reads(rest)
+                }
+                // `sort` writes a file (`-o`) and runs a program (`--compress-program`).
+                ["sort", args @ ..] => !args.iter().any(|a| {
+                    a.starts_with("--o")
+                        || a.starts_with("--c")
+                        || (a.starts_with('-') && !a.starts_with("--") && a.contains('o'))
+                }),
+                // `uniq IN OUT` writes its second file.
+                ["uniq", args @ ..] => args.iter().all(|a| a.starts_with('-')),
+                [p, ..] => SUDO_BESIDE.contains(p),
+            }
+        })
+    }
+
+    /// `sudo` deletes on this line (S-81): a word after it is one of `DELETERS` (`xargs sudo rm`,
+    /// `sudo sh -c 'rm …'`, `sudo find … -delete`), what it runs is a `delete` of the list, or its
+    /// program is only known at run time (`sudo $X`). Where a shell reads what the line holds (a
+    /// pipe, a here-document) the words of the whole line count. A word match, that errs on waiting.
+    pub fn sudo_deletes(&self, command: &str) -> bool {
+        if !self.uses_sudo(command) {
+            return false;
+        }
+        let text = joined(command);
+        let deletes = |words: &str| {
+            words
+                .split(|c: char| !(c.is_alphanumeric() || "._/-".contains(c)))
+                .map(base)
+                .any(|w| DELETERS.contains(&w) || w.starts_with("mkfs."))
+        };
+        let cmds = split(&text);
+        // `sudo -s`, `sudo -i` and `sudo su` are root's shell.
+        let root_shell = |raw: &Vec<String>| {
+            let w = unwrap(raw);
+            match w.first() {
+                Some(p) => base(p) == "su" && script(&with_base(w)).is_none(),
+                None => raw.iter().any(|a| {
+                    a.starts_with("--shell")
+                        || a.starts_with("--login")
+                        || (a.starts_with('-') && !a.starts_with("--") && a.contains(['s', 'i']))
+                }),
+            }
+        };
+        let fed = text.contains("<<")
+            || shell_reads(&text)
+            || into_shell(&text)
+            || cmds.iter().any(root_shell);
+        if fed && deletes(&bare(&text)) {
+            return true;
+        }
+        cmds.iter().any(|raw| {
+            let Some(at) = raw.iter().position(|w| self.sudo.is_match(w)) else {
+                return false;
+            };
+            let mut run = Vec::new();
+            normalize(raw, &mut run);
+            raw[at..].iter().any(|w| deletes(w))
+                || unwrap(raw)
+                    .first()
+                    .is_some_and(|p| p.starts_with('$') && !p.contains('/'))
+                || run.iter().any(|w| {
+                    let line = w.join(" ");
+                    let w: Vec<&str> = w.iter().map(String::as_str).collect();
+                    self.rules
+                        .iter()
+                        .any(|(c, r)| *c == Delete && r.is_match(&line))
+                        || self.by_code(&w, &line) == Some(Delete)
+                })
+        })
     }
 
     /// The rows a pattern says badly: they look at the arguments one by one.
@@ -2408,6 +2640,48 @@ impl HostRules {
             _ => None,
         }
     }
+}
+
+/// What `sudo` runs (`w`: its program and arguments) is one of `SUDO_READS`, looking only.
+fn root_reads(w: &[&str]) -> bool {
+    let Some((program, args)) = w.split_first() else {
+        return false;
+    };
+    let Some((_, never, long)) = SUDO_READS.iter().find(|(p, ..)| p == program) else {
+        return false;
+    };
+    // `systemctl`'s verb is its first plain word: before it, only options that take no other word.
+    let verb = *program != "systemctl"
+        || args
+            .iter()
+            .find(|a| {
+                !a.contains('=')
+                    && !matches!(
+                        **a,
+                        "--all"
+                            | "--failed"
+                            | "--full"
+                            | "--no-legend"
+                            | "--no-pager"
+                            | "--plain"
+                            | "--quiet"
+                            | "--system"
+                            | "-a"
+                            | "-l"
+                            | "-q"
+                    )
+            })
+            .is_none_or(|v| *v != "help" && UNIT_READS.contains(v));
+    verb && args.iter().all(|a| {
+        if a.starts_with("--") {
+            long.contains(&a.split('=').next().unwrap_or(a))
+        } else if let Some(short) = a.strip_prefix('-') {
+            !short.contains(|c| never.contains(c))
+        } else {
+            // A brace or a glob in front may become an option.
+            !a.starts_with(['*', '?', '['])
+        }
+    }) && !args.iter().any(|a| a.contains('{'))
 }
 
 /// Simple commands as words: quotes dropped (a quoted text is one word), wrappers and shell
@@ -4642,6 +4916,157 @@ mod tests {
             "grep x f 2>&1 & sudo -n id",
         ] {
             assert!(r.uses_sudo(c), "{c}");
+        }
+    }
+
+    // S-81: in a turn Clio starts by herself `sudo` only looks: a closed list, where any other
+    // program, option, redirection to a file or word built at run time waits.
+    #[test]
+    fn sudo_that_only_looks_is_a_closed_list() {
+        let r = HostRules::factory();
+        for c in [
+            "sudo -n du -xsh /var/* 2>/dev/null | sort -rh | head -20",
+            "sudo du --max-depth=1 -h /var",
+            "sudo --non-interactive df -h",
+            "sudo -n ss -tulpn | grep :443",
+            "sudo journalctl -u nginx -n 50 --no-pager 2>&1 | tail -5",
+            "sudo journalctl --disk-usage; sudo -n journalctl --since '1 hour ago' -p err",
+            "sudo systemctl status nginx",
+            "sudo systemctl --no-pager --type=service list-units",
+            // With no verb it lists the units.
+            "sudo systemctl",
+            "sudo systemctl --failed",
+            "echo disk; sudo df -h && ls /var",
+        ] {
+            assert!(r.uses_sudo(c) && r.sudo_reads(c), "{c}");
+        }
+        for c in [
+            "sudo -n true",
+            "sudo id",
+            "sudo -i",
+            "sudo -s du",
+            "sudo -u x du /x",
+            "sudo cat /etc/shadow",
+            "/usr/bin/sudo du /x",
+            "sudo ./du /x",
+            "sudo A=b du",
+            "A=b sudo du",
+            "du(){ x; }; sudo du",
+            // Another `sudo`, another program or a file.
+            "sudo du /x | sudo tee /etc/x",
+            "sudo du /x | tee f",
+            "sudo du /x | sh",
+            "sudo du /x > f",
+            "sudo du /x 2>f",
+            "sudo du /x >>f",
+            "sudo du /x &>f",
+            "sudo du /x | sort -o f",
+            "sudo du /x | sort -no f",
+            "sudo du /x | sort --compress-program=x",
+            "sudo du /x | uniq - f",
+            "sudo du /x; rm f",
+            "sudo du /x\nsudo id",
+            "sudo du /x & sudo id",
+            // Built at run time.
+            "sudo du $X",
+            "sudo du $(cat f)",
+            "sudo du `cat f`",
+            "sudo du {--files0-from=f,x}",
+            "sudo du *",
+            "sudo du <(x)",
+            // An option that does more than look.
+            "sudo du --files0-from=/etc/shadow",
+            "sudo du -X /etc/shadow /x",
+            "sudo df --sync",
+            "sudo ss -K dst x",
+            "sudo ss -tK dst x",
+            "sudo ss --kill",
+            "sudo ss -D f",
+            "sudo ss -F /etc/shadow",
+            "sudo ss -N other",
+            "sudo journalctl --vacuum-size=1M",
+            "sudo journalctl --vacuum-time 1d",
+            "sudo journalctl --vacuum-files=1",
+            "sudo journalctl --vac=1M",
+            "sudo journalctl --rotate",
+            "sudo journalctl --flush",
+            "sudo journalctl --cursor-file=f",
+            "sudo journalctl -D /x",
+            "sudo systemctl restart nginx",
+            "sudo systemctl --property status restart nginx",
+            "sudo systemctl -p status restart nginx",
+            "sudo systemctl help nginx",
+            "sudo systemctl -H host status",
+            "sudo systemctl status -H host",
+            "sudo systemctl daemon-reload",
+        ] {
+            assert!(!r.sudo_reads(c), "{c}");
+        }
+    }
+
+    // S-81: a delete with `sudo` is told however it is written, more than the list calls a delete
+    // without it; what does not delete is not one.
+    #[test]
+    fn a_delete_with_sudo_is_told_however_it_is_written() {
+        let r = HostRules::factory();
+        for c in [
+            "sudo rm /etc/x",
+            "sudo rm -r /x",
+            "sudo rm -rf /srv/app/node_modules",
+            "sudo -n rmdir /x",
+            "sudo apt purge x",
+            "sudo apt-get -y purge x",
+            "sudo apt autoremove --purge",
+            "sudo dpkg --purge x",
+            "sudo find /x -delete",
+            "sudo find /x -exec rm {} +",
+            "find /x -exec sudo rm {} +",
+            "ls | xargs sudo rm",
+            "ls | sudo xargs rm",
+            "sudo sh -c 'cd /x && rm y'",
+            "bash -c 'sudo rm /x'",
+            "sudo -u root -- rm /x",
+            "sudo -C 3 rm /x",
+            "sudo env A=b rm /x",
+            "sudo /bin/rm /x",
+            "sudo \\rm /x",
+            "sudo r'm' /x",
+            "sudo \\\nrm /x",
+            "sudo busybox rm /x",
+            "sudo mkfs.ext4 /dev/sdb",
+            "sudo mkfs -t ext4 /dev/sdb",
+            "sudo dd if=/dev/zero of=/dev/sdb",
+            "sudo truncate -s 0 /x",
+            "sudo docker volume rm x",
+            "sudo mv x.bak /y",
+            "sudo userdel -r x",
+            "sudo $X /x",
+            "sudo $(echo rm) /x",
+            "echo 'rm /x' | sudo sh",
+            "echo 'rm /x' | sudo -s",
+            "echo 'rm /x' | sudo -ni",
+            "echo 'rm /x' | sudo su",
+            "echo 'rm /x' > f; sudo sh f",
+            "sudo sh <<'E'\nrm /x\nE",
+            "sudo sh <<< 'rm /x'",
+            "cd /x; sudo systemctl stop y; sudo rm z",
+        ] {
+            assert!(r.sudo_deletes(c), "{c}");
+        }
+        for c in [
+            "rm -r /x",
+            "grep 'sudo rm' f",
+            "sudo systemctl restart nginx",
+            "rm -f x.sock && sudo systemctl restart nginx",
+            "sudo chown -R $(id -u) /srv/x && rm -f y",
+            "sudo docker run --rm alpine ls",
+            "sudo apt install -y nginx",
+            "sudo cp a b",
+            "sudo -l",
+            "sudo \"$HOME/x.sh\"",
+            "sudo tee /etc/x",
+        ] {
+            assert!(!r.sudo_deletes(c), "{c}");
         }
     }
 

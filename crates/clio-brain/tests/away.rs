@@ -791,13 +791,14 @@ fn the_rounds_news_run_once_in_the_conversation() {
 }
 
 // S-82: `clio services run-due` (the timer's each minute) looks at the wakes: a due wake of a
-// conversation nobody holds is started as `clio away run <run> wake <id>` in a scope of its own,
+// conversation nobody holds is started as `clio away run <run> wake <id>` in a service of its own
+// (never a scope, which would inherit the timer's `NoNewPrivileges`, S-81; no key on its line),
 // and the look does not claim it (the run does). `systemd-run` is a double that writes what it was
 // asked and runs nothing (`CLIO_SYSTEMD_RUN`, read only by a debug build): the line is the arm's
 // call of `away::due`, which no other test reaches through the binary. Nothing is started on the
 // person's machine, and no round is due (nothing reaches the network).
 #[test]
-fn run_due_looks_at_the_wakes_and_starts_a_due_one_in_a_scope() {
+fn run_due_looks_at_the_wakes_and_starts_a_due_one_apart() {
     if need("run_due_wake", true).is_none() {
         return;
     }
@@ -909,10 +910,11 @@ fn run_due_looks_at_the_wakes_and_starts_a_due_one_in_a_scope() {
     let outside = if cfg!(target_os = "macos") {
         "outside-guard --secs "
     } else {
-        "--user --scope "
+        "--user --quiet --collect -p Type=exec "
     };
     assert!(
         asked.starts_with(outside)
+            && !asked.contains(&decoy())
             && asked
                 .trim_end()
                 .ends_with(&format!("away run {id} wake w1")),
@@ -1437,6 +1439,14 @@ fn the_summary_of_the_day_comes_by_itself_and_is_told() {
 /// the process, and what a call to it answers (method, path, body: its status and its JSON).
 #[allow(clippy::type_complexity)]
 fn page(r: &Path) -> (Killed, impl Fn(&str, &str, &Value) -> (u16, Value)) {
+    page_as(r, |mut c| Killed(c.spawn().unwrap()))
+}
+
+/// `page`, its server started as `start` does with its command.
+fn page_as<S>(
+    r: &Path,
+    start: impl FnOnce(Command) -> S,
+) -> (S, impl Fn(&str, &str, &Value) -> (u16, Value)) {
     use sha2::{Digest, Sha256};
     use std::io::{Read, Write};
     let home = r.join("home");
@@ -1460,14 +1470,12 @@ fn page(r: &Path) -> (Killed, impl Fn(&str, &str, &Value) -> (u16, Value)) {
     std::fs::create_dir_all(&web).unwrap();
     let left = json!({"hash": hash, "until_ms": i64::MAX, "used": false});
     std::fs::write(web.join("code.json"), left.to_string()).unwrap();
-    let server = Killed(
-        clio_in(r, &["web", "--serve"])
-            .env("CLIO_SYSTEMD_RUN", r.join("systemd-run"))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
+    let mut serve = clio_in(r, &["web", "--serve"]);
+    serve
+        .env("CLIO_SYSTEMD_RUN", r.join("systemd-run"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let server = start(serve);
     let call = move |session: &str, method: &str, path: &str, body: &Value| {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
         let mut s = loop {
@@ -2258,4 +2266,242 @@ fn a_turn_of_her_own_never_turns_bypass_on() {
     let new = sessions(r);
     assert_eq!(new.len(), 2, "a clean one: {new:?}");
     assert!(bypass_now(&data).is_none());
+}
+
+/// The one command that waits for the person in `page`, approved there: what the page said of it.
+#[cfg(target_os = "linux")]
+fn approve_there(page: &impl Fn(&str, &str, &Value) -> (u16, Value)) -> Value {
+    let (_, list) = page("GET", "/api/pending", &json!({}));
+    let all = list["items"].as_array().unwrap();
+    assert_eq!(all.len(), 1, "{list}");
+    let at = format!("/api/pending/{}/approve", all[0]["id"].as_str().unwrap());
+    let yes = json!({"digest": all[0]["digest"], "window": false});
+    let (status, got) = page("POST", &at, &yes);
+    assert_eq!(status, 200, "{got}");
+    got["done"][0].clone()
+}
+
+// S-81: a delete with `sudo` the person asked for waits, bypass on, and their yes on the page runs it
+// in a service of its own, not in the page's server, which can gain no privileges
+// (`NoNewPrivileges`, here from `setpriv`). Where no service starts, the server runs it itself.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_yes_on_the_page_runs_the_command_in_a_service_of_its_own() {
+    if !can("a_yes_on_the_page") {
+        return;
+    }
+    for starts in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        // Nothing to delete: what is looked at is where it runs.
+        let command = format!("sudo -n rm {}/none", r.display());
+        let model = json!([
+            {"tool_calls": [{"name": "bash", "arguments": {"reason": "probar", "command": command}}]},
+            {"text": "Espera tu sí."}]);
+        let (_provider, _vault, _judged) = by_herself(r, &model, |_| {});
+        let o = clio_in(r, &["run", "--harness", "pi", "--host", "borra eso"])
+            .env_remove("CLIO_JAIL")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", printed(&o));
+        let log = r.join("scopes");
+        let then = if starts {
+            // What it was asked to run, after its options.
+            "while [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\""
+        } else {
+            "exit 1"
+        };
+        script(
+            &r.join("systemd-run"),
+            &format!("#!/bin/sh\necho \"$@\" >> {}\n{then}\n", log.display()),
+        );
+        let (_server, page) = page_as(r, |c| {
+            let mut under = Command::new("setpriv");
+            under.arg("--no-new-privs").arg(CLIO).args(c.get_args());
+            under.env_clear().env_remove("CLIO_JAIL");
+            for (k, v) in c.get_envs().filter(|(k, _)| *k != "CLIO_JAIL") {
+                under.env(k, v.unwrap());
+            }
+            under.current_dir(r).stdin(Stdio::null());
+            under.stdout(Stdio::null()).stderr(Stdio::null());
+            Killed(under.spawn().unwrap())
+        });
+        let done = approve_there(&page);
+        assert!(
+            done["said"].as_str().is_some_and(|s| s.contains(&command)),
+            "{done}"
+        );
+        let asked = asked_of(r, "scopes", 1);
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(
+            asked[0].starts_with("--user --quiet --collect --wait -p Type=exec ")
+                && asked[0].contains(" approve ")
+                && !asked[0].contains(&decoy()),
+            "{asked:?}"
+        );
+        let (_, list) = page("GET", "/api/pending", &json!({}));
+        assert_eq!(list["items"], json!([]), "answered once");
+    }
+}
+
+/// A unit of the person's own systemd, stopped at the end of the test.
+#[cfg(target_os = "linux")]
+struct Unit(String);
+
+#[cfg(target_os = "linux")]
+impl Drop for Unit {
+    fn drop(&mut self) {
+        let _ = Command::new("systemctl")
+            .args(["--user", "stop", &self.0])
+            .status();
+    }
+}
+
+// S-81, whole and for real: the page's server in a unit with `NoNewPrivileges=yes`, as its own, and
+// the machine's `systemd-run`. In the turn of a message of the person's `sudo` works, its unit has
+// what the page's had, a delete with it waits and the yes on the page does it, and a turn goes on
+// when the page's server stops; stopping a turn's unit stops all it started.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "starts transient units of your own systemd and uses sudo; run by hand"]
+fn sudo_works_in_a_turn_of_the_page_for_real() {
+    if !can("sudo_for_real") {
+        return;
+    }
+    let sh = |line: &str| {
+        let o = Command::new("sh").args(["-c", line]).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).trim().to_owned()
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    let gone = r.join("gone");
+    sh(&format!("sudo -n mkdir -m 700 {}", gone.display()));
+    assert!(gone.exists(), "this machine has no passwordless sudo");
+    let run = |command: &str| json!({"tool_calls": [{"name": "bash", "arguments": {"reason": "probar", "command": command}}]});
+    let mark = format!("6{}", std::process::id());
+    let look = "id -un; sudo -n true && echo SUDO-YES; sudo -n id -un; sudo -n du -s /root; \
+        grep NoNewPrivs /proc/self/status; umask; echo \"$PATH\"; echo \"$LANG\"";
+    let model = json!([
+        run(look),
+        run(&format!("sudo -n rm -r {}", gone.display())),
+        {"text": "Listo."},
+        run("sleep 8; echo STILL-HERE"),
+        {"text": "Terminé."},
+        run(&format!("sudo -n sleep {mark}")),
+        {"text": "No debe llegar."}]);
+    let (provider, _vault, _judged) = by_herself(r, &model, |_| {});
+    clio_toolhost::grant::bypass_default(&r.join("home/.local/share/clio/host")).unwrap();
+    // The person's systemd, reached from the test's own runtime folder.
+    let real = std::env::var("XDG_RUNTIME_DIR").unwrap();
+    for at in ["systemd", "bus"] {
+        std::os::unix::fs::symlink(Path::new(&real).join(at), r.join("run").join(at)).unwrap();
+    }
+    let serve = |name: &str| {
+        let unit = format!("clio-prueba-sudo-{name}-{}", std::process::id());
+        let named = unit.clone();
+        let started = page_as(r, move |c| {
+            let mut up = Command::new("systemd-run");
+            up.args(["--user", "--quiet", "--collect", "--unit", &named])
+                .args(["-p", "NoNewPrivileges=yes", "-p", "UMask=0077"]);
+            for (k, v) in c.get_envs() {
+                if k != "CLIO_JAIL" && k != "CLIO_SYSTEMD_RUN" {
+                    let (k, v) = (k.to_str().unwrap(), v.unwrap().to_str().unwrap());
+                    up.arg(format!("--setenv={k}={v}"));
+                }
+            }
+            assert!(
+                up.arg("--")
+                    .arg(CLIO)
+                    .args(c.get_args())
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            Unit(format!("{named}.service"))
+        });
+        eprintln!(
+            "page: {unit}, {}",
+            sh(&format!(
+                "grep NoNewPrivs /proc/$(systemctl --user show -P MainPID {unit})/status"
+            ))
+        );
+        started
+    };
+    let events = || {
+        std::fs::read_to_string(r.join("home/.local/share/clio/web/chat/principal.events.jsonl"))
+            .unwrap_or_default()
+    };
+    let until = |what: &str, ok: &dyn Fn() -> bool| {
+        let t = std::time::Instant::now();
+        while !ok() {
+            assert!(t.elapsed().as_secs() < 90, "{what}: {}", events());
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    };
+    let ended = |n: usize| events().matches("\"turn_end\"").count() >= n;
+    let send = |page: &dyn Fn(&str, &str, &Value) -> (u16, Value), words: &str| {
+        page("GET", "/api/channels", &json!({}));
+        let body = json!({"text": words, "client_id": words, "files": []});
+        let sent = page("POST", "/api/channels/principal/send", &body);
+        assert_eq!(sent.0, 200, "{sent:?}");
+    };
+    // The unit of the turn that works now.
+    let turn = || {
+        sh(&format!(
+            "for p in $(pgrep -f '^{CLIO} away web principal'); do \
+             sed 's|.*/||' /proc/$p/cgroup; done | sort -u"
+        ))
+    };
+
+    let (server, page) = serve("uno");
+    send(&page, "mira");
+    until("the first turn", &|| ended(1));
+    let heard = provider.requests()[1]["body"].to_string();
+    let at = heard.find("SUDO-YES").unwrap_or_else(|| panic!("{heard}"));
+    eprintln!(
+        "in the turn: {}",
+        &heard[at.saturating_sub(40)..(at + 400).min(heard.len())]
+    );
+    assert!(heard.contains("SUDO-YES\\\\nroot\\\\n") || heard.contains("SUDO-YES\\nroot\\n"));
+    assert!(gone.exists(), "a delete with sudo waits, bypass on");
+    let done = approve_there(&page);
+    eprintln!("the yes on the page: {done}");
+    assert!(!gone.exists(), "{done}");
+
+    send(&page, "sigue");
+    until("the second turn", &|| !turn().is_empty());
+    let unit = turn();
+    eprintln!(
+        "the turn's unit: {unit}: {}",
+        sh(&format!(
+            "systemctl --user show -p Type,RuntimeMaxUSec,UMask,NoNewPrivileges,KillMode,OOMPolicy,TasksMax,MemoryMax {unit} | tr '\\n' ' '"
+        ))
+    );
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    drop(server);
+    assert_eq!(turn(), unit, "it goes on without the page's server");
+    until("the turn the server left", &|| ended(2));
+    assert!(
+        provider
+            .requests()
+            .iter()
+            .any(|q| q["body"].to_string().contains("STILL-HERE"))
+    );
+    until("its unit is gone", &|| turn().is_empty());
+
+    let (_server, page) = serve("dos");
+    let sleeps = || sh(&format!("pgrep -fc 'sleep {mark}$'"));
+    send(&page, "espera");
+    until("the long command", &|| sleeps() != "0");
+    let unit = turn();
+    eprintln!(
+        "stopping {unit}, with {} processes of its command",
+        sleeps()
+    );
+    let t = std::time::Instant::now();
+    sh(&format!("systemctl --user stop {unit}"));
+    until("nothing is left of it", &|| {
+        sleeps() == "0" && turn().is_empty()
+    });
+    eprintln!("all gone in {:?}", t.elapsed());
 }

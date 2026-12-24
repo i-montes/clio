@@ -1006,6 +1006,9 @@ fn spanish(why: &str) -> Option<&'static str> {
         ask::MACHINE => {
             "actúa sobre la máquina (apagarla, sus usuarios o sudo), no sobre Clio, y no arranca nada fuera de la jaula"
         }
+        ask::SUDO_DELETES => {
+            "borra con sudo, por encima de toda protección y sin vuelta atrás: solo se hace con tu propio sí"
+        }
         ask::SSH_DIR => "~/.ssh es solo tuyo: un archivo de ahí se lee o se cambia solo con tu sí",
         ask::SIGNS_IN => {
             "entrar a un servidor MCP o salir de él, y su credencial en el baúl, nunca son un comando del modelo: para entrar, lo pide con mcp_manage (acción sign-in) y Clio lo abre en tu pantalla; nunca lo corre, ni te pide su dirección, código o token"
@@ -1458,6 +1461,29 @@ pub fn approve_as(dirs: &Dirs, id: &str, granted: Option<&str>) -> Res<Pending> 
     };
     Ok(done)
 }
+
+/// `approve` from the page's server, whose unit carries `NoNewPrivileges`: `sudo` can do nothing in
+/// it, so the yes to a command runs as `clio approve <id>` in a service of its own (S-81), as at a
+/// terminal, and the item says what came of it. One that still waits after (no service here, or
+/// a refusal, which says why again) is approved here.
+pub fn approve_on_page(dirs: &Dirs, id: &str) -> Res<Pending> {
+    let p = pending::check(&state(dirs), id, now_ms())?;
+    if p.tool == "exec"
+        && super::outside::no_new_privileges()
+        && let (Some(tool), Ok(exe)) = (super::outside::tool(), std::env::current_exe())
+    {
+        super::outside::run_apart(&tool, APPROVED_MAX_SECS, &exe, &["approve", id]);
+        let after = pending::list(&state(dirs)).into_iter().find(|q| q.id == id);
+        if let Some(p) = after.filter(|q| matches!(q.state, State::Done { .. })) {
+            return Ok(p);
+        }
+    }
+    approve(dirs, id)
+}
+
+/// Past which an approved command's service is stopped: the longest a command may take (an hour),
+/// and 5 minutes.
+const APPROVED_MAX_SECS: u64 = 3_900;
 
 /// Registers skill `p` exactly as it was set aside (and shown): its SKILL.md and files must still
 /// be what was reviewed (`sha256`).
@@ -2283,6 +2309,7 @@ pub(crate) mod tests {
         let known = [
             clio_toolhost::ask::MACHINE,
             clio_toolhost::ask::SSH_DIR,
+            clio_toolhost::ask::SUDO_DELETES,
             clio_toolhost::ask::SIGNS_IN,
             clio_toolhost::ask::OWN_COMMAND,
             clio_toolhost::ask::BODY_LINE,

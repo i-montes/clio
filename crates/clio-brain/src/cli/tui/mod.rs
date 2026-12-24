@@ -865,8 +865,10 @@ pub(crate) fn hand_summary(reference: &str) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    // The page's server may stop before it is saved.
-    let child = super::outside::out_of_service(&exe)
+    // The page's server, or a turn's own service, may stop before it is saved.
+    let scoped = super::outside::out_of_service(&exe);
+    let apart = scoped.is_some();
+    let child = scoped
         .unwrap_or_else(|| clio_core::child::command(exe))
         .args(["close-session", reference])
         .stdin(std::process::Stdio::null())
@@ -876,6 +878,10 @@ pub(crate) fn hand_summary(reference: &str) {
     // Reaped while this `clio` goes on (after `/new`); once it is gone, by init.
     if let Ok(mut c) = child {
         clio_core::child::wait_apart(&mut c);
+        // A turn's service ends with it, and takes what is still in it.
+        if apart {
+            let _ = super::outside::out_of_ours(&mut c);
+        }
         std::thread::spawn(move || {
             let _ = c.wait();
         });

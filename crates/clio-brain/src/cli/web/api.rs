@@ -266,7 +266,7 @@ fn str_of(v: &Value) -> String {
 }
 
 /// The yes to `items` (id and the digest of what the page showed of it), in order, through
-/// `approve_as`: what the chat's yes and `clio approve` run. Nothing runs when one of them no
+/// `approve_on_page`: what the chat's yes and `clio approve` run. Nothing runs when one of them no
 /// longer waits or is not what was shown. With `window`, the first that ran opens the permission
 /// window, under the chat's rules (the judge on, no suspect session, bypass off, hours over 0).
 fn approve(d: &Dirs, s: &Scrubber, items: &[(String, String)], window: bool) -> Out {
@@ -308,7 +308,7 @@ fn approve(d: &Dirs, s: &Scrubber, items: &[(String, String)], window: bool) -> 
     let mut ran = false;
     let mut done = Vec::new();
     for id in &ids {
-        let r = pending::approve_as(d, id, None).inspect(|p| chat::approved(d, p));
+        let r = pending::approve_on_page(d, id).inspect(|p| chat::approved(d, p));
         // The person's yes, once one ran: the window opens only with its option.
         if !ran
             && r.as_ref()

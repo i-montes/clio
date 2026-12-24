@@ -1,8 +1,8 @@
 //! Runs a command in the background where something outside it stops it past its time, so a run
 //! that hangs never outlives its limit (services, rounds, away runs, the sealed vault's start),
 //! and starts the vault's server where a service that started it does not take it down with it.
-//! How is the system's (`linux.rs`: a transient user scope through `systemd-run`; `macos.rs`:
-//! Clio's own guard, `guard.rs`).
+//! How is the system's (`linux.rs`: a transient user scope through `systemd-run`, or a service for a
+//! turn, where `sudo` works; `macos.rs`: Clio's own guard, `guard.rs`).
 
 use std::path::PathBuf;
 
@@ -17,7 +17,9 @@ mod macos;
 #[cfg(target_os = "macos")]
 use macos as os;
 
-pub(crate) use os::{MISSING, out_of_service, start_detached};
+pub(crate) use os::{
+    MISSING, no_new_privileges, out_of_ours, out_of_service, run_apart, start_detached, start_turn,
+};
 
 /// The program that does it, if this machine has one. `CLIO_SYSTEMD_RUN` names the tests' double,
 /// and only a debug build (what the tests run) reads it, as `CLIO_NOTIFY_SEND`: a release build

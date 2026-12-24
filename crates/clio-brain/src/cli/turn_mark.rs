@@ -29,7 +29,7 @@ pub struct TurnMark {
     pub pid: u32,
     /// Field 22 of `/proc/<pid>/stat`: tells a reused pid from the process that wrote the mark.
     pub pid_start: u64,
-    /// Who started the turn: `"person"` or `"clio"`.
+    /// Who started the turn: `"person"`, `"clio"`, or `ORDERED`.
     pub by: String,
     pub resumes: u8,
     /// Cut without a reboot: not resumed by itself.
@@ -39,6 +39,17 @@ pub struct TurnMark {
     /// place in the chain, not at 0.
     #[serde(default)]
     pub chain: Option<u8>,
+}
+
+/// `by` of a turn Clio started that goes on with something of the person's (`ordered`).
+pub const ORDERED: &str = "ordered";
+
+impl TurnMark {
+    /// The person asked for the turn (S-81): it was theirs, or went on with theirs. One resumed from
+    /// this mark counts as asked for too (`Session::ordered_turn`).
+    pub fn ordered(&self) -> bool {
+        matches!(self.by.as_str(), "person" | ORDERED)
+    }
 }
 
 /// How a mark found on disk stands.
@@ -263,6 +274,27 @@ mod tests {
         let old = r#"{"started_ms":1,"boot":null,"pid":1,"pid_start":0,"by":"clio","resumes":0}"#;
         std::fs::write(d.path().join(FILE), old).unwrap();
         assert_eq!(read(d.path()).unwrap().chain, None);
+    }
+
+    // S-81: whose the cut turn was is read from its mark: the person's, or one that went on with
+    // theirs, whose resumes are counted as any of Clio's own; not a turn she began by herself, nor
+    // a mark that says something else.
+    #[test]
+    fn a_mark_says_whether_the_person_asked_for_the_turn() {
+        let d = dir();
+        for (by, ordered) in [
+            ("person", true),
+            (ORDERED, true),
+            ("clio", false),
+            ("x", false),
+        ] {
+            write(d.path(), by, &Default::default(), None).unwrap();
+            assert_eq!(read(d.path()).unwrap().ordered(), ordered, "{by}");
+        }
+        write(d.path(), "person", &Default::default(), None).unwrap();
+        bump(d.path()).unwrap();
+        write(d.path(), ORDERED, &Default::default(), None).unwrap();
+        assert_eq!(read(d.path()).unwrap().resumes, 1);
     }
 
     // S-82: the chain is written with the mark itself (one write: no crash can leave a wake's turn

@@ -1155,6 +1155,7 @@ impl SessionSource for LocalSource {
             last_stop: Mutex::new(kept_stop(&run_dir)),
             onward: Mutex::new(None),
             resumes: std::sync::atomic::AtomicU8::new(0),
+            ordered: AtomicBool::new(false),
             // Host mode, or a chat (copy mode): what waits for the person (a secret request).
             host: (host || self.presentation).then(|| HostSide {
                 dirs: self.dirs.clone(),
@@ -1357,6 +1358,8 @@ struct ChatSession {
     onward: Mutex<Option<Why>>,
     /// The resumes of a restart's cut turn that Clio's own turns since carry (`turn_mark::write`).
     resumes: std::sync::atomic::AtomicU8,
+    /// Clio's own turns now go on with something of the person's (`ordered_turn`).
+    ordered: AtomicBool,
 }
 
 /// Where a conversation keeps the cap that stopped its last turn until the next one starts.
@@ -2304,6 +2307,20 @@ fn skill_count(
 }
 
 impl ChatSession {
+    /// Whose the turn with `text` is, for its mark (`turn_mark::write`): the person's words, or a
+    /// turn with none, which goes on with theirs until Clio's own begin (`own_turn`), and in one of
+    /// those that does (`ordered_turn`): what the tool host was told (`ToolHost::ordered`).
+    fn asked_by(&self, text: &str) -> &'static str {
+        let theirs = |h: &HostSide| !h.own.load(Ordering::SeqCst);
+        if !text.is_empty() {
+            "person"
+        } else if self.ordered.load(Ordering::SeqCst) || self.host.as_ref().is_some_and(theirs) {
+            turn_mark::ORDERED
+        } else {
+            "clio"
+        }
+    }
+
     /// What answers `p`, just set aside, by itself at the chat's next check: bypass or the
     /// window (`pending::answers_later`), by name; `None`: it waits for the person.
     fn answered_by(&self, p: &Pending) -> Option<&'static str> {
@@ -3035,7 +3052,7 @@ impl Session for ChatSession {
         // words, or none.
         let _ = turn_mark::write(
             &self.run_dir,
-            if text.is_empty() { "clio" } else { "person" },
+            self.asked_by(text),
             &self.resumes,
             if text.is_empty() {
                 self.host.as_ref().and_then(HostSide::chain)
@@ -3474,6 +3491,7 @@ impl Session for ChatSession {
     }
 
     fn own_turn(&self, on: bool) -> bool {
+        self.ordered.store(false, Ordering::SeqCst);
         hold_own(self.host.as_ref(), on, None, || {
             jev::own_turn(
                 &self.toolhost.socket,
@@ -3484,7 +3502,19 @@ impl Session for ChatSession {
         })
     }
 
+    fn ordered_turn(&self) -> bool {
+        self.ordered.store(true, Ordering::SeqCst);
+        hold_own(self.host.as_ref(), true, None, || {
+            jev::ordered_turn(
+                &self.toolhost.socket,
+                &self.pi.session_id,
+                &self.toolhost.said_token,
+            )
+        })
+    }
+
     fn own_turn_chain(&self, chain: u8) -> bool {
+        self.ordered.store(false, Ordering::SeqCst);
         hold_own(self.host.as_ref(), true, Some(chain), || {
             jev::own_turn_chain(
                 &self.toolhost.socket,

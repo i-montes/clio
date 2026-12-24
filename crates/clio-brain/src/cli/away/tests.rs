@@ -123,6 +123,10 @@ impl Session for Fake {
         self.say(format!("own_turn {on}"));
         self.own_ok
     }
+    fn ordered_turn(&self) -> bool {
+        self.say("ordered_turn".into());
+        self.own_ok
+    }
     fn own_turn_chain(&self, chain: u8) -> bool {
         self.say(format!("own_turn chain {chain}"));
         self.own_ok
@@ -1045,10 +1049,10 @@ fn the_resume_ask_quotes_nothing() {
     assert!(RESUME_ASK.contains("check what was left half done before you repeat any of it"));
 }
 
-// S-81: `run-due` starts a run in a scope of its own, stopped from outside 5 minutes past
+// S-81: `run-due` starts a run in a service of its own, stopped from outside 5 minutes past
 // `away.max_seconds`, and the why goes as its own words.
 #[test]
-fn a_run_starts_in_its_own_scope_bounded_in_time() {
+fn a_run_starts_in_a_service_of_its_own_bounded_in_time() {
     let t = tempfile::tempdir().unwrap();
     let d = world(t.path());
     let tool = crate::cli::services::tests::fake_systemd_run(t.path(), true);
@@ -1064,14 +1068,16 @@ fn a_run_starts_in_its_own_scope_bounded_in_time() {
     let mut l = sent(&tool);
     // The guard's two starts are not waited for: they may log in either order.
     l.sort();
-    let scope = crate::cli::services::tests::scope_line;
-    assert_eq!(
-        l,
-        [
-            scope(Some(3900), "/bin/clio away run r1 resume"),
-            scope(Some(3900), "/bin/clio away run r1 wake w1"),
-        ]
-    );
+    let head = if cfg!(target_os = "macos") {
+        "outside-guard --secs 3900 "
+    } else {
+        "--user --quiet --collect -p Type=exec -p RuntimeMaxSec=3900 -p UMask=0077 "
+    };
+    assert_eq!(l.len(), 2, "{l:?}");
+    for (said, why) in l.iter().zip(["resume", "wake w1"]) {
+        let tail = format!(" -- /bin/clio away run r1 {why}");
+        assert!(said.starts_with(head) && said.ends_with(&tail), "{said}");
+    }
     for (args, ok) in [
         (vec!["resume"], Some(AwayWhy::Resume)),
         (vec!["news"], Some(AwayWhy::News)),
@@ -2273,6 +2279,26 @@ fn a_cut_wake_turn_resumes_in_its_chain() {
     let fake = Arc::new(Fake::new(Box::new(|_, _, _| said("done"))));
     assert_eq!(drive(&d, &fake, |_| {}), Outcome::Done);
     assert_eq!(fake.said()[0], "own_turn true");
+}
+
+// S-81: a turn of the person's that a restart cut is resumed with nobody at the chat as one they
+// asked for; a wake's or any other that Clio began by herself (above) is not.
+#[test]
+fn a_cut_turn_of_the_persons_resumes_as_asked_for() {
+    for by in ["person", turn_mark::ORDERED] {
+        let t = tempfile::tempdir().unwrap();
+        let d = world(t.path());
+        let dir = d.runs.join("r1");
+        turn_mark::write(&dir, by, &Default::default(), None).unwrap();
+        let m = turn_mark::TurnMark {
+            boot: Some(OTHER_BOOT.into()),
+            ..turn_mark::read(&dir).unwrap()
+        };
+        std::fs::write(dir.join("turn.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+        let fake = Arc::new(Fake::new(Box::new(|_, _, _| said("done"))));
+        assert_eq!(drive(&d, &fake, |_| {}), Outcome::Done);
+        assert_eq!(fake.said()[0], "ordered_turn", "{:?}", fake.said());
+    }
 }
 
 fn tries_made(d: &Dirs) -> u8 {
