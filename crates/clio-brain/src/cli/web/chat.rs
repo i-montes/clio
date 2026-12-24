@@ -172,6 +172,9 @@ struct State {
     /// A turn whose process died was closed now, not finished (`recover`, `with_state`).
     #[serde(skip)]
     died_now: bool,
+    /// The channel's events (`with_state`), where `recover` looks at what came of a dead turn.
+    #[serde(skip)]
+    events: PathBuf,
 }
 
 /// A line of Clio's own code in the conversation, which Pi's history does not have.
@@ -187,7 +190,8 @@ struct Took {
     of: Taken,
     /// The process that runs it.
     by: Claimant,
-    /// Its words went to the model, or were about to: they are never sent again.
+    /// Its words went to the model, or were about to: once anything came of them they are never sent
+    /// again.
     sent: bool,
 }
 
@@ -248,6 +252,7 @@ fn with_state<R>(d: &Dirs, key: &str, f: impl FnOnce(&mut State) -> R) -> Res<R>
         &format!("{key}.json"),
         |s: &mut State| {
             s.seq = s.kept_seq.max(last_seq(d, key));
+            s.events = events_file(d, key);
             f(s)
         },
         |s| {
@@ -692,9 +697,8 @@ pub(crate) fn take(d: &Dirs, key: &str) -> Res<Option<Taken>> {
     })
 }
 
-/// The words of `t` go to the model now. Kept first, for from here on they are never sent again,
-/// whatever becomes of this process; an error (it could not be kept, or the messages wait again
-/// already) keeps them from going.
+/// The words of `t` go to the model now. Kept first, for from here on only `recover` may send them
+/// again; an error (it could not be kept, or the messages wait again already) keeps them from going.
 pub(crate) fn sent(d: &Dirs, key: &str, t: &Taken) -> Res<()> {
     if t.queued.is_empty() {
         return Ok(());
@@ -708,15 +712,32 @@ pub(crate) fn sent(d: &Dirs, key: &str, t: &Taken) -> Res<()> {
             by: wakes::me(),
             sent: true,
         });
-        s.died = 0;
         Ok(())
     })?
 }
 
+/// Whether anything came of turn `turn`, by the events: a word of Clio's, or a tool, which says so
+/// before it runs. One whose start is not there any more may have.
+fn answered(events: &std::path::Path, turn: u64) -> bool {
+    let text = fs::read_to_string(events).unwrap_or_default();
+    for l in text.lines().rev() {
+        let Ok(v) = serde_json::from_str::<Value>(l) else {
+            continue;
+        };
+        match v["kind"].as_str() {
+            Some("turn_start") if v["turn"] == turn => return false,
+            Some("text_delta" | "tool" | "card") => return true,
+            _ => {}
+        }
+    }
+    true
+}
+
 /// The turns whose process died (killed, the machine restarted) end here. One whose words had not
-/// gone to the model gives them back; `MAX_DEATHS` of those in a row, and they are left as not
-/// sent, not tried for ever. One that had sent them may have acted on them: it ends as one that did
-/// not finish, and goes on only if the person says so. What waits then is only what this Clio knows:
+/// gone to the model, or of which nothing had come yet, gives them back (a new conversation is not
+/// on disk before the first answer: there they would be lost); `MAX_DEATHS` of those in a row, and
+/// they are left as not sent, not tried for ever. Any other may have acted on them: it ends as one
+/// that did not finish, and goes on only if the person says so. What waits then is only what this Clio knows:
 /// an item with no words and of no kind of its own, which a newer one left, is dropped.
 fn recover(s: &mut State) {
     let (alive, dead): (Vec<_>, Vec<_>) = std::mem::take(&mut s.taken)
@@ -725,7 +746,8 @@ fn recover(s: &mut State) {
     s.taken = alive;
     // The last one first: the first one's messages are left first.
     for Took { of: t, sent, .. } in dead.into_iter().rev() {
-        if sent {
+        if sent && (t.queued.is_empty() || answered(&s.events, t.turn)) {
+            s.died = 0;
             keep_note(s, cut_note());
             s.died_now = true;
             append(
@@ -975,6 +997,7 @@ pub(crate) fn ended(d: &Dirs, key: &str, t: Taken, o: &away::Outcome) {
     };
     let r = with_state(d, key, |s| {
         over(s, &t);
+        s.died = 0;
         if outcome == "not_run" {
             forget(s, &t);
             keep_answers(s, &t.queued);
