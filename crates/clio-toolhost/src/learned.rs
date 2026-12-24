@@ -677,9 +677,8 @@ fn gh((a, b): (&str, &str), w: &[&str], dir: &Path, home: &Path) -> Option<Vec<K
         ("pr" | "issue", "comment") => (&[], &[]),
         ("issue", "create") => (&[], &["-t", "--title", "-l", "--label", "-a", "--assignee"]),
         ("release", "create") => (
+            // Not `--draft`: a yes to one nobody sees is not one to publishing it.
             &[
-                "-d",
-                "--draft",
                 "-p",
                 "--prerelease",
                 "--generate-notes",
@@ -731,7 +730,7 @@ fn gh((a, b): (&str, &str), w: &[&str], dir: &Path, home: &Path) -> Option<Vec<K
         _ => Act::Release,
     };
     let mut out = vec![Kind::new(act, repo.clone(), "")];
-    if act != Act::Release && has(&found, &["-d", "--delete-branch"]) {
+    if has(&found, &["-d", "--delete-branch"]) {
         out.push(Kind::new(Act::PrDeleteBranch, repo.clone(), ""));
     }
     Some(out)
@@ -1026,6 +1025,7 @@ fn rsync(w: &[&str], home: &Path) -> Option<Vec<Kind>> {
         "--delete-before",
         "--delete-during",
     ];
+    // Not `--dry-run`: a yes to a rehearsal is not one to the copy.
     let flags = [
         &[
             "-a",
@@ -1037,8 +1037,6 @@ fn rsync(w: &[&str], home: &Path) -> Option<Vec<Kind>> {
             "-r",
             "-h",
             "-P",
-            "-n",
-            "--dry-run",
             "-u",
             "-c",
             "-t",

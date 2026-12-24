@@ -544,6 +544,8 @@ fn what_is_not_read_whole_has_no_kind() {
         "gh secret set X -R acme/web -b x",
         "gh workflow run x -R acme/web",
         "gh pr close 1 -R acme/web",
+        "gh release create v1 -R acme/web --draft",
+        "gh release create v1 -R acme/web -d",
         // ssh: programs, tunnels, this machine, a terminal, and what is not only looked at there.
         "ssh servidor",
         "ssh -o ProxyCommand=x servidor uptime",
@@ -597,6 +599,8 @@ fn what_is_not_read_whole_has_no_kind() {
         "ssh servidor \"bash -c 'x'\"",
         "ssh servidor 'hostname x'",
         // Copies: another program, a home, a hidden folder, the system.
+        "rsync -an d/ servidor:/srv/app",
+        "rsync -a --dry-run d/ servidor:/srv/app",
         "rsync -a -e x d/ servidor:/srv/app",
         "rsync -a -e 'ssh -p 1 -o ProxyCommand=x' d/ servidor:/srv/app",
         "rsync -a --rsh=x d/ servidor:/srv/app",

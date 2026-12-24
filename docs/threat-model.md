@@ -274,7 +274,7 @@ What stands in its way:
 
 - **Code says what the kind is, from a closed table, and what it does not recognise word by word has none.** The model never names it. A variable, a glob, an escape, a script, an assignment, an option off the list, a file of options in the home, or any other program in the line, and Clio asks as before, and that yes counts for nothing.
 - **The place is the real one.** A push goes by the address `git` gives for its remote, and a repository whose configuration names another transport, helper or proxy has no kind. It is read when the item is set aside, again at the yes and again just before a learned act runs: moved in between, it teaches nothing and it asks.
-- **A harder act is another kind.** Force, delete, skipping the checks, approving a PR, copying with deletion: each is asked for by itself.
+- **A harder act is another kind.** Force, delete, skipping the checks, approving a PR, copying with deletion: each is asked for by itself, and a yes to a rehearsal (`rsync --dry-run`) or to a draft release teaches nothing.
 - **Only the person's own yes teaches, and only a clean conversation uses it.** Not bypass's, not a window's. Not where the judge flagged something or did not read it, with the judge off, in a round, a review, a subagent or an agent service.
 - **It is seen and it is taken back.** The chat says it when it learns, the page lists what Clio no longer asks about, a no or a button takes it away, and each use is in the action log (`learned/approved`).
 
