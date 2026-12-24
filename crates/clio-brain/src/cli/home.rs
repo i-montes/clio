@@ -330,6 +330,8 @@ pub struct Config {
     #[serde(default)]
     pub brief: BriefCfg,
     #[serde(default)]
+    pub hours: HoursCfg,
+    #[serde(default)]
     pub subagent: SubagentCfg,
     #[serde(default)]
     pub skills: SkillsCfg,
@@ -497,6 +499,34 @@ impl Default for BriefCfg {
             at: brief_at(),
             days: brief_days(),
         }
+    }
+}
+
+/// The person's day (`watch`, S-93).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HoursCfg {
+    /// Their working hours, local time (`HH:MM-HH:MM`, may cross midnight), on the days of
+    /// `brief.days`: when what is new is told at once. Empty: any hour of those days.
+    #[serde(default = "hours_work")]
+    pub work: String,
+}
+
+fn hours_work() -> String {
+    "08:00-18:00".into()
+}
+
+impl HoursCfg {
+    /// As `RoundCfg::clamp`: hours that do not read are the default ones.
+    fn clamp(&mut self) {
+        if !self.work.trim().is_empty() && super::round::quiet_hours(&self.work).is_none() {
+            self.work = hours_work();
+        }
+    }
+}
+
+impl Default for HoursCfg {
+    fn default() -> Self {
+        Self { work: hours_work() }
     }
 }
 
@@ -855,6 +885,7 @@ impl Config {
             round: RoundCfg::default(),
             away: AwayCfg::default(),
             brief: BriefCfg::default(),
+            hours: HoursCfg::default(),
             subagent: SubagentCfg::default(),
             skills: SkillsCfg::default(),
             web: WebCfg::default(),
@@ -891,6 +922,7 @@ impl Config {
         self.round.clamp();
         self.away.clamp();
         self.brief.clamp();
+        self.hours.clamp();
         self.subagent.clamp();
         self.web.clamp();
         Ok(self)

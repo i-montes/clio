@@ -106,7 +106,7 @@ fn other(f: &Value) -> Value {
             .clone(),
         "multi" => json!(["delete", "control"]),
         "command" => json!(["python3", "/opt/my-adapter.py"]),
-        "text" if f["name"] == "quiet" => json!("22:30-06:15"),
+        "text" if f["name"] == "quiet" || f["name"] == "work" => json!("22:30-06:15"),
         "text" if f["name"] == "at" => json!("07:30"),
         "text" if f["name"] == "base_url" => json!("http://127.0.0.1:9911"),
         "text" => json!("some-name@2"),
@@ -123,7 +123,7 @@ fn every_section_round_trips_and_the_rest_of_the_file_stays() {
     let cfg = p.config();
     assert!(cfg["error"].is_null(), "{cfg}");
     let sections = cfg["sections"].as_array().unwrap();
-    assert_eq!(sections.len(), 16);
+    assert_eq!(sections.len(), 17);
     for s in sections {
         let id = s["id"].as_str().unwrap();
         let mut change = serde_json::Map::new();
@@ -231,6 +231,16 @@ fn what_load_would_refuse_or_change_is_refused_and_nothing_is_written() {
             None,
         ),
         (
+            json!({"hours": {"work": "nine to five"}}),
+            Some("hours.work"),
+            None,
+        ),
+        (
+            json!({"hours": {"work": "08:00"}}),
+            Some("hours.work"),
+            None,
+        ),
+        (
             json!({"away": {"keeps": [], "max_turns": 3}, "confirm": true}),
             Some("away.keeps"),
             None,
@@ -285,8 +295,10 @@ fn what_load_would_refuse_or_change_is_refused_and_nothing_is_written() {
     // The edges themselves are taken.
     let got = p.patch(
         &json!({"web": {"port": 65535}, "subagent": {"max_per_call": 8},
-        "brief": {"at": ""}}),
+        "brief": {"at": ""}, "hours": {"work": "22:00-06:00"}}),
     );
+    assert_eq!(got.status, 200, "{}", got.body);
+    let got = p.patch(&json!({"hours": {"work": ""}}));
     assert_eq!(got.status, 200, "{}", got.body);
 }
 

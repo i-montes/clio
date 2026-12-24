@@ -2562,7 +2562,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             root(self.d())
         }
         /// What the fake npm does next: the server's mode, and more.
-        fn npm_conf(&self, v: Value) {
+        pub(crate) fn npm_conf(&self, v: Value) {
             let mut c = json!({"integrity": INTEGRITY, "mode": "normal",
                 "probe": [self.t.path().join("home/secret.txt"), "/run", self.d().data.join("vault.bin"), self.root().join("state")]});
             for (k, x) in v.as_object().unwrap() {
@@ -2897,7 +2897,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         }
     }
 
-    fn installed(e: &Env, name: &str, secrets: bool) {
+    pub(crate) fn installed(e: &Env, name: &str, secrets: bool) {
         let h = e.host();
         let id = pending_id(&propose(e, &h, name, secrets));
         approve(e, &id).unwrap();
@@ -4086,7 +4086,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
 
     /// What v0.10.0 installed as `notion` (Task 5's fixture, its entry from that tag) at `version`,
     /// on, as the person's `clio` left it.
-    fn old_notion(d: &Dirs, version: &str) {
+    pub(crate) fn old_notion(d: &Dirs, version: &str) {
         let entry: clio_toolhost::catalog::Entry = serde_json::from_str(include_str!(
             "../../../clio-toolhost/tests/fixtures/notion-0.10.0.json"
         ))

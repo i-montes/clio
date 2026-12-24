@@ -50,6 +50,7 @@ import { PendingBody, RowList } from "../approvals";
 import { SecretInput } from "../keys";
 import { Failed, Loading } from "../state/tabs";
 import { Confirm, Empty, Lines, PartsPage, ShowDialog, useAct } from "./common";
+import { Watch } from "./watch";
 
 const LIST = "/api/parts/mcp";
 const PENDING = "/api/pending";
@@ -493,6 +494,7 @@ function Server({
             {s.needs === "chat" && <ClientFile />}
           </div>
         )}
+        {s.watch && s.on && !todo && <Watch s={s} watch={s.watch} list={LIST} />}
         {s.tools.length > 0 && (
           <details className="group">
             <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground">

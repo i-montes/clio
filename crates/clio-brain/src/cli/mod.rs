@@ -47,6 +47,7 @@ pub mod usage;
 pub mod vault;
 pub mod vault_seal;
 pub mod wakes;
+pub mod watch;
 pub mod web;
 pub mod words;
 pub mod work;

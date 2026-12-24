@@ -21,6 +21,7 @@ import {
   TasksSchema,
   VaultSchema,
   WakesSchema,
+  WatchOptionsSchema,
 } from "../api/schemas.ts";
 import { apply, current, type Draft, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, type Page, retried, settled, typed, withIdea } from "./chat.ts";
 
@@ -208,6 +209,20 @@ test("the mock connects a server: its proposal, the yes to it, and its sign-in",
     assert.equal(error === null, address === back);
     assert.equal(await needs(), address === back ? null : "sign_in");
   }
+});
+
+test("the mock tells of new tasks: what there is to choose, then what it looks at", async () => {
+  const at = "/api/parts/mcp/notion/watch";
+  const watch = async () =>
+    McpListSchema.parse(await get("/api/parts/mcp")).servers.find((s) => s.name === "notion")?.watch;
+  assert.equal((await watch())?.on, false);
+  await post(at, {});
+  assert.equal(JobSchema.parse(await get(at)).running, true);
+  const { people, places } = WatchOptionsSchema.parse(JSON.parse(JobSchema.parse(await get(at)).said ?? ""));
+  await post(at, { on: true, person: people[0]?.id, places });
+  assert.deepEqual((await watch())?.places.map((p) => p.yours), [23, 0, 0]);
+  await post(at, { on: false });
+  assert.equal((await watch())?.on, false);
 });
 
 test("the mock takes the file of the Google client: then its connections only need their sign-in", async () => {

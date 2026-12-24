@@ -338,6 +338,14 @@ export type Row = z.infer<typeof RowSchema>;
  * their words in the chat, where Clio makes what it signs in with (Google's). */
 const NeedsSchema = z.enum(["sign_in", "key", "chat"]).nullable();
 
+const WatchPlaceSchema = z.object({ id: z.string(), prop: z.string(), name: z.string() });
+
+/** What there is to choose from to be told of new tasks: what its job says, as JSON. */
+export const WatchOptionsSchema = z.object({
+  people: z.array(z.object({ id: z.string(), name: z.string() })),
+  places: z.array(WatchPlaceSchema),
+});
+
 export const McpListSchema = z.object({
   servers: z.array(
     z.object({
@@ -371,6 +379,16 @@ export const McpListSchema = z.object({
       /** The log's line of its last failure, while nothing of it worked since: that it is there is
        * what the page tells; its words are read in the log. */
       last_error: z.string().nullable(),
+      /** Whether it tells the person of their new tasks, and what it looks at (S-93); none for a
+       * connection that has no such thing. */
+      watch: z
+        .object({
+          on: z.boolean(),
+          person: z.string(),
+          places: z.array(WatchPlaceSchema.extend({ yours: z.number() })),
+          failing_ms: z.number().nullable(),
+        })
+        .nullable(),
     }),
   ),
   catalog: z.array(
