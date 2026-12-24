@@ -335,6 +335,7 @@ const es = {
     thinking: "Clio está escribiendo",
     you: "Tú",
     waits: "Espera tu visto bueno",
+    yesLeft: "Falta tu sí para terminar",
     exact: "Solo se aprueba exactamente lo que ves; si cambia, no se aprueba nada.",
     opts: {
       title: "Opciones del chat",
@@ -1344,6 +1345,7 @@ const en: Words = {
     thinking: "Clio is writing",
     you: "You",
     waits: "Waits for your yes",
+    yesLeft: "Your yes is missing to finish",
     exact: "Only exactly what you see is approved; if it changes, nothing is.",
     opts: {
       title: "Chat options",

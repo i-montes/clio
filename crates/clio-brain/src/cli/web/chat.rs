@@ -25,6 +25,7 @@ use clio_brain::pi::preprompt::CLOSING_ASK;
 use clio_brain::pi::rpc::Event;
 use clio_brain::pi::sessions::{parse_iso_ms, read_history};
 use clio_toolhost::channels::{self, MAIN};
+use clio_toolhost::notify;
 use clio_toolhost::wakes::{self, Claimant};
 use clio_vault::Scrubber;
 use serde::{Deserialize, Serialize};
@@ -65,6 +66,8 @@ pub(crate) const KICK_AGAIN: Duration = Duration::from_secs(15);
 /// Turns in a row that may die before their words went to the model: then these are left as not
 /// sent.
 const MAX_DEATHS: u8 = 3;
+/// Lines of Clio's own code kept in a channel (`note`).
+const NOTES: usize = 20;
 
 /// Starts a turn of channel `key` apart: the page's (`clio away web <key>`) or Clio's own; a test's
 /// own.
@@ -140,6 +143,19 @@ struct State {
     /// page shows a button for each (`sign_ins`).
     #[serde(default)]
     sign_ins: BTreeMap<String, i64>,
+    /// What Clio's own code said in the conversation, oldest first (`keep_note`).
+    #[serde(default)]
+    notes: Vec<Note>,
+    /// A turn whose process died was closed now, not finished (`recover`, `with_state`).
+    #[serde(skip)]
+    died_now: bool,
+}
+
+/// A line of Clio's own code in the conversation, which Pi's history does not have.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Note {
+    at_ms: i64,
+    text: String,
 }
 
 /// A turn that took messages and has not ended.
@@ -208,6 +224,13 @@ fn with_state<R>(d: &Dirs, key: &str, f: impl FnOnce(&mut State) -> R) -> Res<R>
         |s| {
             if let Err(e) = write_events(d, key, &s.out) {
                 eprintln!("clio: the page's event was lost: {e}");
+            }
+            // Its own process told nobody, and kept no record.
+            if s.died_now {
+                eprintln!("clio: a turn in «{key}» did not finish: its process died");
+                if s.page {
+                    let _ = notify::leave(&d.data.join("web"), key, &away::cut_notice(d, key));
+                }
             }
         },
     )
@@ -298,6 +321,39 @@ pub(crate) fn push(d: &Dirs, key: &str, ev: Value) {
     if let Err(e) = with_state(d, key, |s| append(s, ev)) {
         eprintln!("clio: the page's event was lost: {e}");
     }
+}
+
+/// Keeps `text` in the conversation: the page draws it where it came, now and whenever it is opened
+/// (`messages`).
+fn keep_note(s: &mut State, text: &str) {
+    // Its time is its id.
+    let at_ms = now_ms().max(s.notes.last().map_or(0, |n| n.at_ms + 1));
+    let text = text.to_owned();
+    s.notes.push(Note { at_ms, text });
+    let over = s.notes.len().saturating_sub(NOTES);
+    s.notes.drain(..over);
+}
+
+/// `keep_note` in channel `key`, said outside the page's turns.
+pub(crate) fn note(d: &Dirs, key: &str, text: &str) {
+    let r = with_state(d, key, |s| {
+        keep_note(s, text);
+        if s.open == 0 {
+            // No turn's end to come: every page open on the channel reads its messages again.
+            append(s, json!({"kind": "turn_end", "turn": null}));
+        }
+    });
+    if let Err(e) = r {
+        eprintln!("clio: a note in the chat was lost: {e}");
+    }
+}
+
+/// What the chat says of a turn that did not finish: never why, which is in the record.
+pub(crate) fn cut_note() -> &'static str {
+    words::pick(
+        "No pude terminar esto. Escríbeme «sigue» y lo retomo",
+        "I could not finish this. Write me «go on» and I take it up again",
+    )
 }
 
 /// The sign-ins due in channel `key`'s conversation (`Session::sign_ins_due`): its messages end with
@@ -520,9 +576,9 @@ pub(crate) fn sent(d: &Dirs, key: &str, t: &Taken) -> Res<()> {
 
 /// The turns whose process died (killed, the machine restarted) end here. One whose words had not
 /// gone to the model gives them back; `MAX_DEATHS` of those in a row, and they are left as not
-/// sent, not tried for ever. One that had sent them may have acted on them: it ends with an error
-/// that says so, for the person to decide. What waits then is only what this Clio knows: an item with
-/// no words and of no kind of its own, which a newer one left, is dropped.
+/// sent, not tried for ever. One that had sent them may have acted on them: it ends as one that did
+/// not finish, and goes on only if the person says so. What waits then is only what this Clio knows:
+/// an item with no words and of no kind of its own, which a newer one left, is dropped.
 fn recover(s: &mut State) {
     let (alive, dead): (Vec<_>, Vec<_>) = std::mem::take(&mut s.taken)
         .into_iter()
@@ -531,17 +587,8 @@ fn recover(s: &mut State) {
     // The last one first: the first one's messages are left first.
     for Took { of: t, sent, .. } in dead.into_iter().rev() {
         if sent {
-            let text = crate::tr!(
-                "Clio se cortó a mitad de este mensaje y no lo repite sola. Mira qué alcanzó a hacer antes de enviarlo otra vez: «{}»",
-                "Clio was cut off in the middle of this message and will not repeat it by herself. See what she got done before you send it again: «{}»",
-                clio_brain::pi::round::cap(&t.text(), 2000)
-            );
-            if !t.no_words() {
-                append(
-                    s,
-                    json!({"kind": "error", "turn": t.turn, "text": sanitize::line(&text)}),
-                );
-            }
+            keep_note(s, cut_note());
+            s.died_now = true;
             append(
                 s,
                 json!({"kind": "turn_end", "turn": t.turn, "outcome": "stopped"}),
@@ -761,25 +808,12 @@ pub(crate) fn ended(d: &Dirs, key: &str, t: Taken, o: &away::Outcome) {
     use away::Outcome as O;
     let outcome = match o {
         O::Busy => return put_back(d, key, t),
-        O::Done | O::Left(_) => "done",
-        O::Stopped(why) => {
-            if !away::hers(why) {
-                push(d, key, json!({"kind": "note", "text": sanitize::line(why)}));
-            }
-            "stopped"
-        }
-        // The turn ran (her words are in the conversation): an error to read, not a message unsent.
-        O::Failed(why) => {
-            let text = crate::tr!(
-                "el modelo falló: {}",
-                "the model failed: {}",
-                clio_brain::pi::round::cap(why, 160)
-            );
-            push(
-                d,
-                key,
-                json!({"kind": "error", "turn": t.turn, "text": sanitize::line(&text)}),
-            );
+        O::Done => "done",
+        O::Left(_) => "left",
+        // Its words are in the conversation: nothing to send again.
+        o if o.unfinished() => "stopped",
+        O::Stopped(_) | O::Failed(_) => {
+            push(d, key, json!({"kind": "note", "text": away::you_stopped()}));
             "stopped"
         }
         O::Yielded => {
@@ -803,6 +837,9 @@ pub(crate) fn ended(d: &Dirs, key: &str, t: Taken, o: &away::Outcome) {
         over(s, &t);
         if outcome == "not_run" {
             forget(s, &t);
+        }
+        if o.unfinished() {
+            keep_note(s, cut_note());
         }
         append(
             s,
@@ -1099,8 +1136,11 @@ fn list(d: &Dirs) -> Value {
                 let ms = t.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
                 i64::try_from(ms).ok()
             });
-            let (read_ms, queued) =
-                with_state(d, &c.key, |s| (s.read_ms, theirs(s))).unwrap_or((0, 0));
+            let (read_ms, queued, noted) = with_state(d, &c.key, |s| {
+                (s.read_ms, theirs(s), s.notes.last().map(|n| n.at_ms))
+            })
+            .unwrap_or((0, 0, None));
+            let last_ms = last_ms.max(noted);
             // Principal's icon and colour are fixed (its icon, the ink).
             let main = c.key == MAIN;
             json!({
@@ -1379,7 +1419,8 @@ fn stop(d: &Dirs, key: &str) -> Out {
 /// `GET /api/channels/<key>/messages?before=<cursor>&limit=<turns>`: a page of the channel's
 /// history across its sessions (`meta.previous`), oldest first, and the cursor of the one before;
 /// a session that has fewer turns than asked is followed by the end of the one before it. The
-/// newest page ends with the cards of what waits in the channel and marks it read.
+/// newest page has the lines of Clio's own code (`keep_note`), ends with the cards of what waits in
+/// the channel and marks it read.
 fn messages(d: &Dirs, key: &str, query: &str) -> Out {
     let turns = match param(query, "limit").map(str::parse::<usize>) {
         None => TURNS,
@@ -1460,6 +1501,21 @@ fn messages(d: &Dirs, key: &str, query: &str) -> Out {
         items.retain(|m| m["ts"].as_i64().is_none_or(|t| t < began));
     }
     if param(query, "before").is_none() {
+        // Each where it came; one older than this page is not shown.
+        let from = (next.as_ref()).and_then(|_| items.iter().find_map(|m| m["ts"].as_i64()));
+        for n in with_state(d, key, |s| s.notes.clone()).unwrap_or_default() {
+            if from.is_some_and(|f| n.at_ms < f) {
+                continue;
+            }
+            let at = (items.iter())
+                .rposition(|m| m["ts"].as_i64().is_some_and(|t| t <= n.at_ms))
+                .map_or(0, |i| i + 1);
+            let id = format!("note:{}", n.at_ms);
+            items.insert(
+                at,
+                json!({"id": id, "role": "note", "ts": n.at_ms, "text": n.text}),
+            );
+        }
         let runs: Vec<&str> = chain.iter().map(|(r, _)| r.as_str()).collect();
         items.extend(
             pending::waiting(d)

@@ -10,6 +10,8 @@ use super::*;
 use crate::cli::chat::Refresh;
 use crate::cli::services::tests::dirs_in;
 
+mod notice;
+
 /// What a fake turn does: given its number (from 1), the cancel and the watch.
 type Turn = Box<dyn Fn(usize, &Cancel, &mut dyn FnMut(&Event)) -> RunSummary + Send + Sync>;
 
@@ -19,6 +21,8 @@ pub(super) struct Fake {
     turns: AtomicUsize,
     judged: Result<String, String>,
     waiting: usize,
+    /// What waits was set aside before this run.
+    old: bool,
     go_on: bool,
     said: Mutex<Vec<String>>,
     /// Files that must be gone, and files that must be there, when the session shuts down (and
@@ -50,6 +54,7 @@ impl Fake {
             turns: AtomicUsize::new(0),
             judged: Ok("judged".into()),
             waiting: 0,
+            old: false,
             go_on: true,
             said: Mutex::default(),
             gone: Vec::new(),
@@ -113,7 +118,12 @@ impl Session for Fake {
         Err(PiError::Protocol("no Pi here".into()))
     }
     fn waiting(&self) -> Vec<Pending> {
-        (0..self.waiting).map(item).collect()
+        let at = if self.old { 0 } else { now_ms() };
+        let put = |i| Pending {
+            created_ms: at,
+            ..item(i)
+        };
+        (0..self.waiting).map(put).collect()
     }
     fn go_on(&self, why: Why) -> bool {
         self.say(format!("go_on {why:?}"));
@@ -913,7 +923,7 @@ fn the_log_keeps_fifty_runs() {
 }
 
 // S-81: the notice says she went on, why, her last message's first line (cleaned and cut), and
-// how many decisions wait; then, and only then, a fixed desktop notice.
+// how many decisions wait. On the desktop, one line: what waits in fixed words, or what she said.
 #[test]
 fn the_notice_names_what_waits() {
     let t = tempfile::tempdir().unwrap();
@@ -942,10 +952,13 @@ fn the_notice_names_what_waits() {
         .unwrap();
     assert_eq!(first.chars().count(), 120, "{first}");
     let sent = std::fs::read_to_string(format!("{}.log", tool.display())).unwrap();
-    assert_eq!(sent.trim(), "-a Clio -- Clio Clio: decisions wait for you");
+    assert_eq!(
+        sent.trim(),
+        "-a Clio -- Clio Your yes is missing: send something out (and 1 more)"
+    );
     assert_eq!(take_notices(&d).len(), 1);
     assert!(take_notices(&d).is_empty());
-    // Nothing waits: no count, no desktop notice.
+    // Nothing waits: no count.
     std::fs::remove_file(format!("{}.log", tool.display())).unwrap();
     let fake = Arc::new(Fake::new(Box::new(|_, _, _| said("listo"))));
     assert_eq!(
@@ -957,7 +970,8 @@ fn the_notice_names_what_waits() {
         n.last().unwrap().text,
         "Clio went on by herself (resume): listo"
     );
-    assert!(!std::path::Path::new(&format!("{}.log", tool.display())).exists());
+    let sent = std::fs::read_to_string(format!("{}.log", tool.display())).unwrap();
+    assert_eq!(sent.trim(), "-a Clio -- Clio listo");
 }
 
 // S-83: what the model showed on the desktop in this run (its `notify` lines in the action log)
@@ -2895,7 +2909,7 @@ fn a_wake_the_chat_claimed_is_never_left_claimed() {
     );
 }
 
-// S-83: the desktop notice of decisions that wait is bounded like the model's notifications: a
+// S-83: the desktop notice of a turn is bounded like the model's notifications: a
 // notifier that never answers does not hold the run.
 #[test]
 fn a_notifier_that_never_answers_does_not_hold_the_run() {
@@ -2904,7 +2918,7 @@ fn a_notifier_that_never_answers_does_not_hold_the_run() {
     std::fs::write(&tool, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
     std::fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let began = Instant::now();
-    notify(&dirs_in(t.path()), "r1", Some(&tool), WAITS);
+    notify(&dirs_in(t.path()), "principal", Some(&tool), "listo");
     assert!(
         began.elapsed() < Duration::from_secs(8),
         "{:?}",

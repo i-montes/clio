@@ -6,8 +6,7 @@ import type { ChatEvent, Msg } from "../api/contract";
  * words when the terminal or another device sent them), and the running turn's text, tools, cards
  * and notes.
  */
-export type Item = Omit<Msg, "role"> & {
-  role: Msg["role"] | "note";
+export type Item = Msg & {
   client_id?: string;
   turn?: number;
 };

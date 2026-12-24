@@ -954,7 +954,7 @@ fn the_summary_is_given_what_clio_already_knows() {
         empty.starts_with("now: Wednesday 2026-12-23 08:00"),
         "{empty}"
     );
-    assert_eq!(empty.matches(": none").count(), 6, "{empty}");
+    assert_eq!(empty.matches(": none").count(), 7, "{empty}");
     channel(&d, "Contenido", "guiones");
     let task = |title: &str, state| {
         let t = Task::new(title, "r1", state, By::Clio);
@@ -978,9 +978,17 @@ fn the_summary_is_given_what_clio_already_knows() {
     ];
     fs::create_dir_all(root(&d)).unwrap();
     fs::write(root(&d).join(LOG), serde_json::to_vec(&log).unwrap()).unwrap();
+    // One nobody answered in time, now by the machine's own clock: its store forgets old ones.
+    let late = json!({"id": "a1", "class": "send", "tool": "exec", "args": {"command": "x"},
+        "hash": "h", "what": "x", "run": "r1", "session": "s", "created_ms": 1,
+        "expires_ms": now_ms(), "state": "expired"});
+    let dir = pending::state(&d).join("pending");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("a1.json"), late.to_string()).unwrap();
     let (said, _) = facts(&d, clock(0, 8, 0), clock(-1, 8, 0).ms);
     for line in [
         "waits for the person's yes: none",
+        "ran out of time with no answer since the last summary (1):",
         "tasks ready for the person (1):",
         "leer el contrato",
         "other open tasks (1):",

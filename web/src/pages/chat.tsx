@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, Paperclip, SlidersHorizontal, Square, Wrench } from "lucide-react";
-import { type FormEvent, memo, useCallback, useEffect, useRef, useState } from "react";
+import { type FormEvent, Fragment, memo, useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import useSWR from "swr";
 
@@ -42,6 +42,15 @@ function Card({ id }: { id: string }) {
       <PendingBody item={item} hours={data.window_hours} rowsClass="max-h-64" />
     </div>
   );
+}
+
+/** Under Clio's answer, before the cards: it is not done until the person says yes. Goes with the last
+ * of them. */
+function YesLeft({ ids }: { ids: string[] }) {
+  const t = useT().web;
+  const { data } = useLive("/api/pending", PendingSchema);
+  if (!data?.items.some((i) => ids.includes(i.id))) return null;
+  return <p className="mb-2 px-1 text-[13px] text-muted-foreground">{t.yesLeft}</p>;
 }
 
 /** One line of the conversation. Kept as drawn while it is the same: its Markdown is read once, not
@@ -245,6 +254,7 @@ function Conversation({ channel }: { channel: string }) {
 
   const items: Item[] = [...(known?.items ?? []), ...extra];
   const last = items[items.length - 1];
+  const cards = running ? [] : items.filter((m) => m.card);
   const typing = running && !(last?.role === "clio" && last.id.startsWith("live:"));
 
   const onScroll = useCallback(() => {
@@ -408,7 +418,10 @@ function Conversation({ channel }: { channel: string }) {
           )}
           {data && items.length === 0 && <p className="py-10 text-center text-sm text-muted-foreground">{t.empty}</p>}
           {items.map((m) => (
-            <Line key={m.id} m={m} channel={channel} color={color} />
+            <Fragment key={m.id}>
+              {m === cards[0] && <YesLeft ids={cards.flatMap((c) => c.card?.pending_id ?? [])} />}
+              <Line m={m} channel={channel} color={color} />
+            </Fragment>
           ))}
           {typing && (
             <div className="mb-5 flex gap-[5px] py-2" role="status" aria-label={t.thinking}>

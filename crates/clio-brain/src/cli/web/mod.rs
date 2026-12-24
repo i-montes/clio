@@ -30,6 +30,8 @@ mod tests_chat;
 #[cfg(test)]
 mod tests_config;
 #[cfg(test)]
+mod tests_notes;
+#[cfg(test)]
 mod tests_parts;
 #[cfg(test)]
 mod tests_push;
@@ -500,6 +502,8 @@ pub(crate) enum Stop {
 const TAILNET_RETRY: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 30 });
 /// How often the page asks Tailscale again who owns the machine (it may change hands).
 const OWNER_AGAIN: Duration = Duration::from_secs(60);
+/// How often the page looks for what waited past its time.
+const EXPIRED_AGAIN: Duration = Duration::from_secs(60);
 
 /// An answer, before the headers every answer carries.
 struct Reply {
@@ -704,7 +708,7 @@ impl Server {
         mut try_tailnet: Option<tailnet::Run>,
     ) -> Stop {
         let now = std::time::Instant::now;
-        let (mut next_try, mut next_owner) = (now(), now());
+        let (mut next_try, mut next_owner, mut next_expired) = (now(), now(), now());
         let mut down: Option<Down> = None;
         let (mut kicked, mut begun) = (HashMap::new(), HashMap::new());
         // Why the page is not on the tailnet, as last said: said again only when it changes.
@@ -716,6 +720,10 @@ impl Server {
                 super::away::initiative::tick(&self.dirs, &mut begun, opts.turn);
             }
             self.push.tick(&self.dirs, opts.push);
+            if now() >= next_expired {
+                super::away::tell_expired(&self.dirs, super::now_ms());
+                next_expired = now() + EXPIRED_AGAIN;
+            }
             if let Some(run) = try_tailnet
                 && now() >= next_try
             {

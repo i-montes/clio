@@ -32,7 +32,8 @@ export const ChannelsSchema = z.object({ channels: z.array(ChannelSchema) });
 
 export const MsgSchema = z.object({
   id: z.string(),
-  role: z.enum(["person", "clio", "separator", "card", "tool"]),
+  /** `note`: a line of Clio's own code (a turn that did not finish, what ran out of time). */
+  role: z.enum(["person", "clio", "separator", "card", "tool", "note"]),
   /** Clio's is Markdown: drawn by `lib/markdown`, never as HTML. A tool's is its name alone. */
   text: z.string().nullish(),
   /** A tool that ended with an error. */
@@ -76,7 +77,8 @@ export const EventSchema = z.object({
   pending_id: z.string().nullish(),
   /** A card's, in the place of `pending_id`: a connection that waits for the person's sign-in. */
   sign_in: z.string().nullish(),
-  outcome: z.enum(["done", "stopped", "yielded", "not_run", "waiting"]).nullish(),
+  /** `left`: done, and something waits for the person's yes. */
+  outcome: z.enum(["done", "left", "stopped", "yielded", "not_run", "waiting"]).nullish(),
 });
 
 export const EventsSchema = z.object({

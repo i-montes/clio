@@ -706,6 +706,15 @@ fn facts(d: &Dirs, now: Now, since: i64) -> (String, Vec<Channel>) {
         "waits for the person's yes",
         waiting.iter().map(line).collect(),
     );
+    let late = clio_toolhost::pending::list(&pending::state(d))
+        .iter()
+        .filter(|p| p.state == clio_toolhost::pending::State::Expired && p.expires_ms >= since)
+        .map(line)
+        .collect();
+    list(
+        "ran out of time with no answer since the last summary",
+        late,
+    );
     // What a yes would do is above: its task says nothing more.
     let (ready, open): (Vec<_>, Vec<_>) = tasks::open(d)
         .into_iter()

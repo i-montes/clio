@@ -795,12 +795,39 @@ pub fn interrupted(state: &Path, p: &Pending) -> bool {
 /// Takes `id` for one answer: an approval and a rejection racing each other, even from two
 /// processes, cannot both have it.
 fn claim(state: &Path, id: &str) -> std::io::Result<()> {
+    mark(state, id, "ran")
+}
+
+/// Makes `<id>.<what>`, which only one of all who try can.
+fn mark(state: &Path, id: &str, what: &str) -> std::io::Result<()> {
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(dir(state).join(format!("{id}.ran")))
+        .open(dir(state).join(format!("{id}.{what}")))
         .map(drop)
+}
+
+/// The items past their time at `now_ms` nobody has told the person of yet, now `Expired`: each is
+/// given once, to one caller, whoever marked it (`check` and `list` do too) and however many
+/// processes look at a time. One an answer has taken is not touched.
+pub fn take_expired(state: &Path, now_ms: i64) -> Vec<Pending> {
+    list(state)
+        .into_iter()
+        .filter_map(|mut p| {
+            if p.state == State::Waiting && now_ms >= p.expires_ms {
+                claim(state, &p.id).ok()?;
+                p.state = State::Expired;
+                if let Err(e) = save(state, &p) {
+                    // Not left as one an answer took and never finished (`interrupted`).
+                    let _ = fs::remove_file(dir(state).join(format!("{}.ran", p.id)));
+                    eprintln!("clio-toolhost: {e}");
+                    return None;
+                }
+            }
+            (p.state == State::Expired && mark(state, &p.id, "told").is_ok()).then_some(p)
+        })
+        .collect()
 }
 
 fn hash_of(tool: &str, args: &Value) -> String {
@@ -897,7 +924,7 @@ fn load(state: &Path, id: &str) -> Result<Pending, String> {
 }
 
 /// Every pending action of this machine, oldest first (of one millisecond, in the order they
-/// were set aside). One more than 7 days past its time is removed here (with its claim), best
+/// were set aside). One more than 7 days past its time is removed here (with its marks), best
 /// effort.
 pub fn list(state: &Path) -> Vec<Pending> {
     let now = now_ms();
@@ -910,8 +937,9 @@ pub fn list(state: &Path) -> Vec<Pending> {
         .filter(|p: &Pending| {
             // Past its time every item is over, answered or not.
             if now.saturating_sub(p.expires_ms) > KEEP_MS {
-                let _ = fs::remove_file(dir(state).join(format!("{}.json", p.id)));
-                let _ = fs::remove_file(dir(state).join(format!("{}.ran", p.id)));
+                for x in ["json", "ran", "told"] {
+                    let _ = fs::remove_file(dir(state).join(format!("{}.{x}", p.id)));
+                }
                 return false;
             }
             true
@@ -1822,6 +1850,62 @@ fn tests_item_at(session: &str, n: usize, now: i64) -> Pending {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // What waited past its time is expired and given to be told once, however many look at the same
+    // moment and whoever marked it; one that still waits, or that an answer took, is left as it is.
+    #[test]
+    fn what_expired_is_given_once_to_be_told() {
+        let t = tempfile::tempdir().unwrap();
+        let state = t.path();
+        let now = now_ms();
+        let put = |n: usize, at: i64| set_aside(state, tests_item_at("s", n, at)).unwrap().id;
+        let old: Vec<String> = (0..20).map(|n| put(n, now - DAY_MS - 1)).collect();
+        let (fresh, taken) = (put(20, now), put(21, now - DAY_MS - 1));
+        // Someone tried to answer the first one too late.
+        assert!(
+            check(state, &old[0], now)
+                .unwrap_err()
+                .starts_with("expired")
+        );
+        claim(state, &taken).unwrap();
+        let start = std::sync::Barrier::new(4);
+        let mut told: Vec<String> = std::thread::scope(|s| {
+            let look = || {
+                start.wait();
+                take_expired(state, now)
+            };
+            let all: Vec<_> = (0..4).map(|_| s.spawn(look)).collect();
+            (all.into_iter())
+                .flat_map(|h| h.join().unwrap())
+                .map(|p| p.id)
+                .collect()
+        });
+        told.sort();
+        let mut want = old.clone();
+        want.sort();
+        assert_eq!(told, want, "each once");
+        assert!(take_expired(state, now).is_empty(), "nor later");
+        assert!(
+            old.iter()
+                .all(|id| load(state, id).unwrap().state == State::Expired)
+        );
+        for id in [&fresh, &taken] {
+            assert_eq!(load(state, id).unwrap().state, State::Waiting);
+        }
+        // Gone with its marks a week later.
+        assert_eq!(
+            take_expired(state, now + 8 * DAY_MS).len(),
+            1,
+            "the fresh one"
+        );
+        let mut p = load(state, &old[0]).unwrap();
+        p.expires_ms = now - KEEP_MS - 1;
+        save(state, &p).unwrap();
+        list(state);
+        for x in ["json", "ran", "told"] {
+            assert!(!dir(state).join(format!("{}.{x}", old[0])).exists(), "{x}");
+        }
+    }
 
     /// The source the judge reads with an act under bypass is the old literal, byte for byte.
     #[test]
