@@ -391,6 +391,8 @@ struct Taint {
     judge_silent: bool,
     /// The brain said this turn is one Clio started by herself (`own_turn`, S-81).
     own_turn: bool,
+    /// … and that it goes on with something of the person's (`ordered`).
+    ordered: bool,
     /// The wakes in a row since the person last wrote: the chain of the wake that started this
     /// own turn. Only the end of an own turn (`own_turn` off) puts it back to 0.
     chain: u8,
@@ -706,6 +708,18 @@ impl ToolHost {
             .is_some_and(|t| t.own_turn)
     }
 
+    /// The person asked for this turn of `session` (S-81): it is theirs (at the chat, on the page),
+    /// or one of Clio's own that goes on with theirs (their turn a restart cut, the one after
+    /// their yes), which only the brain says (`own_turn`, `ordered`). Never a round, a review, a
+    /// child or an agent service, nor a turn that begins by itself (a wake, news, the brief).
+    pub fn ordered(&self, session: &str) -> bool {
+        !(self.review || self.unattended || self.child.is_some() || self.scope.is_some())
+            && match lock(&self.sessions).get(session) {
+                Some(t) if t.own_turn => t.ordered,
+                _ => !self.away,
+            }
+    }
+
     /// Whether bypass acts here now (`bypass_here`): the guard's `ask_person` asks before each
     /// question, since bypass may turn on or off mid-session, and under it asks the person nothing
     /// (plan 2026-12-20, fase 2). It only reads.
@@ -730,10 +744,11 @@ impl ToolHost {
     }
 
     /// The brain says a turn of `session` is Clio's own, or that it ended (`own_turn {token, on,
-    /// chain?}`): only with its token, which the model never has, so the model cannot take the rule
-    /// off. `chain` is how many wakes in a row led to this turn (a wake's own turn says it); an
-    /// own turn without one (a restart's resume, a reviewer's findings) keeps what was there.
-    /// Only the end of an own turn puts the chain and the wakes it set back to 0 (S-82).
+    /// chain?, ordered?}`): only with its token, which the model never has, so the model cannot take
+    /// the rule off. `chain` is how many wakes in a row led to this turn (a wake's own turn says it);
+    /// an own turn without one (a restart's resume, a reviewer's findings) keeps what was there.
+    /// Only the end of an own turn puts the chain and the wakes it set back to 0 (S-82). `ordered`:
+    /// it goes on with something of the person's; not said, it does not.
     fn own_turn_op(&self, req: &Request, args: &Map<String, Value>) -> Response {
         let tainted = self.is_tainted(&req.session);
         let known = self.said_token.as_deref();
@@ -756,6 +771,7 @@ impl ToolHost {
             let mut s = lock(&self.sessions);
             let t = s.entry(req.session.clone()).or_default();
             t.own_turn = on;
+            t.ordered = args.get("ordered").and_then(Value::as_bool) == Some(true);
             if !on {
                 (t.chain, t.set) = (0, 0);
             } else if let Some(c) = chain {
@@ -1618,16 +1634,23 @@ impl ToolHost {
                 return self.refuse_in_review(Some(at), &req, &req.args, rule, ROUND_ONLY_READS);
             }
             // Nobody at the chat, or a turn of Clio's own (S-81): what reaches another machine by
-            // itself, or uses `sudo`, waits as a `send` (`AWAY_KEPT`); asking for the network alone
+            // itself, or uses `sudo` for more than looking in a turn the person did not ask for,
+            // waits as a `send` (`AWAY_KEPT`); asking for the network alone
             // (a build's downloads) or asking this machine's Docker what it has does not. Before its class: a `delete` that also reaches out
             // is a send too, not one bypass answers.
             if req.tool == "exec" && self.kept_here(&req.session, ask::Class::Send) && {
                 let command = map.get("command").and_then(Value::as_str).unwrap_or("");
-                rules.sends_by_itself(command) || rules.uses_sudo(command)
+                rules.sends_by_itself(command)
+                    || (rules.uses_sudo(command)
+                        && !self.ordered(&req.session)
+                        && !rules.sudo_reads(command))
             } {
                 return self.aside(h, &req, ask::Class::Send, None, cancel);
             }
-            if let Some(class) = class {
+            // A delete with `sudo` always waits (S-81), also one the list lets by without it.
+            let sudo_deletes =
+                req.tool == "exec" && what.as_deref().is_some_and(|c| rules.sudo_deletes(c));
+            if let Some(class) = class.or(sudo_deletes.then_some(ask::Class::Delete)) {
                 // Marked now, as it is classified: a `control` on the machine alone, which bypass
                 // may answer; one that touches Clio's own guards carries no mark and always asks.
                 let machine = class == ask::Class::Control
@@ -1642,6 +1665,10 @@ impl ToolHost {
                 } else {
                     what.as_deref()
                         .and_then(|w| rules.reason(class, w, machine))
+                };
+                let reason = match reason {
+                    None | Some(ask::MACHINE) if sudo_deletes => Some(ask::SUDO_DELETES),
+                    other => other,
                 };
                 return self.aside(h, &req, class, reason, cancel);
             }
