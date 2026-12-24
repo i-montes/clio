@@ -42,6 +42,7 @@ pub mod notify;
 mod ops;
 pub use ops::image_mime;
 pub mod pending;
+mod push;
 mod sanitize;
 pub mod scope;
 mod self_check;

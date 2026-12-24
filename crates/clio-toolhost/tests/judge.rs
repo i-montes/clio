@@ -343,7 +343,7 @@ fn a_suspect_session_asks_before_it_reaches_out() {
             "a program that reaches out",
         ),
         (
-            json!({"command": "cd /tmp && rsync -a a/ b/"}),
+            json!({"command": "cd /tmp && rsync -a a/ host:b/"}),
             "rsync inside a list",
         ),
         (

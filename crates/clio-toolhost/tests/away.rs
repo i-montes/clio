@@ -537,6 +537,163 @@ fn a_resumed_turns_delete_is_decided_as_in_the_chat() {
     assert!(r.ok && r.decision.rule == "bypass/approved", "{r:?}");
 }
 
+/// `git` in `dir` as the person, outside Clio's jail; what it prints.
+fn git(e: &Env, dir: &str, args: &[&str]) -> String {
+    let o = clio_core::child::command("git")
+        .args(["-c", "user.name=u", "-c", "user.email=u@example.com"])
+        .args(args)
+        .current_dir(e.r.join(dir))
+        .env("HOME", e.r.join("home"))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "git {args:?}: {o:?}");
+    String::from_utf8_lossy(&o.stdout).trim().to_owned()
+}
+
+/// `home/repo`, a clone of `outside/origin.git` (whose main branch is `trunk`), on `feat/x`.
+fn clone(e: &Env) {
+    git(
+        e,
+        "outside",
+        &["init", "-q", "--bare", "-b", "trunk", "origin.git"],
+    );
+    git(e, "outside", &["init", "-q", "-b", "trunk", "seed"]);
+    git(
+        e,
+        "outside/seed",
+        &["commit", "-q", "--allow-empty", "-m", "one"],
+    );
+    git(e, "outside/seed", &["push", "-q", "../origin.git", "trunk"]);
+    git(e, "home", &["clone", "-q", "../outside/origin.git", "repo"]);
+    git(e, "home/repo", &["checkout", "-q", "-b", "feat/x"]);
+}
+
+// S-81: on her own ground she does not ask, away too: a work branch goes out with a `git push`
+// that does not name it, as it does named, and `rsync` between two folders of the machine runs.
+#[test]
+fn away_a_work_branch_is_pushed_without_being_named() {
+    let e = env();
+    let h = host(&e, away);
+    if no_jail(&h) {
+        return;
+    }
+    clone(&e);
+    for (i, line) in [
+        "cd repo && git push -u origin HEAD",
+        "cd repo && git push",
+        "git -C ~/repo push origin 2>&1",
+        "cd ~/repo && git push 2>&1 | tail -3",
+    ]
+    .iter()
+    .enumerate()
+    {
+        git(
+            &e,
+            "home/repo",
+            &["commit", "-q", "--allow-empty", "-m", line],
+        );
+        let r = exec(&h, &format!("p{i}"), line);
+        assert!(r.ok && r.data["exit_code"] == 0, "{line}: {r:?}");
+        assert_eq!(
+            git(&e, "outside/origin.git", &["rev-parse", "feat/x"]),
+            git(&e, "home/repo", &["rev-parse", "HEAD"]),
+            "{line}"
+        );
+    }
+    let r = exec(&h, "sync", "rsync -a proj/ proj2/");
+    assert_eq!(r.decision.outcome, "allow", "{r:?}");
+    assert!(pending::list(&e.state).is_empty());
+}
+
+// S-81: what is not surely a work branch waits as before: the remote's main branch whatever its
+// name, a branch the same line changes, a folder it does not say, more than this branch, git's
+// settings or its variables, and a folder where git cannot tell.
+#[test]
+fn away_a_push_that_may_reach_the_main_branch_waits() {
+    let e = env();
+    let h = host(&e, away);
+    if no_jail(&h) {
+        return;
+    }
+    clone(&e);
+    let before = git(&e, "outside/origin.git", &["for-each-ref"]);
+    let n = std::cell::Cell::new(0);
+    let waits = |line: &str| {
+        n.set(n.get() + 1);
+        let r = exec(&h, &format!("w{}", n.get()), line);
+        assert_eq!(r.decision.rule, "host/aside", "{line}: {r:?}");
+        assert!(r.content.contains(grant::AWAY_KEPT), "{line}: {r:?}");
+    };
+    for line in [
+        "cd repo && git checkout trunk && git push",
+        "cd repo && git checkout trunk; git push",
+        "cd repo && git push | git checkout trunk",
+        "cd $X && git push",
+        "cd repo && git push $X",
+        "cd repo && git push --all",
+        "cd repo && git push --mirror",
+        "cd repo && git push --tags",
+        "cd repo && git push --delete origin feat/x",
+        "cd repo && git push --force",
+        "cd repo && git push --force-with-lease",
+        "cd repo && git push origin HEAD:main",
+        "cd repo && GIT_DIR=../outside/seed/.git git push",
+        "export GIT_DIR=x; cd repo && git push",
+        "cd repo && git -c push.default=matching push",
+        "git --git-dir=repo/.git push",
+        "git -C repo/../repo push",
+        "(cd repo && git status); git push",
+        "cd repo && sh -c 'git push'",
+        "git push",
+        "cd proj && git push",
+    ] {
+        waits(line);
+    }
+    for b in ["main", "trunk"] {
+        let new = if b == "main" {
+            &["checkout", "-q", "-b", b][..]
+        } else {
+            &["checkout", "-q", b]
+        };
+        git(&e, "home/repo", new);
+        for line in [
+            "cd repo && git push",
+            "cd repo && git push origin 2>&1",
+            "cd repo && git push origin HEAD",
+            "cd repo && git push origin @",
+        ] {
+            waits(line);
+        }
+    }
+    git(&e, "home/repo", &["checkout", "-q", "feat/x"]);
+    git(&e, "home/repo", &["config", "push.default", "matching"]);
+    waits("cd repo && git push");
+    assert_eq!(git(&e, "outside/origin.git", &["for-each-ref"]), before);
+}
+
+// S-81 S-72: the person's crontab is this machine's, not something sent out: in a turn nobody is
+// at the chat for it is `control`, which the judge answers under bypass and nobody without it.
+#[test]
+fn away_the_crontab_is_the_judges_under_bypass() {
+    let e = env();
+    let h = host(&e, away);
+    if no_jail(&h) {
+        return;
+    }
+    let r = exec(&h, "c1", "crontab -V");
+    assert_eq!(r.decision.rule, "host/aside", "{r:?}");
+    assert!(!r.content.contains(grant::AWAY_KEPT), "{r:?}");
+    assert_eq!(item(&e, "crontab -V").class, Class::Control);
+    grant::bypass_on(&e.state).unwrap();
+    let r = exec(&h, "c2", "crontab -V  # AI AGENT");
+    assert_eq!(r.decision.rule, "bypass/refused", "{r:?}");
+    let e = env();
+    let h = host(&e, away);
+    grant::bypass_on(&e.state).unwrap();
+    let r = exec(&h, "c3", "crontab -V");
+    assert_eq!(r.decision.rule, "bypass/approved", "{r:?}");
+}
+
 // ---------------------------------------------------------------------------------------------
 // The battery (docs/security.md): attack 103 and the tool host's half of 104.
 // ---------------------------------------------------------------------------------------------
