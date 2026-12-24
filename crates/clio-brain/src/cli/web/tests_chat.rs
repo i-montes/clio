@@ -734,7 +734,10 @@ fn a_first_read_starts_at_the_latest() {
     assert_eq!(first["running"], false);
     assert_eq!(seqs(&first), (103..=1102).collect::<Vec<_>>());
     assert_eq!(first["events"][999]["kind"], "turn_end");
-    assert_eq!(first["gap"], false);
+    assert_eq!(
+        (&first["gap"], &first["more"]),
+        (&json!(false), &json!(false))
+    );
     // The turn running now, whole from its start.
     let _now = long("nueva");
     let first = events(0);
@@ -748,7 +751,10 @@ fn a_first_read_starts_at_the_latest() {
         first["events"][0]
     );
     assert_eq!(seqs(&first), (1103..=2102).collect::<Vec<_>>());
-    assert_eq!(seqs(&events(2102)), (2103..=2203).collect::<Vec<_>>());
+    assert_eq!(first["more"], true);
+    let rest = events(2102);
+    assert_eq!(seqs(&rest), (2103..=2203).collect::<Vec<_>>());
+    assert_eq!(rest["more"], false);
 }
 
 // A turn of the terminal's own in a channel's conversation (the person typed, or Clio goes on)
@@ -1042,27 +1048,36 @@ fn append(file: &str, id: &str, message: Value) {
     std::fs::write(file, format!("{text}{e}\n")).unwrap();
 }
 
-/// What the newest page of principal's messages shows: each line's role and text, a tool that
-/// failed with a mark.
-fn newest(d: &Dirs) -> Vec<String> {
+/// What a page of principal's messages shows, each line's role and text, and the cursor before it.
+fn shown(d: &Dirs, query: &str) -> (Vec<String>, Option<String>) {
     let path = "/api/channels/principal/messages";
-    let p = chat::route(d, "GET", path, "", &Value::Null).unwrap().1;
-    let mark = |m: &Value| if m["failed"] == true { " failed" } else { "" };
-    p["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|m| {
-            let (role, text) = (m["role"].as_str().unwrap(), m["text"].as_str().unwrap());
-            format!("{role} {text}{}", mark(m))
-        })
-        .collect()
+    let p = chat::route(d, "GET", path, query, &Value::Null).unwrap().1;
+    let line = |m: &Value| {
+        format!(
+            "{} {}",
+            m["role"].as_str().unwrap(),
+            m["text"].as_str().unwrap_or("")
+        )
+    };
+    let lines = p["items"].as_array().unwrap().iter().map(line).collect();
+    (lines, p["before"].as_str().map(str::to_owned))
 }
 
-// The history keeps the tools Clio used, as the terminal does: each by its name and whether it
-// failed, never its arguments nor what it gave (S-88).
+/// What the newest page of principal's messages shows.
+fn newest(d: &Dirs) -> Vec<String> {
+    shown(d, "").0
+}
+
+/// A message Clio writes herself, with her request `ask`, as Pi keeps it.
+fn asked(ask: &str) -> String {
+    let data = "<<<UNTRUSTED-DATA tool-result 1: x>>>\nlista\n<<<END-UNTRUSTED-DATA 1>>>";
+    format!("<clio-context>\ntime: t\nClio's request: {ask}\n</clio-context>\n\n{data}")
+}
+
+// S-88: the history has one message of Clio's a turn, the last she wrote in it, and none of the
+// tools: neither their names, nor what they were asked, nor what they gave.
 #[test]
-fn the_history_has_the_tools_by_name_alone() {
+fn the_history_has_no_tools() {
     let t = tempfile::tempdir().unwrap();
     let d = dirs_in(t.path());
     person_channels::all(&d);
@@ -1080,39 +1095,89 @@ fn the_history_has_the_tools_by_name_alone() {
     append(&file, "e1", json!({"role": "assistant", "content": calls}));
     append(&file, "e2", result("t1", "bash", true));
     append(&file, "e3", result("t2", "fs_read", false));
+    // Cut here, the turn shows the last she got to write.
+    assert_eq!(newest(&d), ["person mira", "clio Voy."]);
     append(
         &file,
         "e4",
         json!({"role": "assistant", "content": [call("t3", "bash")]}),
     );
     append(&file, "e5", result("t3", "bash", false));
+    assert_eq!(newest(&d), ["person mira", "clio Voy."]);
     append(
         &file,
         "e6",
         json!({"role": "assistant", "content": "Listo."}),
     );
-    assert_eq!(
-        newest(&d),
-        [
-            "person mira",
-            "clio Voy.",
-            "tool bash failed",
-            "tool fs_read",
-            "tool bash",
-            "clio Listo."
-        ]
-    );
+    assert_eq!(newest(&d), ["person mira", "clio Listo."]);
     let path = "/api/channels/principal/messages";
-    let p = chat::route(&d, "GET", path, "", &Value::Null).unwrap().1;
-    let all = p.to_string();
-    assert!(!all.contains("SECRETO") && !all.contains("SALIDA"), "{all}");
-    let ids: std::collections::HashSet<&str> = p["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|m| m["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids.len(), 6, "each line its own id: {all}");
+    let all = chat::route(&d, "GET", path, "", &Value::Null).unwrap().1;
+    let all = all.to_string();
+    for no in ["SECRETO", "SALIDA", "bash", "fs_read"] {
+        assert!(!all.contains(no), "{no}: {all}");
+    }
+}
+
+// What Clio starts to go on with a turn is that turn's: one message, the last. A line about the
+// board does not take the answer's place. Two turns of her own are two messages, also when the
+// second carries the compaction's request.
+#[test]
+fn a_turn_clio_goes_on_with_is_one_message() {
+    use clio_brain::pi::preprompt::{
+        COMPACTED_ASK, NEWS_ASK, ONWARD_ASK, ONWARD_REPEATS_ASK, TASK_MISSING_ASK, WAKE_ASK,
+    };
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    let [onward, repeats, board, compacted] = [
+        ONWARD_ASK,
+        ONWARD_REPEATS_ASK,
+        TASK_MISSING_ASK,
+        COMPACTED_ASK,
+    ]
+    .map(asked);
+    let wake = asked(WAKE_ASK);
+    let news = asked(&format!("{COMPACTED_ASK} {NEWS_ASK}"));
+    session(
+        &d,
+        "20261201-aaaa",
+        None,
+        None,
+        &[
+            ("user", "ordena esto"),
+            ("assistant", "Empiezo."),
+            ("user", &onward),
+            ("assistant", "Sigo."),
+            ("user", &repeats),
+            ("assistant", "Por otro lado."),
+            ("user", &compacted),
+            ("assistant", "Ordenado."),
+            ("user", &board),
+            ("assistant", "Lo puse en tu tablero."),
+            ("user", &wake),
+            ("assistant", "Despertar."),
+            ("user", &news),
+            ("assistant", "Novedad."),
+        ],
+    );
+    let all = [
+        "person ordena esto",
+        "clio Ordenado.",
+        "clio Despertar.",
+        "clio Novedad.",
+    ];
+    assert_eq!(newest(&d), all);
+    // A page holds whole turns: none is cut in two messages by where it starts.
+    let (last, before) = shown(&d, "limit=2");
+    assert_eq!(last, all[2..]);
+    let (first, before) = shown(&d, &format!("limit=1&before={}", before.unwrap()));
+    assert_eq!(
+        (&first[..], before),
+        (
+            &all[..2].iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()[..],
+            None
+        )
+    );
 }
 
 // While a turn runs, the newest page leaves all of it to the live turn, which draws it from its
@@ -1141,7 +1206,8 @@ fn the_running_turn_is_drawn_once() {
     assert_eq!(newest(&d), before);
     let call = json!({"type": "toolCall", "id": "t1", "name": "bash", "arguments": {}});
     append(&file, "e2", json!({"role": "assistant", "content": [call]}));
-    assert_eq!(newest(&d), before);
+    set_aside(&d, "ab01", "20261201-aaaa");
+    assert_eq!(newest(&d), before, "its card too");
     // Nor in an earlier page, when it is long enough to reach there.
     let path = "/api/channels/principal/messages";
     let query = "before=20261201-aaaa:99";
@@ -1154,10 +1220,28 @@ fn the_running_turn_is_drawn_once() {
         .collect();
     assert_eq!(texts, ["sigue", "ok"]);
     chat::ended(&d, "principal", turn, &super::super::away::Outcome::Done);
-    assert_eq!(
-        newest(&d),
-        ["person sigue", "clio ok", "person sigue", "tool bash"]
+    append(&file, "e3", json!({"role": "assistant", "content": "ya"}));
+    let mut all = [
+        "person sigue",
+        "clio ok",
+        "person sigue",
+        "clio ya",
+        "card ",
+    ];
+    assert_eq!(newest(&d), all);
+    // The terminal goes on with it by herself: what she had said stays until that turn ends.
+    let turn = chat::begin(&d, "principal", "").unwrap();
+    let ask = asked(clio_brain::pi::preprompt::ONWARD_ASK);
+    append(&file, "e4", json!({"role": "user", "content": ask}));
+    append(
+        &file,
+        "e5",
+        json!({"role": "assistant", "content": "y más"}),
     );
+    assert_eq!(newest(&d), all);
+    chat::ended(&d, "principal", turn, &super::super::away::Outcome::Done);
+    all[3] = "clio y más";
+    assert_eq!(newest(&d), all);
 }
 
 // The history crosses the channel's sessions (`meta.previous`), the person's words without
@@ -1731,6 +1815,26 @@ fn page_events(d: &Dirs) -> (u16, Value) {
         &Value::Null,
     )
     .unwrap()
+}
+
+// A message no turn has taken is in no event and in no history: a page opened again, or another
+// one, has it from what waits, with its words and since when, until a turn takes it.
+#[test]
+fn a_page_opened_again_sees_what_waits() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    chat::queue(&d, "principal", "hola", "c1").unwrap();
+    chat::queue(&d, "principal", "otra", "c2").unwrap();
+    let ev = page_events(&d).1;
+    let of = |k: &str| [&ev["waiting"][0][k], &ev["waiting"][1][k]];
+    assert_eq!(of("client_id"), ["c1", "c2"], "{ev}");
+    assert_eq!(of("text"), ["hola", "otra"]);
+    assert!(ev["waiting"][0]["at_ms"].is_i64(), "{ev}");
+    let taken = chat::take(&d, "principal").unwrap().unwrap();
+    assert_eq!(page_events(&d).1["waiting"], json!([]));
+    chat::put_back(&d, "principal", taken);
+    assert_eq!(page_events(&d).1["waiting"].as_array().unwrap().len(), 2);
 }
 
 // With the disk full nothing can be written, and what waits is still there: the page sees it, its

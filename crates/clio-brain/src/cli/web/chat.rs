@@ -13,7 +13,7 @@
 //! turn; every turn of the terminal writes the same events (`begin`, `push`, `ended`), and a
 //! terminal that opens the channel while the page's turn runs shows it as it goes (`follow`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -21,9 +21,12 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use clio_brain::pi::preprompt::CLOSING_ASK;
+use clio_brain::pi::envelope;
+use clio_brain::pi::preprompt::{
+    CLOSING_ASK, COMPACTED_ASK, ONWARD_ASK, ONWARD_REPEATS_ASK, TASK_MISSING_ASK,
+};
 use clio_brain::pi::rpc::Event;
-use clio_brain::pi::sessions::{parse_iso_ms, read_history};
+use clio_brain::pi::sessions::{parse_iso_ms, read_history, read_turns};
 use clio_toolhost::channels::{self, MAIN};
 use clio_toolhost::wakes::{self, Claimant};
 use clio_vault::Scrubber;
@@ -1325,29 +1328,39 @@ fn send(d: &Dirs, key: &str, body: &Value) -> Out {
 
 /// `GET /api/channels/<key>/events?after=<seq>`. After 0 (a page that has read none yet), from the
 /// start of the turn running now, whole however long (the next reads bring the rest), or the last
-/// `MAX_EVENTS` when none runs: never the oldest, which the page would draw as coming now.
+/// `MAX_EVENTS` when none runs: never the oldest, which the page would draw as coming now. `more`:
+/// there are others behind these. `waiting`: the person's messages no turn has taken, which are in
+/// neither the events nor the history: a page opened again, or another one, draws them from here.
 fn events(d: &Dirs, key: &str, after: u64) -> Out {
     let (_, running) = where_is(d, key);
+    // Before the events: a message a turn takes meanwhile is in both, never in neither.
+    let r = with_state(d, key, |s| {
+        let waiting: Vec<Value> = (s.queue.iter())
+            .filter(|q| !q.text.is_empty())
+            .map(|q| json!({"client_id": q.client_id, "text": q.text, "at_ms": q.at_ms}))
+            .collect();
+        (s.open, s.seq, waiting)
+    });
+    let (open, seq, waiting) = match r {
+        Ok(r) => r,
+        Err(e) => return err(500, &e),
+    };
     let from = match after {
-        0 => with_state(d, key, |s| match s.open {
-            open if running && open > 0 => open - 1,
-            _ => s.seq.saturating_sub(MAX_EVENTS as u64),
-        })
-        .unwrap_or(0),
+        0 if running && open > 0 => open - 1,
+        0 => seq.saturating_sub(MAX_EVENTS as u64),
         n => n,
     };
     let (list, gap) = events_after(d, key, from);
-    let queued = match with_state(d, key, |s| theirs(s)) {
-        Ok(n) => n,
-        Err(e) => return err(500, &e),
-    };
+    let more = (list.last()).is_some_and(|e| e["seq"].as_u64().is_some_and(|n| n < seq));
     (
         200,
         json!({
             "events": list,
             "gap": gap,
-            "running": running || queued > 0,
-            "queued": queued,
+            "more": more,
+            "running": running || !waiting.is_empty(),
+            "queued": waiting.len(),
+            "waiting": waiting,
         }),
     )
 }
@@ -1377,8 +1390,8 @@ fn stop(d: &Dirs, key: &str) -> Out {
 }
 
 /// `GET /api/channels/<key>/messages?before=<cursor>&limit=<turns>`: a page of the channel's
-/// history across its sessions (`meta.previous`), oldest first, and the cursor of the one before;
-/// a session that has fewer turns than asked is followed by the end of the one before it. The
+/// history across its sessions (`meta.previous`), oldest first, whole turns (`begins_turn`), and the
+/// cursor of the one before; a session that has fewer turns than asked is followed by the end of the one before it. The
 /// newest page ends with the cards of what waits in the channel and marks it read.
 fn messages(d: &Dirs, key: &str, query: &str) -> Out {
     let turns = match param(query, "limit").map(str::parse::<usize>) {
@@ -1408,31 +1421,29 @@ fn messages(d: &Dirs, key: &str, query: &str) -> Out {
     }
     let s = Scrubber::default();
     let (mut items, mut next, mut left) = (Vec::<Value>::new(), None, turns);
+    let mut began = None;
     // A session just renewed has few turns: the page goes on into the one before it, so what the
     // person was reading does not leave their screen.
     while let Some((run, file)) = chain.get(at) {
-        let mut h = match read_history(std::path::Path::new(file), before, left) {
+        let mut h = match read_turns(std::path::Path::new(file), before, left, &begins_turn) {
             Ok(h) => h,
             Err(e) if next.is_none() => return err(500, &e),
             // Its own cursor says it.
             Err(_) => break,
         };
+        // Looked at once the newest file is read: a turn that begins meanwhile is not in it.
+        if next.is_none() {
+            began = running_since(d, key);
+        }
         if before.is_none() {
             super::super::chat::local::drop_resent(d, file, &mut h.entries);
         }
+        // The turn running now is drawn from its events, whole: what Pi wrote of it, not twice.
+        if let Some(began) = began {
+            (h.entries).retain(|e| written_ms(e).is_none_or(|t| t < began));
+        }
         let earlier = chain.get(at + 1).map(|(r, _)| r.clone());
-        let failed: HashSet<&str> = h
-            .entries
-            .iter()
-            .map(|e| &e["message"])
-            .filter(|m| m["role"] == "toolResult" && m["isError"] == true)
-            .filter_map(|m| m["toolCallId"].as_str())
-            .collect();
-        let mut page: Vec<Value> = h
-            .entries
-            .iter()
-            .flat_map(|e| msgs(e, &failed, &s))
-            .collect();
+        let mut page = shown(&h.entries, &s);
         if !h.more && earlier.is_some() {
             let ts = page.first().and_then(|m| m["ts"].as_i64());
             page.insert(
@@ -1442,7 +1453,7 @@ fn messages(d: &Dirs, key: &str, query: &str) -> Out {
         }
         page.append(&mut items);
         items = page;
-        let read = h.entries.iter().filter(|e| e["message"]["role"] == "user");
+        let read = h.entries.iter().filter(|e| begins_turn(e));
         left = left.saturating_sub(read.count());
         next = if h.more {
             Some(format!("{run}:{}", h.first))
@@ -1454,17 +1465,14 @@ fn messages(d: &Dirs, key: &str, query: &str) -> Out {
         }
         (at, before) = (at + 1, None);
     }
-    // The turn running now is drawn from its events, whole: what Pi wrote of it, not twice.
-    let began = running_since(d, key);
-    if let Some(began) = began {
-        items.retain(|m| m["ts"].as_i64().is_none_or(|t| t < began));
-    }
     if param(query, "before").is_none() {
         let runs: Vec<&str> = chain.iter().map(|(r, _)| r.as_str()).collect();
         items.extend(
             pending::waiting(d)
                 .iter()
                 .filter(|p| runs.contains(&p.run.as_str()))
+                // The running turn's come with its events.
+                .filter(|p| began.is_none_or(|b| p.created_ms < b))
                 .map(|p| {
                     json!({"id": format!("card:{}", p.id), "role": "card", "ts": p.created_ms,
                         "card": {"pending_id": p.id}})
@@ -1507,37 +1515,66 @@ fn running_since(d: &Dirs, key: &str) -> Option<i64> {
         .flatten()
 }
 
-/// One history entry as the page shows it: the person's words (no envelope, nothing Clio
-/// appended), or Clio's text, as Markdown the page renders safely, and the tools she called, each
-/// by its name and whether it `failed` (the ids of those), never its arguments nor what it gave
-/// (S-88); nothing else.
-fn msgs(entry: &Value, failed: &HashSet<&str>, s: &Scrubber) -> Vec<Value> {
-    let m = &entry["message"];
-    if entry["type"] != "message" {
-        return vec![];
-    }
-    let text = content_text(&m["content"]);
-    let (role, text) = match m["role"].as_str() {
-        Some("user") => ("person", person_words(&text).to_owned()),
-        Some("assistant") => ("clio", s.scrub(text.trim())),
-        _ => return vec![],
-    };
-    let ts = m["timestamp"]
+/// When history entry `e` was written.
+fn written_ms(e: &Value) -> Option<i64> {
+    e["message"]["timestamp"]
         .as_i64()
-        .or_else(|| entry["timestamp"].as_str().and_then(parse_iso_ms));
+        .or_else(|| parse_iso_ms(e["timestamp"].as_str()?))
+}
+
+/// What Clio asks in `stored`, a message she wrote herself: the request of its envelope. `None` for
+/// one with words of the person's.
+fn own_ask(stored: &str) -> Option<&str> {
+    if !person_words(stored).is_empty() {
+        return None;
+    }
+    let head = &stored[..stored.len() - envelope::strip(stored).len()];
+    Some(head.rsplit_once("Clio's request: ")?.1)
+}
+
+/// Whether history entry `e` begins a turn: a message of the person's, or one Clio starts by
+/// herself, but for those she writes to go on with the turn before.
+fn begins_turn(e: &Value) -> bool {
+    if e["type"] != "message" || e["message"]["role"] != "user" {
+        return false;
+    }
+    let onward = [ONWARD_ASK, ONWARD_REPEATS_ASK, TASK_MISSING_ASK];
+    // The compaction's request also goes before another's: then that one says what the turn is.
+    let compacted =
+        |ask: &str| (ask.strip_prefix(COMPACTED_ASK)).is_some_and(|r| r.starts_with('\n'));
+    !own_ask(&content_text(&e["message"]["content"]))
+        .is_some_and(|ask| compacted(ask) || onward.iter().any(|o| ask.contains(o)))
+}
+
+/// A page's entries as the chat shows them: the person's words (no envelope, nothing Clio
+/// appended) and one message of Clio's a turn, the last text she wrote in it, as Markdown the page
+/// renders safely. What she wrote between steps, the tools she called and what they gave are never
+/// there (S-88).
+fn shown(entries: &[Value], s: &Scrubber) -> Vec<Value> {
     let mut out = vec![];
-    if !text.is_empty() {
-        out.push(json!({ "id": entry["id"], "role": role, "text": text, "ts": ts }));
+    let mut answer = None::<Value>;
+    // She is only putting the work on the board: a line about that does not take the answer's place.
+    let mut board = false;
+    for e in entries.iter().filter(|e| e["type"] == "message") {
+        let text = content_text(&e["message"]["content"]);
+        let line = |role: &str, text: &str| json!({ "id": e["id"], "role": role, "text": text, "ts": written_ms(e) });
+        match e["message"]["role"].as_str() {
+            Some("user") => {
+                board = own_ask(&text).is_some_and(|ask| ask.contains(TASK_MISSING_ASK));
+                if begins_turn(e) {
+                    out.extend(answer.take());
+                    let words = person_words(&text);
+                    if !words.is_empty() {
+                        out.push(line("person", words));
+                    }
+                }
+            }
+            Some("assistant") if !text.trim().is_empty() && !(board && answer.is_some()) => {
+                answer = Some(line("clio", &s.scrub(text.trim())));
+            }
+            _ => {}
+        }
     }
-    let calls = m["content"].as_array().into_iter().flatten();
-    for (n, c) in calls.filter(|b| b["type"] == "toolCall").enumerate() {
-        out.push(json!({
-            "id": format!("{}:{n}", entry["id"].as_str().unwrap_or("")),
-            "role": "tool",
-            "text": sanitize::line(c["name"].as_str().unwrap_or("?")),
-            "failed": c["id"].as_str().is_some_and(|i| failed.contains(i)),
-            "ts": ts,
-        }));
-    }
+    out.extend(answer);
     out
 }

@@ -32,11 +32,9 @@ export const ChannelsSchema = z.object({ channels: z.array(ChannelSchema) });
 
 export const MsgSchema = z.object({
   id: z.string(),
-  role: z.enum(["person", "clio", "separator", "card", "tool"]),
-  /** Clio's is Markdown: drawn by `lib/markdown`, never as HTML. A tool's is its name alone. */
+  role: z.enum(["person", "clio", "separator", "card"]),
+  /** Clio's is Markdown: drawn by `lib/markdown`, never as HTML. One a turn, the last she wrote. */
   text: z.string().nullish(),
-  /** A tool that ended with an error. */
-  failed: z.boolean().optional(),
   ts: z.number().nullish(),
   /** An approval card: its item, whole and with its digest, comes from `/api/pending`. */
   card: z.object({ pending_id: z.string() }).nullish(),
@@ -65,6 +63,7 @@ export const ImageSchema = z.object({ mime: z.string().regex(/^image\/(png|jpeg|
 export const EventSchema = z.object({
   seq: z.number().int(),
   at_ms: z.number().nullish(),
+  /** `text_delta` and `tool` are the terminal's to draw: the page shows a turn's answer whole. */
   kind: z.enum(["turn_start", "text_delta", "tool", "card", "note", "turn_end", "error"]),
   text: z.string().nullish(),
   turn: z.number().int().nullish(),
@@ -83,9 +82,13 @@ export const EventsSchema = z.object({
   events: z.array(EventSchema),
   /** Old events were cut: the messages are read again. */
   gap: z.boolean(),
+  /** There are others behind these. */
+  more: z.boolean().nullish(),
   /** A turn runs (here or in the terminal), or messages wait for one. */
   running: z.boolean(),
   queued: z.number().int().nonnegative(),
+  /** The person's messages no turn has taken: in no event yet, nor in the messages. */
+  waiting: z.array(z.object({ client_id: z.string(), text: z.string(), at_ms: z.number() })).nullish(),
 });
 
 export const StoppedSchema = z.object({ stopped: z.boolean(), dropped: z.number().int().nonnegative() });
@@ -93,6 +96,7 @@ export const StoppedSchema = z.object({ stopped: z.boolean(), dropped: z.number(
 export type Channel = z.infer<typeof ChannelSchema>;
 export type Msg = z.infer<typeof MsgSchema>;
 export type ChatEvent = z.infer<typeof EventSchema>;
+export type Events = z.infer<typeof EventsSchema>;
 
 /** The main chat's key: always there, first in the list. */
 export const MAIN = "principal";
