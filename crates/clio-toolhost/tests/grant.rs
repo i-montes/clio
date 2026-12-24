@@ -1204,18 +1204,17 @@ fn under_bypass_the_judge_answers_in_the_persons_place_and_nothing_waits() {
     let (r, unit) = write_unit(&e, &h, "s", "backup.service");
     assert!(r.ok && r.decision.rule == "bypass/approved", "{r:?}");
     assert!(unit.exists());
-    // Clio's own: keys (outside `~/.ssh`, which is the person's alone: `ssh_jail.rs`).
-    let keys = e.r.join("home/srv/authorized_keys");
-    std::fs::create_dir_all(keys.parent().unwrap()).unwrap();
+    // The shell's start-up file.
+    let shell = e.r.join("home/.zprofile");
     let r = call(
         &h,
         "s",
         "k1",
         "fs_write",
-        json!({"path": p(&keys), "content": "ssh-ed25519 AAAA x"}),
+        json!({"path": p(&shell), "content": "export A=1"}),
     );
     assert!(r.ok && r.decision.rule == "bypass/approved", "{r:?}");
-    assert!(keys.exists());
+    assert!(shell.exists());
     assert!(nothing_waits(&e, "s"));
     let item = |end: &str| {
         pending::list(&e.state)
@@ -1223,7 +1222,7 @@ fn under_bypass_the_judge_answers_in_the_persons_place_and_nothing_waits() {
             .find(|q| q.what.ends_with(end))
             .unwrap()
     };
-    for end in ["a.bak", "backup.service", "authorized_keys"] {
+    for end in ["a.bak", "backup.service", ".zprofile"] {
         assert_eq!(item(end).granted.as_deref(), Some(b.id.as_str()), "{end}");
     }
     let (_, acts) = grant::Kind::Bypass.record(&e.state, &b.id).unwrap();

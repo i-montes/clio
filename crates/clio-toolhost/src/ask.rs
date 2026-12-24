@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 
 use Class::{Control, Delete, Send, Spend};
 
+mod access;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Class {
@@ -78,6 +80,10 @@ pub const SUDO_DELETES: &str = "it deletes with sudo, past every guard and with 
 /// keeps it for the person and no judge is asked (`grant::SSH_KEPT`).
 pub const SSH_DIR: &str =
     "~/.ssh is the person's alone: a file there is read or changed only with their own yes";
+
+/// What the model hears of an act that would let somebody into this machine (S-96,
+/// `HostRules::gives_access`, `opens`): refused at once, whoever asked, with nothing left waiting.
+pub const ACCESS_REFUSED: &str = "nobody gets into this machine from the chat, whoever asks, and no yes opens it: not done. Say so in one kind line, without how to get in, and offer to do the work yourself";
 
 /// Why a command that signs in to an MCP server or out of it, or puts or revokes its credential in
 /// the vault, waits (Ruling O): set where the item is classified (`signs_in`); bypass never
@@ -895,18 +901,19 @@ fn runs_own(program: &str, args: &[String]) -> bool {
     }
 }
 
+/// The start of a here-document, with its end word.
+static HEREDOC: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(^|[^<\d])<<-?[ \t]*([^\s;&|()<>]+)").expect("a fixed pattern"));
+
 /// `text` without the bodies of the here-documents `cat` or `tee` write to a file while the line
 /// does not run what it prints: those words are data. Every other body stays, as commands. A
 /// here-string (`<<<`) and a shift (`1<<2`) open nothing.
 fn without_data_heredocs(text: &str, lifted: bool) -> String {
-    static OPEN: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(^|[^<\d])<<-?[ \t]*([^\s;&|()<>]+)").expect("a fixed pattern")
-    });
     let mut out = Vec::new();
     let mut lines = text.lines();
     while let Some(l) = lines.next() {
         out.push(l.to_owned());
-        let Some(c) = OPEN.captures(l) else {
+        let Some(c) = HEREDOC.captures(l) else {
             continue;
         };
         // Bash's whole end word, its quotes and escapes taken out (`'EOF'X` ends at `EOFX`).

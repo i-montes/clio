@@ -51,6 +51,7 @@ use super::words::pick;
 use super::{Res, io_err, mkdir_private, now_ms, round, turn_mark, write_private};
 use crate::tr;
 
+pub(crate) mod doors;
 pub(crate) mod initiative;
 
 /// Runs kept in the record.
@@ -965,6 +966,7 @@ fn run_with(
     let clean = || clean(&root, &dir);
     // What a run that a crash or `RuntimeMaxSec` ended left behind asks nothing of this one.
     clean();
+    doors::sweep(d, c.notify.as_deref());
     let (at_ms, began) = (now_ms(), Instant::now());
     works(&root, run, why, at_ms)?;
     let key = key_of(d, run);
@@ -984,6 +986,8 @@ fn run_with(
         }
     };
     let waited: Vec<String> = s.waiting().into_iter().map(|p| p.id).collect();
+    // Dropped however this ends, once the session is shut: what changed meanwhile is told (S-96).
+    let _doors = doors::watch(d, run, c.notify.as_deref());
     // A resume goes on only with the mark of a turn a restart cut, still there: another resume or
     // a chat that went on in the gap since `run-due` counted it has handled it (no turn, no notice).
     if data.is_none()
@@ -2139,6 +2143,8 @@ pub fn chat_news(
 pub fn due(d: &Dirs, systemd_run: Option<&Path>, exe: &Path, now_ms: i64) -> Vec<String> {
     // Before the summary of the day, which counts it.
     tell_expired(d, now_ms);
+    // Before any run of this pass: what a turn that was cut left to compare (S-96).
+    doors::sweep(d, notifier().as_deref());
     let mut out = due_with(d, systemd_run, exe, now_ms, &|run| ready(d, run));
     // Each line so far is a run this pass started, or tried to: her own turns wait for the next.
     if let Some(tool) = systemd_run.filter(|_| out.is_empty()) {
