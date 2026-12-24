@@ -578,7 +578,7 @@ fn a_request_that_stops_half_way_does_not_hold_the_page() {
     let t = tempfile::tempdir().unwrap();
     let r = start(&dirs_in(t.path()));
     // Past what the HTTP library reads by itself before it hands a request over.
-    let body = format!("{{\"code\":\"{}\"}}", "x".repeat(5_000));
+    let body = json!({"code": r.code, "pad": "x".repeat(5_000)}).to_string();
     let at = format!("127.0.0.1:{}", r.port);
     let half = || {
         let mut s = std::net::TcpStream::connect(&at).unwrap();
@@ -602,7 +602,7 @@ fn a_request_that_stops_half_way_does_not_hold_the_page() {
     slow.write_all(&body.as_bytes()[100..]).unwrap();
     let mut got = String::new();
     slow.read_to_string(&mut got).unwrap();
-    assert!(got.starts_with("HTTP/1.1 401"), "{got}");
+    assert!(got.starts_with("HTTP/1.1 200"), "{got}");
 }
 
 // A page that can take no more connections ends, and badly, so the service starts it anew: it does
