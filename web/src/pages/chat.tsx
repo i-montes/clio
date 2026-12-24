@@ -11,6 +11,7 @@ import { AttachedRow, SentFiles, useAttached } from "../components/attach";
 import { colorClass, colorOf } from "../components/channel-style";
 import { focus, press } from "../components/design";
 import { OptionsSheet } from "../components/options";
+import { SignInCard } from "../components/sign-in-card";
 import { useDictation } from "../components/voice/dictation";
 import { MicButton, MicDialog, MicPanel, MicWave } from "../components/voice/mic";
 import { toast } from "../components/ui/toast";
@@ -65,6 +66,7 @@ const Line = memo(function Line({ m, channel, color }: { m: Item; channel: strin
         {m.text}
       </p>
     );
+  if (m.sign_in) return <SignInCard name={m.sign_in} />;
   if (m.role === "card") return m.card ? <Card id={m.card.pending_id} /> : null;
   if (m.role === "person") {
     const { text, files } = filesOf(m.text ?? "");

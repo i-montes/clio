@@ -32,12 +32,13 @@ const READS: [&str; 8] = [
     "/api/tasks",
 ];
 
-const WRITES: [&str; 17] = [
+const WRITES: [&str; 18] = [
     "/api/parts/mcp/srv/on",
     "/api/parts/mcp/srv/confirm",
     "/api/parts/mcp/srv/remove",
     "/api/parts/mcp/srv/login",
     "/api/parts/mcp/add",
+    "/api/parts/mcp/client",
     "/api/parts/skills/show",
     "/api/parts/skills/add",
     "/api/parts/skills/hi/remove",
@@ -325,6 +326,30 @@ fn a_catalog_server_is_connected_from_the_page() {
     );
 }
 
+/// Catalog server `name`, installed and off until the person signs in, as its approval leaves it.
+pub(super) fn waits_for_sign_in(d: &Dirs, name: &str) {
+    let root = mcp_servers::root(d);
+    let e = clio_toolhost::catalog::entry(name).unwrap();
+    let mf = clio_toolhost::catalog::manifest(&e, &root);
+    let new = skills::New {
+        name,
+        description: &mf.description,
+        skill_md: &m::compose(&mf),
+        files: &[],
+        by: "person",
+        verdict: "approved",
+    };
+    skills::register_in(&root, skills::Kind::Mcp, &new).unwrap();
+    let st: State = serde_json::from_value(json!({"name": name, "package": mf.identity(),
+        "version": "", "entry": "", "tree": "", "integrity": "", "confirmed": true, "tools": []}))
+    .unwrap();
+    {
+        let _l = m::lock_root(&root).unwrap();
+        m::save_state(&root, &st).unwrap();
+    }
+    mcp_servers::set_on_by(d, name, false, m::remote::NEEDS_SIGN_IN).unwrap();
+}
+
 // S-79: a Google server that waits for its sign-in goes to the chat, where Clio makes the person's
 // client, until the vault has one: then it signs in from the page. A vault that cannot tell does
 // not say it lacks it, and another service's server signs in as always.
@@ -332,28 +357,8 @@ fn a_catalog_server_is_connected_from_the_page() {
 fn a_google_server_without_its_client_goes_to_the_chat() {
     let t = tempfile::tempdir().unwrap();
     let d = dirs_in(t.path());
-    let root = mcp_servers::root(&d);
     for name in ["gmail", "notion"] {
-        let e = clio_toolhost::catalog::entry(name).unwrap();
-        let mf = clio_toolhost::catalog::manifest(&e, &root);
-        let new = skills::New {
-            name,
-            description: &mf.description,
-            skill_md: &m::compose(&mf),
-            files: &[],
-            by: "person",
-            verdict: "approved",
-        };
-        skills::register_in(&root, skills::Kind::Mcp, &new).unwrap();
-        let st: State = serde_json::from_value(json!({"name": name, "package": mf.identity(),
-            "version": "", "entry": "", "tree": "", "integrity": "", "confirmed": true,
-            "tools": []}))
-        .unwrap();
-        let _l = m::lock_root(&root).unwrap();
-        m::save_state(&root, &st).unwrap();
-    }
-    for name in ["gmail", "notion"] {
-        mcp_servers::set_on_by(&d, name, false, m::remote::NEEDS_SIGN_IN).unwrap();
+        waits_for_sign_in(&d, name);
     }
     let p = Page::new(&d);
     let needs = |name: &str| {
@@ -371,6 +376,98 @@ fn a_google_server_without_its_client_goes_to_the_chat() {
     assert_eq!(needs("gmail"), "sign_in");
     vault::forget(&d, &client).unwrap();
     assert_eq!(needs("gmail"), "chat");
+}
+
+// S-79: what the model is told goes by the same check: with no client its request for the sign-in
+// is refused, and approved before, opens nothing; a vault that cannot tell refuses neither.
+#[test]
+fn a_google_sign_in_starts_only_with_a_client() {
+    use clio_toolhost::mcp::McpPort;
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    let root = mcp_servers::root(&d);
+    for name in ["gmail", "notion"] {
+        waits_for_sign_in(&d, name);
+    }
+    let port = mcp_servers::Port::new(d.clone(), None).unwrap();
+    let lacks = |name: &str| port.lacks_client(&m::current_manifest(&root, name).unwrap());
+    let p: clio_toolhost::pending::Pending = serde_json::from_value(json!({"id": "a1",
+        "class": "mcp", "tool": "mcp_manage", "args": {"name": "gmail", "action": "sign-in",
+        "version": 1}, "hash": "h", "what": "gmail", "run": "r1", "session": "s1",
+        "created_ms": 0, "expires_ms": 0, "state": "waiting"}))
+    .unwrap();
+    let approved = || super::super::manage::carry_out(&d, &p, false);
+    assert!(!lacks("gmail"), "no vault to ask");
+    assert!(approved().unwrap().contains("Clio opens the sign-in"));
+    mcp_servers::tests::vault_in(&d);
+    assert!(lacks("gmail") && !lacks("notion"));
+    assert_eq!(approved().unwrap_err(), m::remote::no_client_line("gmail"));
+    assert!(!mcp_login::can_start(&d, "gmail") && mcp_login::can_start(&d, "notion"));
+    let client = m::remote::family_client_name("google");
+    let value = clio_vault::SecretValue::new(json!({"id": "x", "secret": "s3cr3t"}).to_string());
+    vault::replace(&d, &client, "mcp:oauth2.googleapis.com", &value).unwrap();
+    assert!(!lacks("gmail") && mcp_login::can_start(&d, "gmail"));
+    assert!(approved().unwrap().contains("Clio opens the sign-in"));
+}
+
+// S-79: the person gives the file of their Google client on the page: it passes the rules of
+// `client_file`, is kept in the vault for every Google server, and those need only their sign-in
+// then. One that is not such a file is refused by its kind and nothing is kept. Its secret is in no
+// answer, log line or file of Clio's.
+#[test]
+fn the_page_keeps_the_file_of_the_google_client() {
+    const SECRET: &str = "GOCSPX-Zk81vQ7mTr42xYb9";
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    waits_for_sign_in(&d, "gmail");
+    mcp_servers::tests::vault_in(&d);
+    let p = Page::new(&d);
+    let path = "/api/parts/mcp/client";
+    let file = |token: &str| {
+        json!({"installed": {"client_id": "1-x.apps.googleusercontent.com",
+            "client_secret": SECRET, "token_uri": token, "redirect_uris": ["http://localhost"]}})
+        .to_string()
+    };
+    let google = "https://oauth2.googleapis.com/token";
+    let name = m::remote::family_client_name("google");
+    let kept = || vault::value(&d, &name, "mcp", "oauth2.googleapis.com").unwrap();
+    let mut said = String::new();
+    let long = file(google) + &" ".repeat(16 * 1024);
+    for bad in [file("https://evil.example.com/token"), long, "{".into()] {
+        let got = p.post(path, &json!({ "file": bad }));
+        assert_eq!(got.status, 422, "{}", got.body);
+        assert!(got.body.contains(r#""kind":"client-file""#), "{}", got.body);
+        said += &got.body;
+    }
+    assert_eq!(p.post(path, &json!({})).status, 400);
+    assert!(kept().is_none());
+    let needs = |list: &str| {
+        let all = p.get("/api/parts/mcp")[list].clone();
+        let all = all.as_array().unwrap().clone();
+        all.iter().find(|s| s["name"] == "gmail").unwrap()["needs"].clone()
+    };
+    assert_eq!(
+        (needs("servers"), needs("catalog")),
+        (json!("chat"), json!("chat"))
+    );
+    said += &p.ok(path, &json!({ "file": file(google) })).to_string();
+    let value: Value = serde_json::from_str(kept().unwrap().expose()).unwrap();
+    assert_eq!(
+        value,
+        json!({"id": "1-x.apps.googleusercontent.com", "secret": SECRET})
+    );
+    assert_eq!(
+        (needs("servers"), needs("catalog")),
+        (json!("sign_in"), json!("sign_in"))
+    );
+    assert!(!holds_part(&said, SECRET), "{said}");
+    let log = LOG.lock().unwrap().join("\n");
+    assert!(log.contains(&format!("POST {path} 200")), "{log}");
+    assert!(!holds_part(&log, SECRET));
+    for f in walk(&d.data) {
+        let text = String::from_utf8_lossy(&fs::read(&f).unwrap_or_default()).into_owned();
+        assert!(!holds_part(&text, SECRET), "{}", f.display());
+    }
 }
 
 // S-70, S-88: with the person's browser on another device the page asks for the pasted way: nothing

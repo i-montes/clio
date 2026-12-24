@@ -289,6 +289,12 @@ pub trait McpPort: Send + Sync {
     /// it meanwhile. `Err` in fixed words: not now, or never (it then waits for the person's
     /// sign-in or key, the person told).
     fn refresh(&self, name: &str, since: u64) -> Result<(), String>;
+    /// Remote server `m` is of a family that registers no client for Clio (Google's) and has none
+    /// to sign in with, neither its own nor the family's. A vault that does not answer does not say
+    /// it lacks it.
+    fn lacks_client(&self, _m: &Manifest) -> bool {
+        false
+    }
 }
 
 /// A package name by npm's rules, narrowed: `name` or `@scope/name`, each part lowercase letters,
@@ -2187,6 +2193,24 @@ impl ToolHost {
             },
             None => None,
         };
+        // Added with no client it could never sign in: refused, unless a proposal that still waits
+        // brings the family's.
+        if client_file.is_none()
+            && port.lacks_client(&m)
+            && !crate::pending::list(&h.cfg.state).iter().any(|p| {
+                p.state == crate::pending::State::Waiting
+                    && now_ms() < p.expires_ms
+                    && p.tool == "mcp_propose"
+                    && p.args["client_file"].is_string()
+            })
+        {
+            return self.mcp_answer(
+                req,
+                false,
+                "mcp/sign-in",
+                format!("mcp_propose failed: {}", remote::no_client_line(&m.name)),
+            );
+        }
         let mut pending_args = match proposal(
             port.as_ref(),
             &m,
@@ -2384,15 +2408,22 @@ impl ToolHost {
         if !is_on(&root, server) {
             // A remote server that waits for the person's sign-in or key: fixed words (Clio
             // opens nothing for a conversation marked suspect).
-            let words = if self.is_suspect(&req.session) {
+            let suspect = self.is_suspect(&req.session);
+            let words = if suspect {
                 remote::waits_suspect_line
             } else {
                 remote::waits_line
             };
             if let Some(line) = current_manifest(&root, server)
                 .filter(|m| m.remote.is_some())
-                .and(record(&root, server))
-                .and_then(|r| words(server, r["off"].as_str()?))
+                .and_then(|m| {
+                    let line = words(server, record(&root, server)?["off"].as_str()?)?;
+                    Some(if !suspect && port.lacks_client(&m) {
+                        remote::no_client_line(server)
+                    } else {
+                        line
+                    })
+                })
             {
                 return self.mcp_answer(
                     req,

@@ -39,6 +39,8 @@ pub(super) struct Fake {
     fail_after: Option<&'static str>,
     /// A turn of the page: its first carries the person's words.
     person: bool,
+    /// The sign-ins due once what waited was answered.
+    due: Mutex<Vec<String>>,
 }
 
 impl Fake {
@@ -59,6 +61,7 @@ impl Fake {
             fail_before: None,
             fail_after: None,
             person: false,
+            due: Mutex::default(),
         }
     }
     fn say(&self, s: String) {
@@ -155,6 +158,10 @@ impl Session for Fake {
         self.say(format!("manage_run {}", r.name));
         String::new()
     }
+    fn sign_ins_due(&self) -> Vec<String> {
+        self.say("sign_ins_due".into());
+        std::mem::take(&mut *self.due.lock().unwrap())
+    }
     fn on_word(&self, id: &str) -> Option<Result<String, String>> {
         self.word
             .swap(false, Ordering::SeqCst)
@@ -244,6 +251,7 @@ pub(super) fn ctx<'a>(open: &'a dyn Fn() -> Result<Arc<dyn Session>, String>) ->
         chain: None,
         sink: None,
         turned: None,
+        acted: None,
         sending: None,
     }
 }
@@ -3450,6 +3458,37 @@ fn drive_web(d: &Dirs, fake: &Arc<Fake>, words: &str, tweak: impl FnOnce(&mut Ct
     let mut c = ctx(&open);
     tweak(&mut c);
     run_with(d, "r1", &AwayWhy::Web, Some(words), "", &c).unwrap()
+}
+
+// S-70: a sign-in left due once what bypass answers was done reaches the page's chat with the turn's
+// events, and is asked for once: the conversation's own list gives each once.
+#[test]
+fn a_sign_in_due_after_the_pages_turn_reaches_its_events() {
+    use crate::cli::web::chat;
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let mut fake = Fake::new(Box::new(|_, _, _| said("listo")));
+    fake.person = true;
+    fake.due = Mutex::new(vec!["gmail-trabajo".into()]);
+    let fake = Arc::new(fake);
+    crate::cli::channels::all(&d);
+    chat::begin(&d, "principal", "conecta mi Google").unwrap();
+    let show = |s: &dyn Session| chat::sign_ins(&d, "principal", &s.sign_ins_due());
+    let f = fake.clone();
+    let open = move || Ok(f.clone() as Arc<dyn Session>);
+    let mut c = ctx(&open);
+    c.acted = Some(&show);
+    run_with(&d, "r1", &AwayWhy::Web, Some("conecta mi Google"), "", &c).unwrap();
+    let said = fake.said();
+    let at = |what: &str| said.iter().position(|s| s == what).unwrap();
+    assert!(at("manage_news") < at("sign_ins_due"), "{said:?}");
+    let path = "/api/channels/principal/events";
+    let got = chat::route(&d, "GET", path, "after=0", &serde_json::Value::Null);
+    let events = got.unwrap().1["events"].clone();
+    let shown: Vec<_> = events.as_array().unwrap().iter().skip(1).collect();
+    assert_eq!(shown.len(), 1, "{events}");
+    assert_eq!(shown[0]["kind"], "card");
+    assert_eq!(shown[0]["sign_in"], "gmail-trabajo");
 }
 
 // The page's turn (plan 2026-12-21, fase 6a): the person's words are the first turn's prompt,

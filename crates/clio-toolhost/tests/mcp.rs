@@ -78,6 +78,8 @@ struct Port {
     refuse: Mutex<bool>,
     /// What a vendor of the shipped list answers instead of its pinned sign-in (it moved).
     moved: Mutex<Option<Value>>,
+    /// The vault says it keeps no client of a family's (Google's).
+    no_client: AtomicBool,
 }
 
 fn script() -> PathBuf {
@@ -87,6 +89,10 @@ fn script() -> PathBuf {
 impl McpPort for Port {
     fn root(&self) -> PathBuf {
         self.root.clone()
+    }
+    fn lacks_client(&self, m: &mcp::Manifest) -> bool {
+        self.no_client.load(Ordering::SeqCst)
+            && m.remote.as_ref().is_some_and(|r| r.family.is_some())
     }
     fn npm_view(&self, _name: &str, package: &str, version: &str) -> Result<Value, String> {
         self.views
@@ -237,6 +243,7 @@ fn env_with(node: PathBuf, edit: fn(&mut Config)) -> Env {
         refreshes: Mutex::default(),
         refuse: Mutex::new(false),
         moved: Mutex::default(),
+        no_client: AtomicBool::new(false),
     });
     let mut c = config(&r, &judge, &port);
     edit(&mut c);
@@ -3886,6 +3893,78 @@ fn a_google_server_takes_a_profile_an_account_and_the_client_file() {
         let r = call(&e, "s2", "c", "mcp_propose", bad);
         assert!(!r.ok && r.content.contains(why), "{why}: {r:?}");
     }
+}
+
+// S-79: while no Google client of the person's is kept, a Google server is neither proposed without
+// the file that brings it, nor asked to sign in, nor said to be opening: the model hears why and how
+// to get one, and nothing is set aside or looked at. The file's proposal goes, the family's others
+// with it, and one installed already takes it too. Another service's server is as always, and so is
+// Google's once a client is kept (or no vault says it is not).
+#[test]
+fn a_google_server_with_no_client_kept_is_refused_and_says_how_to_get_one() {
+    let e = proposals_env();
+    let home = e.root.ancestors().nth(3).unwrap().join("home");
+    let look = vendor_look(&["accounts.google.com", "oauth2.googleapis.com"]);
+    *e.port.moved.lock().unwrap() = Some(look.clone());
+    let propose = |catalog: &str, file: bool| {
+        let mut a = json!({"catalog": catalog, "reason": "r", "profile": "trabajo"});
+        if file {
+            let f = home.join("Downloads/client_secret_1.json");
+            a["client_file"] = json!(f.display().to_string());
+        }
+        call(&e, "s", "c", "mcp_propose", a)
+    };
+    let line = mcp::remote::no_client_line("gmail-trabajo");
+    for said in ["client_file", "mcp-installer", "Conexiones / Connections"] {
+        assert!(line.contains(said), "{said}: {line}");
+    }
+    e.port.no_client.store(true, Ordering::SeqCst);
+    let r = propose("gmail", false);
+    assert!(!r.ok, "{r:?}");
+    assert_eq!(r.content, format!("mcp_propose failed: {line}"));
+    assert!(waiting(&e).is_empty() && e.port.looks.lock().unwrap().is_empty());
+
+    // Installed without it, as the page or an older Clio may have left it.
+    let entry = clio_toolhost::catalog::entry("gmail").unwrap();
+    let mut m = clio_toolhost::catalog::manifest(&entry, &e.root);
+    mcp::remote::apply_profile(&mut m, Some("trabajo"), None).unwrap();
+    let r = m.remote.as_mut().unwrap();
+    (r.auth, r.oauth) = (mcp::RemoteAuth::Oauth, Some(look["oauth"].clone()));
+    let v = e.root.join("versions/gmail-trabajo/1");
+    std::fs::create_dir_all(&v).unwrap();
+    std::fs::write(v.join(mcp::MANIFEST), mcp::compose(&m)).unwrap();
+    std::fs::create_dir_all(e.root.join("records")).unwrap();
+    let record = json!({"name": "gmail-trabajo", "description": m.description, "enabled": false,
+        "off": mcp::remote::NEEDS_SIGN_IN, "current": 1, "versions": [{"n": 1, "sha256": "x",
+        "at_ms": 1, "by": "person", "verdict": "approved"}]});
+    std::fs::write(
+        e.root.join("records/gmail-trabajo.json"),
+        record.to_string(),
+    )
+    .unwrap();
+    let ask = || {
+        let a = json!({"name": "gmail-trabajo", "action": "sign-in", "reason": "to read mail"});
+        call(&e, "s", "c", "mcp_manage", a)
+    };
+    let r = ask();
+    assert!(!r.ok && r.decision.rule == "manage/plain", "{r:?}");
+    assert_eq!(r.content, line);
+    let use_it = || {
+        let a = json!({"server": "gmail-trabajo", "tool": "x", "arguments": {}});
+        call(&e, "s", "c", "mcp_call", a).content
+    };
+    assert_eq!(use_it(), format!("mcp_call failed: {line}"));
+    assert!(waiting(&e).is_empty());
+
+    let r = propose("gmail", true);
+    assert!(r.ok, "the file that brings it: {r:?}");
+    let r = propose("google-calendar", false);
+    assert!(r.ok, "the file comes with one that waits: {r:?}");
+
+    e.port.no_client.store(false, Ordering::SeqCst);
+    let r = ask();
+    assert_eq!(r.decision.outcome, "ask", "{r:?}");
+    assert!(use_it().contains("Clio opens it on their screen"));
 }
 
 // S-87: the first day adds by itself only a proposal that is exactly Gmail, Google Calendar or

@@ -16,7 +16,7 @@ use super::super::setup::text::Lang;
 use super::super::tui::{self, sanitize};
 use super::super::ui::Level;
 use super::super::{connect, now_ms, pending, tasks, vault, vault_seal, words};
-use super::{parts, status};
+use super::{chat, parts, status};
 
 /// How long the doctor's summary is shown before it is made again: it reads Clio's files and
 /// starts the jail's self-test, far too much for every refresh of the page.
@@ -165,7 +165,8 @@ fn take_secret(v: &mut Value, k: &str) -> Option<SecretValue> {
 }
 
 /// The page's own POSTs that carry what only the person may do (`None`: none of them). The body
-/// may hold a key, a passphrase, a secret's value or the address a sign-in stopped at (its code):
+/// may hold a key, a passphrase, a secret's value, the file of the person's Google client or the
+/// address a sign-in stopped at (its code):
 /// each is taken out of it as a `SecretValue`, the body is zeroed, and no answer, log line or
 /// error ever holds it.
 pub(crate) fn delicate(
@@ -187,6 +188,7 @@ pub(crate) fn delicate(
                     | ["grant", "off"]
                     | ["keys"]
                     | ["vault", _]
+                    | ["parts", "mcp", "client"]
                     | ["parts", "mcp", _, "login", "address"]
             )
     );
@@ -246,6 +248,10 @@ pub(crate) fn delicate(
         }
         ("GET", ["vault"]) => (200, vault_state(d, &s)),
         ("POST", ["vault", verb]) => vault_act(d, &s, verb, &mut v),
+        ("POST", ["parts", "mcp", "client"]) => match take_secret(&mut v, "file") {
+            Some(file) => parts::keep_client(d, &file),
+            None => err(400, &crate::tr!("file: el archivo", "file: the file")),
+        },
         ("POST", ["parts", "mcp", n, "login", "address"]) => {
             parts::login_address(live, n, take_secret(&mut v, "address"))
         }
@@ -300,7 +306,7 @@ fn approve(d: &Dirs, s: &Scrubber, items: &[(String, String)], window: bool) -> 
     let mut ran = false;
     let mut done = Vec::new();
     for id in &ids {
-        let r = pending::approve_as(d, id, None);
+        let r = pending::approve_as(d, id, None).inspect(|p| chat::approved(d, p));
         // The person's yes, once one ran: the window opens only with its option.
         if !ran
             && r.as_ref()

@@ -40,6 +40,8 @@ export const MsgSchema = z.object({
   ts: z.number().nullish(),
   /** An approval card: its item, whole and with its digest, comes from `/api/pending`. */
   card: z.object({ pending_id: z.string() }).nullish(),
+  /** A card too: the connection the person signs in to with its button. */
+  sign_in: z.string().nullish(),
 });
 
 export const MessagesSchema = z.object({
@@ -72,6 +74,8 @@ export const EventSchema = z.object({
   /** A tool that ended with an error. */
   error: z.boolean().nullish(),
   pending_id: z.string().nullish(),
+  /** A card's, in the place of `pending_id`: a connection that waits for the person's sign-in. */
+  sign_in: z.string().nullish(),
   outcome: z.enum(["done", "stopped", "yielded", "not_run", "waiting"]).nullish(),
 });
 

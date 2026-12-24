@@ -18,8 +18,8 @@ use super::super::skills::{self, Kind};
 use super::super::tui::ask::Part;
 use super::super::tui::sanitize;
 use super::super::{
-    Res, away, mcp_login, mcp_servers, now_ms, pending, round, services, suggestions, tasks, vault,
-    wakes,
+    Res, away, mcp_client_file, mcp_login, mcp_servers, now_ms, pending, round, services,
+    suggestions, tasks, vault, wakes,
 };
 
 /// What runs on a worker while the page asks how it goes: a sign-in, a round, a service's run.
@@ -210,27 +210,18 @@ fn google(e: &Entry) -> bool {
         .is_some_and(|f| f.name == "google")
 }
 
-/// Whether installed Google server `n` has no client to sign in with: none in its manifest, nor
-/// its own or the family's in the vault; one that is not running does not say it lacks it. By the
-/// vault's list, not `vault::lets`: the page asks every 5 s, and each no would be audited.
-fn lacks_client(d: &Dirs, n: &str) -> bool {
-    let kept = [
-        remote::vault_name(n, "client"),
-        remote::family_client_name("google"),
-    ];
-    m::current_manifest(&mcp_servers::root(d), n)
-        .and_then(|mf| mf.remote?.client_id)
-        .is_none()
-        && vault::names(d)
-            .is_ok_and(|l| !l.iter().any(|(s, _, active)| *active && kept.contains(s)))
-}
-
 /// What installed server `n` (of entry `e`) waits for from the person: `sign_in`, `key`, or `chat`
 /// (no sign-in can start until Clio makes their client there).
 fn needs(d: &Dirs, n: &str, e: Option<&Entry>) -> Option<&'static str> {
     let off = skills::record(&mcp_servers::root(d), n).and_then(|r| r.off);
     match off.as_deref().and_then(remote::waits) {
-        Some(remote::NEEDS_SIGN_IN) if e.is_some_and(google) && lacks_client(d, n) => Some("chat"),
+        Some(remote::NEEDS_SIGN_IN)
+            if e.is_some_and(google)
+                && m::current_manifest(&mcp_servers::root(d), n)
+                    .is_some_and(|mf| mcp_client_file::lacks_of(d, &mf, "google")) =>
+        {
+            Some("chat")
+        }
         Some(remote::NEEDS_SIGN_IN) => Some("sign_in"),
         Some(_) => Some("key"),
         None => e.and_then(|e| missing(d, e)).map(|_| "key"),
@@ -310,6 +301,8 @@ fn mcp_list(d: &Dirs) -> Value {
         })
         .collect();
     let waiting = proposed(d);
+    // Their client is there: a Google server connects as any that signs in.
+    let client = mcp_client_file::kept(d, "google");
     let catalog: Vec<Value> = entries
         .iter()
         .map(|e| {
@@ -325,7 +318,7 @@ fn mcp_list(d: &Dirs) -> Value {
                 "description": sanitize::line(mcp_servers::said(&e.description)),
                 "needs": match key {
                     Some(_) => Some("key"),
-                    None if google(e) => Some("chat"),
+                    None if google(e) && !client => Some("chat"),
                     None => e.remote.as_ref().map(|_| "sign_in"),
                 },
                 "where": key.map(|w| sanitize::line(mcp_servers::said(w))),
@@ -478,6 +471,21 @@ fn mcp_add(d: &Dirs, body: &Value) -> Out {
             }),
         ),
         Err(e) => said(Err(e)),
+    }
+}
+
+/// The file of the person's own Google client, as they gave it on the page: kept in the vault for
+/// every Google server, as `mcp_propose`'s `client_file` is. A refusal has a `kind` when the file
+/// is why; nothing of what it holds is ever said.
+pub(crate) fn keep_client(d: &Dirs, file: &SecretValue) -> Out {
+    match mcp_client_file::parse_text(file) {
+        Err(e) => (422, json!({ "error": e, "kind": "client-file" })),
+        Ok(c) => said(mcp_client_file::store(d, &c, "google").map(|()| {
+            crate::tr!(
+                "guardado: ya puedes iniciar sesión en Google",
+                "kept: you can sign in to Google now"
+            )
+        })),
     }
 }
 

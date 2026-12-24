@@ -859,6 +859,7 @@ fn go(d: &Dirs, key: &str, why: &AwayWhy, data: &str, chain: u8, ask: &'static s
             chain: Some(chain),
             sink: Some(&sink),
             turned: Some(&turned),
+            acted: Some(&|s: &dyn Session| chat::sign_ins(d, key, &s.sign_ins_due())),
             sending: None,
         },
     );
