@@ -202,6 +202,7 @@ fn what_the_person_asked_of_docker_runs_and_volumes_and_other_machines_wait() {
             ],
             "network_mode": "host", "cap_drop": ["ALL"], "cap_add": ["NET_BIND_SERVICE"],
             "security_opt": ["no-new-privileges:true"], "ports": [{"target": 80}], "x-note": 1,
+            "logging": {"driver": "json-file", "options": {"max-size": "10m"}},
             "build": {"context": ".", "secrets": [{"source": "k"}], "entitlements": ["network.host"]},
         }),
     );
@@ -247,6 +248,9 @@ fn what_the_person_asked_of_docker_runs_and_volumes_and_other_machines_wait() {
         "docker exec db psql -c 'DROP TABLE users'",
         "docker swarm init",
         "docker run --a-new-option x app",
+        // Not in the home, and root's.
+        "docker run -v /opt:/h app",
+        "docker run -v /opt/not-there-yet:/h app",
     ] {
         assert_eq!(
             waits(&e, c).reason.as_deref(),
@@ -320,6 +324,9 @@ fn no_container_opens_the_machine_whoever_asks() {
             "docker run -v ~/proj/gone:/h app",
             "docker run -v /etc/localtime:/etc/localtime app",
             "docker run -v /var:/h app",
+            "docker run -v /var/lib/cloud:/h app",
+            "docker run -v /var/backups:/h:ro app",
+            "docker run --log-driver syslog --log-opt syslog-address=unix:///run/x app",
             "docker run --mount type=bind,src=/,dst=/h app",
             "docker run --mount 'type=volume,dst=/h,volume-opt=type=none,volume-opt=o=bind,volume-opt=device=/' app",
             "docker volume create -o type=none -o o=bind -o device=/ x",
@@ -388,6 +395,7 @@ fn a_project_and_a_container_are_looked_at_as_docker_resolves_them() {
         json!({"device_cgroup_rules": ["c 1:3 rwm"]}),
         json!({"cap_add": ["SYS_ADMIN"]}),
         json!({"security_opt": ["apparmor:unconfined"]}),
+        json!({"logging": {"driver": "fluentd", "options": {"fluentd-address": "unix:///run/x"}}}),
         json!({"pid": "host"}),
         json!({"ipc": "host"}),
         json!({"uts": "host"}),
@@ -419,6 +427,7 @@ fn a_project_and_a_container_are_looked_at_as_docker_resolves_them() {
         json!({"volumes": {"v": {"driver_opts": {"type": "nfs", "o": "addr=other", "device": ":/x"}}}}),
         json!({"volumes": {"v": {"driver": "other"}}}),
         json!({"services": {"web": {"runtime": "other"}}}),
+        json!({"services": {"web": {"volumes": [{"type": "bind", "source": "/opt"}]}}}),
     ] {
         whole(more.clone());
         waits(&e, "docker compose up -d");

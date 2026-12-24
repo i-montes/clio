@@ -285,7 +285,7 @@ const PLAIN_CAPS: [&str; 14] = [
     "SYS_CHROOT",
 ];
 /// The keys of a service that open nothing. One that is neither here nor in `resolved` waits.
-const SERVICE_KEYS: [&str; 65] = [
+const SERVICE_KEYS: [&str; 64] = [
     "annotations",
     "attach",
     "blkio_config",
@@ -322,7 +322,6 @@ const SERVICE_KEYS: [&str; 65] = [
     "label_file",
     "labels",
     "links",
-    "logging",
     "mac_address",
     "mem_limit",
     "mem_reservation",
@@ -355,7 +354,7 @@ const SERVICE_KEYS: [&str; 65] = [
 
 /// The system's own folders, and the daemons': mounting one, one inside it or one above it hands
 /// a container the machine. `/home` but for the person's own (`opens_machine`).
-const SYSTEM: [&str; 19] = [
+const SYSTEM: [&str; 18] = [
     "/bin",
     "/boot",
     "/dev",
@@ -370,9 +369,8 @@ const SYSTEM: [&str; 19] = [
     "/sbin",
     "/sys",
     "/usr",
-    "/var/lib/containerd",
-    "/var/lib/docker",
-    "/var/lib/systemd",
+    "/var/backups",
+    "/var/lib",
     "/var/run",
     "/var/spool",
 ];
@@ -394,6 +392,11 @@ fn plain_cap(c: &str) -> bool {
 /// The one security option that only takes away.
 fn hardens(o: &str) -> bool {
     o.starts_with("no-new-privileges")
+}
+
+/// A log sent to a Unix socket of the machine: the daemon connects to it, as root.
+fn to_socket(o: &str) -> bool {
+    o.contains("unix://") || o.contains("unixgram://")
 }
 
 /// A word that is a path of the machine, not a volume's name.
@@ -565,6 +568,7 @@ impl Asks {
                 "--volumes-from" => self
                     .containers
                     .extend(v.split(':').next().map(str::to_owned)),
+                "--log-opt" => self.opens |= to_socket(v),
                 "-v" | "--volume" => self.volume(v),
                 "--mount" => self.mount(v),
                 _ => {}
@@ -726,6 +730,7 @@ impl Asks {
                     a.opens |= v.as_array().is_none_or(|l| !l.is_empty());
                 }
                 "cap_add" => a.opens |= list(&v).iter().any(|c| !plain_cap(c)),
+                "logging" => a.opens |= to_socket(&v.to_string()),
                 "security_opt" => a.opens |= list(&v).iter().any(|o| !hardens(o)),
                 "pid" | "ipc" | "uts" | "userns_mode" | "cgroup" => a.namespace(&text(&v)),
                 "volumes" => {
@@ -887,6 +892,20 @@ fn opens_machine(h: &Host, rules: &HostRules, cwd: &Path, (source, ro): &(String
             .any(|q| q.starts_with(&p) || real(&q).is_some_and(|q| q.starts_with(&p)))
 }
 
+/// `source` is out of the home and not this user's (`/opt`, a site's data): the container would
+/// reach there what the person cannot, so only their yes mounts it.
+fn anothers(h: &Host, rules: &HostRules, cwd: &Path, (source, ro): &(String, bool)) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Some(p) = real(&rules.resolve(cwd, &squash(source))) else {
+        return true;
+    };
+    let home = real(&h.cfg.home).unwrap_or_else(|| h.cfg.home.clone());
+    let shown = *ro && SHOWN.iter().any(|s| p.starts_with(s));
+    // One that is not there yet is made where it is asked for, by the daemon.
+    let there = p.ancestors().find_map(|a| a.metadata().ok());
+    !shown && !p.starts_with(home) && there.is_none_or(|m| m.uid() != crate::walls::uid())
+}
+
 impl ToolHost {
     /// What `command` asks of this machine's Docker, looked at right before it runs. `None`: it
     /// asks nothing of it (no Docker in it, or not a line the socket opens for).
@@ -946,6 +965,12 @@ impl ToolHost {
                 None => a.unknown = true,
             }
         }
+        let foreign = looks
+            .iter()
+            .chain([&a])
+            .flat_map(|l| &l.mounts)
+            .any(|m| anothers(h, &rules, &cwd, m));
+        a.unknown |= foreign;
         a.containers.extend(
             looks
                 .iter_mut()

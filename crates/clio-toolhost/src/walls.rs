@@ -603,7 +603,7 @@ fn trusted_in(program: &str, system: &[PathBuf]) -> bool {
 }
 
 /// The command's user, for `/run/user/<uid>`.
-fn uid() -> u32 {
+pub(crate) fn uid() -> u32 {
     clio_core::sys::uid()
 }
 
