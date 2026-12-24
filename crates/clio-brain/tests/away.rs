@@ -942,7 +942,9 @@ fn a_page_message_survives_the_death_of_its_turn() {
     )
     .unwrap();
     let home = r.join("home");
-    let model = json!([{"text": "Hola, aquí estoy."}, {"hang": true}]);
+    let model = json!([{"text": "Hola, aquí estoy."}, {"hang": true}, {"text": "Sigo aquí."},
+        {"tool_calls": [{"name": "read", "arguments": {"reason": "mirar", "path": "x"}}]},
+        {"hang": true}]);
     let provider = FakeProvider::start_with(r, &model.to_string(), Some(&decoy()), &["--log-body"]);
     script(&r.join("notify-send"), "#!/bin/sh\nexit 0\n");
     let clio = |args: &[&str]| {
@@ -1075,20 +1077,26 @@ fn a_page_message_survives_the_death_of_its_turn() {
     );
     assert_eq!(state()["queue"], json!([]));
 
+    // The model had it and nothing came of it yet: it is sent again.
+    queue(state(), "c5", "cuéntame algo");
+    killed("-KILL", &|| asked("cuéntame algo") > 0);
+    let said = clio(&["away", "web", "principal"]);
+    assert!(said.contains("away: done"), "{said}");
+    assert_eq!(asked("cuéntame algo"), 2);
+    assert_eq!(state()["notes"], json!([]), "nobody is told");
+
+    // Something came of it: a tool.
     queue(state(), "c2", "manda el correo");
-    killed("-KILL", &|| asked("manda el correo") > 0);
+    killed("-KILL", &|| asked("manda el correo") > 1);
     let said = clio(&["away", "web", "principal"]);
     assert!(said.contains("away: busy"), "nothing waits: {said}");
-    assert_eq!(asked("manda el correo"), 1, "never sent again");
+    assert_eq!(asked("manda el correo"), 2, "never sent again");
     let all = events();
-    let [.., start, end] = all.as_slice() else {
-        panic!("{all:?}")
-    };
-    assert_eq!(
-        (&start["kind"], &start["turn"]),
-        (&json!("turn_start"), &json!(8)),
-        "no error: {all:?}"
+    assert!(
+        all.iter().all(|e| e["turn"] != 10 || e["kind"] != "error"),
+        "{all:?}"
     );
+    let end = all.last().unwrap();
     let notes = state()["notes"].clone();
     assert_eq!(notes.as_array().map(Vec::len), Some(1), "{notes}");
     assert_eq!(
@@ -1097,7 +1105,7 @@ fn a_page_message_survives_the_death_of_its_turn() {
     );
     assert_eq!(
         (&end["kind"], &end["turn"], &end["outcome"]),
-        (&json!("turn_end"), &json!(8), &json!("stopped"))
+        (&json!("turn_end"), &json!(10), &json!("stopped"))
     );
     assert_eq!(state()["queue"], json!([]));
 
@@ -1122,6 +1130,7 @@ fn a_page_message_survives_the_death_of_its_turn() {
         told.iter().map(|n| &n["text"]).collect::<Vec<_>>(),
         [
             "Hola, aquí estoy.",
+            "Sigo aquí.",
             "I could not finish what you asked. Write me «go on» and I take it up again",
             "I could not read your last message. Send it to me again",
         ]

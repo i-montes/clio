@@ -172,9 +172,10 @@ struct State {
     /// A turn whose process died was closed now, not finished (`recover`, `with_state`).
     #[serde(skip)]
     died_now: bool,
-    /// The channel's events (`with_state`), where `recover` looks at what came of a dead turn.
+    /// The channel's events and the host's log (`with_state`), where `recover` looks at what came
+    /// of a dead turn.
     #[serde(skip)]
-    events: PathBuf,
+    traces: [PathBuf; 2],
 }
 
 /// A line of Clio's own code in the conversation, which Pi's history does not have.
@@ -252,7 +253,8 @@ fn with_state<R>(d: &Dirs, key: &str, f: impl FnOnce(&mut State) -> R) -> Res<R>
         &format!("{key}.json"),
         |s: &mut State| {
             s.seq = s.kept_seq.max(last_seq(d, key));
-            s.events = events_file(d, key);
+            let acts = crate::cli::pending::state(d).join("actions.jsonl");
+            s.traces = [events_file(d, key), acts];
             f(s)
         },
         |s| {
@@ -716,16 +718,23 @@ pub(crate) fn sent(d: &Dirs, key: &str, t: &Taken) -> Res<()> {
     })?
 }
 
-/// Whether anything came of turn `turn`, by the events: a word of Clio's, or a tool, which says so
-/// before it runs. One whose start is not there any more may have.
-fn anything_came(events: &std::path::Path, turn: u64) -> bool {
-    let text = fs::read_to_string(events).unwrap_or_default();
-    for l in text.lines().rev() {
-        let Ok(v) = serde_json::from_str::<Value>(l) else {
-            continue;
-        };
+/// Whether anything came of turn `turn`: by the events, a word of Clio's or a tool; by the host's
+/// log, which has each action before it runs, any since the turn began, whoever's. One whose start
+/// is not there any more may have.
+fn anything_came([events, acts]: &[PathBuf; 2], turn: u64) -> bool {
+    let lines = |p| -> Vec<Value> {
+        let text = fs::read_to_string(p).unwrap_or_default();
+        text.lines()
+            .rev()
+            .map(|l| serde_json::from_str(l).unwrap_or_default())
+            .collect()
+    };
+    for v in lines(events) {
         match v["kind"].as_str() {
-            Some("turn_start") if v["turn"] == turn => return false,
+            Some("turn_start") if v["turn"] == turn => {
+                let since = v["at_ms"].as_i64();
+                return lines(acts).iter().any(|l| l["at_ms"].as_i64() >= since);
+            }
             Some("text_delta" | "tool" | "card") => return true,
             _ => {}
         }
@@ -746,7 +755,7 @@ fn recover(s: &mut State) {
     s.taken = alive;
     // The last one first: the first one's messages are left first.
     for Took { of: t, sent, .. } in dead.into_iter().rev() {
-        if sent && (t.queued.is_empty() || anything_came(&s.events, t.turn)) {
+        if sent && (t.queued.is_empty() || anything_came(&s.traces, t.turn)) {
             s.died = 0;
             keep_note(s, cut_note());
             s.died_now = true;
@@ -1664,6 +1673,7 @@ fn messages(d: &Dirs, key: &str, query: &str) -> Out {
         if next.is_none() {
             began = running_since(d, key);
         }
+        super::super::chat::local::drop_given_back(&mut h.entries);
         if before.is_none() {
             super::super::chat::local::drop_resent(d, file, &mut h.entries);
         }

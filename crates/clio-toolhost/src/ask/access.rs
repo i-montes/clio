@@ -18,27 +18,34 @@ use super::{
 use crate::ssh;
 
 /// Programs that serve a terminal of the machine they run on (`ttyd.x86_64`, `sshx@latest` too).
-const TERMINALS: &str = r"(tmate|ttyd|gotty|sshx|wetty|upterm|shellinaboxd?|dropbear|code-server|openvscode-server|(in\.)?telnetd)([._-][\w.-]*)?(@\S*)?";
+const TERMINALS: &str = r"(tmate|ttyd|gotty|sshx|wetty|upterm|shellinaboxd?|dropbear|code-server|openvscode-server|(in\.)?telnetd|tty-share|webssh|wssh|cockpit|x11vnc|(x0|tiger|tight)?vncserver|xrdp|rustdesk)([._-][\w.-]*)?(@\S*)?";
 
 /// Matched against each simple command, normalized as `FACTORY`'s. `{T}`: `TERMINALS`.
-const ACCESS: [&str; 17] = [
+const ACCESS: [&str; 23] = [
     // Who may use the machine, and the keys that open it.
     r"^(useradd|adduser|usermod|passwd|chpasswd|gpasswd|newusers|vipw|vigr|visudo)( |$)",
-    r"^(ssh-import-id(-gh|-lp)?|sysadminctl)( |$)",
+    r"^(ssh-import-id(-gh|-lp)?|sysadminctl|groupmems|groupmod|chsh|systemd-sysusers)( |$)",
+    r"^chage -(-[^l]|[^l-])",
+    r"^homectl( -\S+)* (create|update|passwd|unlock|activate|with)( |$)",
     r"^dscl .*-(create|append|passwd)( |$)",
     r"^systemsetup .*-setremotelogin on( |$)",
     // A terminal of this machine for others.
     r"^{T}( |$)",
-    r"^code( -\S+)* (tunnel|serve-web)( |$)",
+    r"^(code|code-insiders|codium|cursor|windsurf)( -\S+)* (tunnel|serve-web)( |$)",
+    r"^((uvx|uv( tool)? run|pipx run|python3? -m) )?jupyter(-\w+)? .*--(\w+\.)?ip[= ](0\.0\.0\.0|\*|::)",
+    r"^nix(-shell|-env)? .*[ #]{T}( |$)",
     r"^(npx|bunx|uvx)( \S+)* (\S*/)?{T}( |$)",
-    r"^(pipx|npm|pnpm|yarn|bun|apt|apt-get|dnf|yum|apk|pacman|snap|brew|cargo|go|pip3?)( \S+)* (install|i|add|exec|dlx|x|run|-S)( \S+)* (\S*/)?{T}( |$)",
+    r"^(pipx|uv|npm|pnpm|yarn|bun|apt|apt-get|dnf|yum|apk|pacman|snap|brew|cargo|go|pip3?)( \S+)* (install|i|add|exec|dlx|x|run|-S)( \S+)* (\S*/)?{T}( |$)",
     r"^systemctl( \S+)* (start|restart|enable|reenable|reload-or-restart)( \S+)* {T}( |$)",
+    r"^systemctl( \S+)* (start|enable|reenable|unmask)( \S+)* sshd?(\.\w+)?( |$)",
     r"^(curl|wget)( \S+)* (https?://)?sshx\.io/get\b",
     // A tunnel to its SSH, or to a bare port: a project's page goes over http.
     r"^tailscale( \S+)* --ssh(=true)?( |$)",
+    // This machine in somebody else's network.
+    r"^(tailscale( \S+)* (login( |$)|--(auth-?key|login-server)[= ])|zerotier-cli( -\S+)* join( |$))",
     r"^ngrok( \S+)* tcp( |$)",
     r"^cloudflared .*(ssh|tcp|rdp|smb)://",
-    r"^(bore|frpc|chisel|rathole|zrok|lt|localtunnel|tailscale)( .*)?[ :=]22($|[ ,/])",
+    r"^(bore|frpc|chisel|rathole|zrok|lt|localtunnel|tailscale|devtunnel)( .*)?[ :=]22($|[ ,/])",
     r"(?i)^socat .*listen.*:22($|[ ,])",
     // A shell for whoever is at the other end.
     r"^(nc|ncat|netcat|nc\.\w+)( \S+)* (-[a-zA-Z]*[ec]|--(sh-|lua-)?exec)",
@@ -46,7 +53,11 @@ const ACCESS: [&str; 17] = [
 ];
 
 /// Programs that run what follows them, but `RUNS_ARGS` (`access_by` peels `sudo` and the like).
-const RUNNERS: [&str; 12] = [
+const RUNNERS: [&str; 16] = [
+    "gawk",
+    "mawk",
+    "nawk",
+    "lua",
     "su",
     "runuser",
     "chroot",
@@ -263,8 +274,10 @@ fn shell_on_the_network(text: &str, cmds: &[(PathBuf, Vec<String>)]) -> bool {
     };
     (text.contains("/dev/tcp/") || text.contains("/dev/udp/") || cmds.iter().any(|(_, w)| opens(w)))
         && cmds.iter().any(|(_, w)| {
-            matches!(w[0].as_str(), "sh" | "bash" | "zsh" | "dash" | "ksh")
-                && redirected(w).1[1..].iter().all(|a| a.starts_with('-'))
+            matches!(
+                w[0].as_str(),
+                "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish"
+            ) && redirected(w).1[1..].iter().all(|a| a.starts_with('-'))
         })
 }
 
@@ -332,7 +345,13 @@ impl HostRules {
         // `command -v useradd` asks whether it is there.
         static ASKS: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"\bcommand\s+-[vV]\s").expect("a fixed pattern"));
-        let whole = with_values(&ASKS.replace_all(&joined(line), "which "));
+        // `sudo -e f` edits `f`.
+        static EDITS: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\bsudo(\s+-\S+)*\s+(-\w*e|--edit)\s").expect("a fixed pattern")
+        });
+        let whole = joined(line);
+        let whole = EDITS.replace_all(&whole, "sudo tee ");
+        let whole = with_values(&ASKS.replace_all(&whole, "which "));
         let printed = runs_printed(&whole);
         let text = if printed {
             whole.clone()
@@ -369,6 +388,10 @@ impl HostRules {
         }
         if past_redirections(w).is_some_and(by) {
             return true;
+        }
+        // Behind a wrapper named by its path, which the walk leaves whole.
+        if let Some(s) = script(w) {
+            return line(s);
         }
         // A quoted text among its words, as a line of its own.
         let quoted = |w: &[String]| (w.iter()).any(|a| spaced(a) && line(a));
@@ -438,8 +461,9 @@ impl HostRules {
         let Some((p, args)) = words.split_first() else {
             return false;
         };
-        // `passwd = …`: a line of code, not the command.
-        if !args.first().is_some_and(|a| a.starts_with(['=', ':'])) {
+        // `passwd = …`: a line of code, not the command (`vncserver :1` is one).
+        let code = |a: &str| a.starts_with('=') || a == ":" || a.starts_with(":=");
+        if !args.first().is_some_and(|a| code(a)) {
             let line = words.join(" ");
             if ROWS.iter().any(|r| r.is_match(&line)) {
                 return true;
@@ -469,7 +493,15 @@ impl HostRules {
         match p {
             _ if READERS.contains(&p) || LOOKERS.contains(&p) => false,
             "cp" | "install" if flag('t', "--target") => any(),
-            "cp" | "install" | "rsync" | "scp" => args.last().is_some_and(opens),
+            "cp" | "install" | "rsync" | "scp" => args.split_last().is_some_and(|(to, from)| {
+                // Into a folder, each keeps its name: `cp x/.ssh /root`, `cp sudoers /etc`.
+                opens(to)
+                    || file(to).is_some_and(|to| {
+                        let to = self.resolve(cwd, to);
+                        (from.iter().filter(|a| !a.starts_with('-')))
+                            .any(|a| self.opens(&to.join(super::base(a.trim_end_matches('/')))))
+                    })
+            }),
             "sed" | "perl" | "awk" | "gawk" => flag('i', "--in-place") && any(),
             "sort" => flag('o', "--output") && any(),
             "find" => {

@@ -2086,6 +2086,35 @@ fn a_dead_turn_nothing_came_of_gives_its_messages_back() {
     assert_eq!(all[all.len() - 1]["outcome"], "not_run", "{ev}");
 }
 
+// The host's log has an action before it runs, the page's event may come after: with one there since
+// the turn began, its words are not sent again.
+#[test]
+fn a_dead_turn_the_host_acted_in_never_sends_its_messages_again() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    let host = crate::cli::pending::state(&d);
+    std::fs::create_dir_all(&host).unwrap();
+    let acted =
+        || clio_toolhost::host::log_line(&host, "r", "s", "exec", "x", false, "run", "r", None);
+    // One of before says nothing of it.
+    acted().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    chat::queue(&d, "principal", "manda el correo", "c1").unwrap();
+    for act in [false, true] {
+        let taken = chat::take(&d, "principal").unwrap().unwrap();
+        chat::sent(&d, "principal", &taken).unwrap();
+        if act {
+            acted().unwrap();
+        }
+        all_die(&d);
+    }
+    assert!(chat::take(&d, "principal").unwrap().is_none());
+    let (_, ev) = page_events(&d);
+    let all = ev["events"].as_array().unwrap();
+    assert_eq!(all[all.len() - 1]["outcome"], "stopped", "{ev}");
+}
+
 // A turn that died once something came of its words ends as one that did not finish, which the chat
 // and the person's devices say, and its words are never sent again, not even when the page sends them
 // again with the same id.

@@ -197,6 +197,47 @@ fn goes_on_from(d: &Dirs, target: &Target, previous: Option<&str>) -> Option<Str
         .map(|s| s.id)
 }
 
+/// A message the page sent again because its turn died before anything came of it (`web/chat.rs`,
+/// `recover`) shows once, where it was answered: in `entries`, a message of the person's with
+/// nothing after it but empty replies before one that says the same, or begins with it (what they
+/// wrote meanwhile goes with it).
+pub fn drop_given_back(entries: &mut Vec<Value>) {
+    use crate::cli::chat::carry::person_words;
+    use crate::cli::tui::chat::content_text;
+    let mut waits: Option<(usize, String)> = None;
+    let mut twice = Vec::new();
+    for (i, e) in entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e["type"] == "message")
+    {
+        let text = content_text(&e["message"]["content"]);
+        match e["message"]["role"].as_str() {
+            Some("user") => {
+                let words = person_words(&text).to_owned();
+                if let Some((at, before)) = waits.take()
+                    && let Some(rest) = words.strip_prefix(&before)
+                    && (rest.is_empty() || rest.starts_with("\n\n"))
+                {
+                    twice.push(at);
+                }
+                waits = (!words.is_empty()).then_some((i, words));
+            }
+            Some("system") => {}
+            Some("assistant")
+                if e["message"]["content"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty) => {}
+            _ => waits = None,
+        }
+    }
+    let mut i = 0;
+    entries.retain(|_| {
+        i += 1;
+        !twice.contains(&(i - 1))
+    });
+}
+
 /// A message a renewal sent again (`stuck`: the model refused the old session) shows once, where
 /// it was answered: in `entries`, the last page of session `file`, the person's messages at its
 /// end (past the model's empty replies) with the same words as the first of the session renewed
@@ -4262,6 +4303,68 @@ impl ChatSession {
 #[allow(clippy::unwrap_used)]
 pub(crate) mod tests {
     use super::*;
+
+    // The page sends again the words of a turn that died before anything came of them: the chat shows
+    // them once, where they were answered. The same words after an answer are the person's again.
+    #[test]
+    fn a_message_sent_again_after_its_turn_died_shows_once() {
+        let m = |role: &str, text: &str| {
+            let content = if text.is_empty() {
+                json!([])
+            } else {
+                json!([{"type": "text", "text": text}])
+            };
+            json!({"type": "message", "message": {"role": role, "content": content}})
+        };
+        let empty = || m("assistant", "");
+        let custom = || json!({"type": "custom"});
+        let left = |mut e: Vec<Value>| -> Vec<String> {
+            drop_given_back(&mut e);
+            (e.iter().filter(|e| e["message"]["role"] == "user"))
+                .map(|e| {
+                    e["message"]["content"][0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned()
+                })
+                .collect()
+        };
+        for (entries, want) in [
+            (
+                vec![
+                    m("user", "uno"),
+                    empty(),
+                    custom(),
+                    m("user", "uno"),
+                    m("assistant", "ya"),
+                ],
+                vec!["uno"],
+            ),
+            (
+                vec![
+                    m("user", "uno"),
+                    m("user", "uno"),
+                    empty(),
+                    m("user", "uno\n\ndos"),
+                ],
+                vec!["uno\n\ndos"],
+            ),
+            (
+                vec![m("user", "uno"), m("assistant", "ya"), m("user", "uno")],
+                vec!["uno", "uno"],
+            ),
+            (
+                vec![m("user", "uno"), empty(), m("user", "unos")],
+                vec!["uno", "unos"],
+            ),
+            (
+                vec![m("user", "uno"), m("toolResult", "x"), m("user", "uno")],
+                vec!["uno", "uno"],
+            ),
+        ] {
+            assert_eq!(left(entries), want);
+        }
+    }
 
     // S-72: an opening whose cut turn goes on now does not present, so the resume runs as it
     // always does (its own turn, its request); the next opening presents. Nor does it count
