@@ -1498,6 +1498,7 @@ mod tests {
             expires_ms: i64::MAX,
             state: State::Waiting,
             reason: None,
+            kinds: vec![],
             granted: None,
         };
         std::fs::create_dir_all(data.join("host/pending")).unwrap();

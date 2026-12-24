@@ -722,6 +722,7 @@ impl ToolHost {
             expires_ms: now + 24 * 3600 * 1000,
             state: State::Waiting,
             reason: reason.map(str::to_owned),
+            kinds: vec![],
             granted: None,
         };
         let content = match set_aside(&h.cfg.state, p) {

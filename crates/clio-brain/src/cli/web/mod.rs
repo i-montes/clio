@@ -30,6 +30,8 @@ mod tests_chat;
 #[cfg(test)]
 mod tests_config;
 #[cfg(test)]
+mod tests_learned;
+#[cfg(test)]
 mod tests_notes;
 #[cfg(test)]
 mod tests_parts;

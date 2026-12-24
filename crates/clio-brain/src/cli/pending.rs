@@ -1646,6 +1646,9 @@ fn approve_cmd_with(
             sanitize::multiline(&outcome_shown(&p))
         )
     );
+    if let Some(taught) = super::learned::after(dirs, &p, false) {
+        println!("{taught}");
+    }
     // The person's yes at a terminal, once it ran: a permission window opens, as from a box. An
     // MCP call closed as not run opens none, as in the chat.
     let ran = !pending::not_run(&p);

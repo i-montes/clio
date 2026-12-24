@@ -451,6 +451,15 @@ pub(crate) fn approved(d: &Dirs, p: &Pending) {
     }
 }
 
+/// The person's yes on the page ran `p`: what it taught (S-95), one line in the chat it came from.
+pub(crate) fn taught(d: &Dirs, p: &clio_toolhost::pending::Pending, always: bool) {
+    if let Some(line) = super::super::learned::after(d, p, always)
+        && let Some((key, _)) = person_channels::of_run(d, &p.run)
+    {
+        note(d, &key, &line);
+    }
+}
+
 /// The person answered `p` on the page (`yes`: it was done; else their no), S-94: what came of it
 /// waits for the conversation it was set aside in, for a turn Clio starts by herself (`tick`, or the
 /// terminal that holds it) or their next message, whichever is first; a no starts none. Nothing

@@ -902,6 +902,7 @@ fn under_bypass_a_launcher_line_that_names_clio_is_the_persons() {
             expires_ms: 1,
             state: State::Waiting,
             reason: reason.map(str::to_owned),
+            kinds: vec![],
             granted: None,
         };
         assert!(
@@ -1122,6 +1123,7 @@ fn a_lines_class_comes_from_all_its_commands() {
             expires_ms: 1,
             state: State::Waiting,
             reason: why.map(str::to_owned),
+            kinds: vec![],
             granted: None,
         };
         assert_eq!(grant::covers(&p), window, "a window and {line}");
@@ -1153,6 +1155,7 @@ fn a_lines_class_comes_from_all_its_commands() {
             expires_ms: 1,
             state: State::Waiting,
             reason: None,
+            kinds: vec![],
             granted: None,
         };
         assert!(grant::covers(&p), "{class}");

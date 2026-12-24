@@ -4240,14 +4240,21 @@ impl ChatSession {
             locked(&h.approved).push(line);
         }
         let what = pending::outcome_shown(&p);
-        Ok(if flagged {
+        let mut said = if flagged {
             crate::tr!(
                 "aprobado {id}: {what}\n(Clio no vio esta salida)",
                 "approved {id}: {what}\n(Clio was not shown this output)"
             )
         } else {
             crate::tr!("aprobado {id}: {what}", "approved {id}: {what}")
-        })
+        };
+        // S-95: the person's own yes may have been the one that taught its kind.
+        if by.is_none()
+            && let Some(taught) = crate::cli::learned::after(&h.dirs, &p, false)
+        {
+            said = format!("{said}\n{taught}");
+        }
+        Ok(said)
     }
 }
 

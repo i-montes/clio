@@ -817,6 +817,7 @@ fn strictness(c: Class) -> u8 {
         expires_ms: 0,
         state: crate::pending::State::Waiting,
         reason: None,
+        kinds: vec![],
         granted: None,
     };
     let window = if crate::grant::covers(&item) { 0 } else { 10 };
@@ -4609,6 +4610,7 @@ mod tests {
                 expires_ms: 1,
                 state: crate::pending::State::Waiting,
                 reason: r.machine_only(c).then(|| MACHINE.into()),
+                kinds: vec![],
                 granted: None,
             }));
         }

@@ -34,6 +34,7 @@ pub mod host;
 mod jobs;
 mod judge;
 mod late;
+pub mod learned;
 pub mod locks;
 pub mod manage;
 pub mod mcp;
