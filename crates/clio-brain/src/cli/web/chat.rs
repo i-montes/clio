@@ -718,7 +718,7 @@ pub(crate) fn sent(d: &Dirs, key: &str, t: &Taken) -> Res<()> {
 
 /// Whether anything came of turn `turn`, by the events: a word of Clio's, or a tool, which says so
 /// before it runs. One whose start is not there any more may have.
-fn answered(events: &std::path::Path, turn: u64) -> bool {
+fn anything_came(events: &std::path::Path, turn: u64) -> bool {
     let text = fs::read_to_string(events).unwrap_or_default();
     for l in text.lines().rev() {
         let Ok(v) = serde_json::from_str::<Value>(l) else {
@@ -746,7 +746,7 @@ fn recover(s: &mut State) {
     s.taken = alive;
     // The last one first: the first one's messages are left first.
     for Took { of: t, sent, .. } in dead.into_iter().rev() {
-        if sent && (t.queued.is_empty() || answered(&s.events, t.turn)) {
+        if sent && (t.queued.is_empty() || anything_came(&s.events, t.turn)) {
             s.died = 0;
             keep_note(s, cut_note());
             s.died_now = true;
