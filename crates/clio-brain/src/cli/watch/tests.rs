@@ -295,6 +295,19 @@ fn a_source_that_fails_is_left_alone_longer_and_told_once_after_a_day() {
     assert_eq!(log(1).1, "ok");
 }
 
+// Nothing is looked at from Friday's evening to Monday: a failure at each end is two, not a day of
+// them. A third one is told.
+#[test]
+fn two_failures_with_a_weekend_between_are_not_told() {
+    let (_t, d) = home("");
+    watching(&d);
+    let down = |_: &str| Err("no connection".to_owned().into());
+    let monday = WED + 3 * DAY_MS;
+    assert!(looked(&d, WED, down).1.is_empty());
+    assert!(looked(&d, monday, down).1.is_empty());
+    assert_eq!(looked(&d, monday + 10 * MIN_MS, down).1.len(), 1);
+}
+
 #[test]
 fn a_base_that_fails_does_not_silence_the_others_and_a_wait_asked_for_is_kept() {
     let (_t, d) = home("");

@@ -278,7 +278,11 @@ fn look(
     if !titles.is_empty() {
         tell(notion::news(&titles))?;
     }
-    let late = fail.is_some() && !s.told && s.failing_ms.is_some_and(|f| now - f >= DAY_MS);
+    // Three in a row at least: one failure on a Friday and one on Monday are no day of them.
+    let late = fail.is_some()
+        && !s.told
+        && s.fails >= 2
+        && s.failing_ms.is_some_and(|f| now - f >= DAY_MS);
     if late {
         tell(notion::unread())?;
     }
