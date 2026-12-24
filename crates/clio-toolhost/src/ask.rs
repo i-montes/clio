@@ -1221,6 +1221,10 @@ const FACTORY: &[(Class, &str)] = &[
         r"^(kubectl delete|terraform destroy|zfs destroy|apt(-get)? purge|gh repo delete)\b",
     ),
     (Delete, r"^apt(-get)? (remove|autoremove)\b.* --purge\b"),
+    (
+        Delete,
+        r"^(dpkg\b.* -P|zpool destroy|btrfs subvolume delete)\b",
+    ),
     (Delete, r"^userdel\b.* (-[a-zA-Z]*r[a-zA-Z]*|--remove)\b"),
     (
         Spend,
@@ -1489,6 +1493,7 @@ const COMPOSE: &[&str] = &[
 
 /// The options of `docker exec` that take a value.
 const EXEC: &[&str] = &[
+    "--index",
     "-e",
     "--env",
     "--env-file",
@@ -1638,9 +1643,24 @@ const SUDO_BESIDE: [&str; 14] = [
 
 /// The words that delete after `sudo` (`HostRules::sudo_deletes`), as a program or, for the
 /// options and `purge`, a package manager's or `find`'s; `mkfs.<type>` too.
-const DELETERS: [&str; 11] = [
-    "rm", "rmdir", "unlink", "shred", "wipefs", "truncate", "dropdb", "purge", "--purge",
-    "-delete", "mkfs",
+const DELETERS: [&str; 17] = [
+    "rm",
+    "rmdir",
+    "unlink",
+    "shred",
+    "wipefs",
+    "truncate",
+    "dropdb",
+    "purge",
+    "--purge",
+    "-delete",
+    "mkfs",
+    "blkdiscard",
+    "lvremove",
+    "vgremove",
+    "pvremove",
+    "--zap-all",
+    "destroy",
 ];
 
 /// Programs that reach outside the launcher by themselves: a daemon's socket (`docker`, which is
@@ -2701,7 +2721,10 @@ impl HostRules {
             words
                 .split(|c: char| !(c.is_alphanumeric() || "._/-".contains(c)))
                 .map(base)
-                .any(|w| DELETERS.contains(&w) || w.starts_with("mkfs."))
+                .any(|w| {
+                    // `rsync`'s `--delete`, `--delete-after`…, and `sfdisk`'s.
+                    DELETERS.contains(&w) || w.starts_with("mkfs.") || w.starts_with("--delete")
+                })
         };
         let cmds = split(&text);
         // `sudo -s`, `sudo -i` and `sudo su` are root's shell.
@@ -3057,9 +3080,14 @@ fn normalize(words: &[String], out: &mut Vec<Vec<String>>) {
         [d, _] if d == "docker-compose" => drop_options(&mut w, 1, COMPOSE),
         _ => {}
     }
-    // `docker exec [options] CONTAINER COMMAND…`: the command is classified too.
-    if w.len() > 2 && matches!(w[0].as_str(), "docker" | "podman") && w[1] == "exec" {
-        let mut i = 2;
+    // `docker exec [options] CONTAINER COMMAND…`: the command is classified too, and compose's.
+    let word = |i: usize| w.get(i).map_or("", String::as_str);
+    let exec = match (word(0), word(1), word(2)) {
+        ("docker" | "podman" | "docker-compose", "exec", _) => Some(2),
+        ("docker" | "podman", "compose", "exec") => Some(3),
+        _ => None,
+    };
+    if let Some(mut i) = exec {
         while let Some(o) = w.get(i).filter(|o| o.starts_with('-')) {
             i += if takes_value(o, EXEC) { 2 } else { 1 };
         }
@@ -5350,6 +5378,15 @@ mod tests {
             "sudo dd if=/dev/zero of=/dev/sdb",
             "sudo truncate -s 0 /x",
             "sudo docker volume rm x",
+            "sudo -p x docker volume rm x",
+            "sudo -p '' rm -rf /x",
+            "sudo rsync -a --delete /tmp/empty/ /var/lib/x/",
+            "sudo blkdiscard /dev/sdb",
+            "sudo sgdisk --zap-all /dev/sdb",
+            "sudo lvremove -f vg/data",
+            "sudo zpool destroy tank",
+            "sudo btrfs subvolume delete /data",
+            "sudo dpkg -P x",
             "sudo mv x.bak /y",
             "sudo userdel -r x",
             "sudo $X /x",
@@ -5374,6 +5411,7 @@ mod tests {
             "sudo docker run --rm alpine ls",
             "sudo apt install -y nginx",
             "sudo cp a b",
+            "sudo rsync -a a/ b/",
             "sudo -l",
             "sudo \"$HOME/x.sh\"",
             "sudo tee /etc/x",

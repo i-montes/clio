@@ -10,7 +10,7 @@ use clio_toolhost::ask::{Class, HostRules, SUDO_DELETES};
 use clio_toolhost::pending::{self, State};
 use clio_toolhost::{
     Config, Found, HostCfg, JailMode, Judging, MemoryItem, MemoryPort, ProposalDraft, Proposed,
-    ROUND_REACHES, Request, Response, SUSPECT_REASON, TextVerdict, ToolHost, grant,
+    Request, Response, SUSPECT_REASON, TextVerdict, ToolHost, grant,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -112,13 +112,19 @@ fn ran(e: &Env, command: &str) {
     );
 }
 
-/// `command` waits for the person, as `class` and for `reason`, and nothing ran.
+/// `command` waits for the person, as `class` and for `reason`, and nothing ran. Under `Bwrap` a line
+/// that surely runs `sudo` is refused at once, since no yes would make it work (`tests/away.rs`): in
+/// a shell's text it is not sure, and it waits as it does where `sudo` works.
 fn waits(e: &Env, command: &str, class: Class, reason: &str) -> pending::Pending {
+    let command = &match command.strip_prefix("sudo") {
+        Some(_) => format!("bash -c '{command}'"),
+        None => command.to_owned(),
+    };
     let r = exec(e, command);
     assert!(!r.ok && r.decision.rule == "host/aside", "{command}: {r:?}");
     let p = pending::list(&e.state)
         .into_iter()
-        .find(|p| p.what == command)
+        .find(|p| p.what == *command)
         .unwrap();
     assert_eq!(p.state, State::Waiting, "{command}");
     assert_eq!((p.class, p.reason.as_deref()), (class, Some(reason)));
@@ -261,8 +267,8 @@ fn only_the_brain_says_a_turn_was_asked_for() {
     }
 }
 
-// S-81 S-71 S-67: a round gains nothing (any `sudo` waits), nor does a review, and a conversation
-// the judge flagged asks before any.
+// S-81 S-71 S-67: a round gains nothing (any `sudo` is refused), nor does a review, and a
+// conversation the judge flagged asks before any.
 #[test]
 fn a_round_a_review_and_a_flagged_conversation_gain_nothing() {
     let Some(e) = env(|c| c.unattended = true) else {
@@ -270,8 +276,9 @@ fn a_round_a_review_and_a_flagged_conversation_gain_nothing() {
     };
     assert!(!e.h.ordered("s"));
     for c in ["sudo -n du /var", "sudo -n true"] {
-        waits(&e, c, Class::Send, ROUND_REACHES);
+        assert_eq!(exec(&e, c).decision.rule, "round/read-only", "{c}");
     }
+    assert!(pending::list(&e.state).is_empty());
     let Some(e) = env(|c| c.review = true) else {
         return;
     };

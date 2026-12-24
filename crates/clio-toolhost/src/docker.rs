@@ -529,7 +529,7 @@ pub(crate) fn read(w: &[&str]) -> Asks {
         ("" | "builder" | "buildx" | "image", "build" | "b") => a.build(args),
         ("" | "image" | "plugin", "push") => (a.class, a.unknown) = (Some(Class::Send), true),
         ("volume", "create") => a.volume_create(args),
-        ("volume", "rm" | "remove" | "prune") | ("system", "prune") => {
+        ("volume", "rm" | "remove" | "prune") | ("system", "prune" | "reset") => {
             a.class = Some(Class::Delete);
         }
         ("" | "builder" | "container" | "image", v) if PLAIN.contains(&v) => {}

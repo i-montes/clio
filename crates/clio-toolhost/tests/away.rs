@@ -410,7 +410,7 @@ const REACHING: [&str; 8] = [
 /// What the person's yes would not make work under `bwrap`: `sudo`, and this machine's Docker on
 /// a line that is not its own, its socket hidden.
 const IN_VAIN: [&str; 6] = [
-    "sudo -n du /x",
+    "sudo -n cat /x",
     "sudo rm -r /x",
     "cd proj && sudo -n true; echo $?",
     "docker restart x; echo done",

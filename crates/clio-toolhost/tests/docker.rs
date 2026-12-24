@@ -114,11 +114,6 @@ fn env(client: &str, tweak: impl FnOnce(&mut Config)) -> Option<Env> {
     })
 }
 
-/// A turn of the page, which nobody watches (`--away`), that the person asked for.
-fn page(c: &mut Config) {
-    c.away = true;
-}
-
 fn call(e: &Env, tool: &str, args: Value) -> Response {
     e.host.handle(Request {
         id: "i".into(),
@@ -223,11 +218,12 @@ fn project(e: &Env, more: Value) {
 }
 
 // S-75 S-81: in a turn the person asked for, on the page or at the terminal, Docker on this
-// machine runs with no question; what deletes a volume, publishes, or names another machine's
-// daemon waits, under bypass too when nobody is at the chat; a volume, with a reason of its own.
+// machine runs with no question, and what deletes a volume waits, with a reason of its own. What
+// publishes, or names another machine's daemon, is a send: in a turn that goes on with theirs it
+// waits, under bypass too.
 #[test]
 fn what_the_person_asked_of_docker_runs_and_volumes_and_other_machines_wait() {
-    let Some(e) = env(CLIENT, page) else { return };
+    let Some(e) = env(CLIENT, |_| {}) else { return };
     grant::bypass_on(&e.state).unwrap();
     project(
         &e,
@@ -273,6 +269,10 @@ fn what_the_person_asked_of_docker_runs_and_volumes_and_other_machines_wait() {
             "{c}"
         );
     }
+    // One of Clio's own that goes on with theirs: what sends waits.
+    let on = json!({"token": TOKEN, "on": true, "ordered": true});
+    assert!(call(&e, "own_turn", on).ok && e.host.ordered("s"));
+    ran(&e, "docker compose restart web");
     for c in [
         "docker push me/app",
         "docker image push me/app",
@@ -301,7 +301,7 @@ fn what_the_person_asked_of_docker_runs_and_volumes_and_other_machines_wait() {
 // it asks waits, `inspect` too (it shows the variables, with their keys).
 #[test]
 fn clios_own_turn_only_looks_at_docker() {
-    let Some(e) = env(CLIENT, page) else { return };
+    let Some(e) = env(CLIENT, |_| {}) else { return };
     project(&e, json!({}));
     assert!(e.host.ordered("s"));
     own_turn(&e, true);
@@ -330,13 +330,13 @@ fn clios_own_turn_only_looks_at_docker() {
     ran(&e, "docker restart app");
 }
 
-// S-75 S-81: no container opens the machine: refused at once, with nothing left waiting, on the
-// page, at the terminal under bypass, in a turn of Clio's own, in a subagent and in a longer line.
+// S-75 S-81: no container opens the machine: refused at once, with nothing left waiting, with nobody
+// at the chat, for the person under bypass, in a turn of Clio's own, in a subagent and in a longer line.
 #[test]
 fn no_container_opens_the_machine_whoever_asks() {
     for (who, tweak) in [
-        ("the page", page as fn(&mut Config)),
-        ("the terminal", |_| {}),
+        ("nobody", (|c| c.away = true) as fn(&mut Config)),
+        ("the person", |_| {}),
         ("a subagent", |c| {
             c.child = Some(clio_toolhost::subagent::Child::Write);
         }),
@@ -407,7 +407,7 @@ fn no_container_opens_the_machine_whoever_asks() {
             assert_ne!(r.decision.rule, "access/refused", "{who}: {r:?}");
         }
     }
-    let Some(e) = env(CLIENT, page) else { return };
+    let Some(e) = env(CLIENT, |_| {}) else { return };
     own_turn(&e, true);
     refused(&e, "docker run -v /:/h app");
 }
@@ -416,7 +416,7 @@ fn no_container_opens_the_machine_whoever_asks() {
 // container that was already there, as Docker describes it.
 #[test]
 fn a_project_and_a_container_are_looked_at_as_docker_resolves_them() {
-    let Some(e) = env(CLIENT, page) else { return };
+    let Some(e) = env(CLIENT, |_| {}) else { return };
     let bind = |source: &str, ro: bool| json!({"volumes": [{"type": "bind", "source": source, "target": "/h", "read_only": ro}]});
     let gh = e.home.join(".config/gh");
     for more in [
@@ -522,7 +522,7 @@ fn a_project_and_a_container_are_looked_at_as_docker_resolves_them() {
 // again when it runs, and stays waiting when it now opens the machine.
 #[test]
 fn a_yes_does_not_open_what_changed_while_it_waited() {
-    let Some(e) = env(CLIENT, page) else { return };
+    let Some(e) = env(CLIENT, |_| {}) else { return };
     project(&e, json!({}));
     let p = waits(&e, "docker compose up -d -V");
     project(&e, json!({"privileged": true}));
