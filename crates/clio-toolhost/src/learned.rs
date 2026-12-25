@@ -490,11 +490,14 @@ fn remote(dir: &Path, home: &Path, name: &str) -> Option<String> {
             "push.recursesubmodules",
             "submodule.recurse",
         ];
-        // The person's own configuration is read-only to commands (S-76); a repository's is not.
+        // The person's own configuration is read-only to commands (S-76); a repository's is not
+        // (`local`, `worktree`, and what it includes). `unknown`: what Apple's git brings with it
+        // (its `credential.helper`), a file of the system's.
         let theirs = ["http.", "credential.", "core.askpass", "protocol."];
         let of_remote = ["proxy", "vcs", "receivepack", "mirror"];
         if any.iter().any(|k| set.starts_with(k))
-            || (!matches!(scope, "system" | "global") && theirs.iter().any(|k| set.starts_with(k)))
+            || (!matches!(scope, "system" | "global" | "unknown")
+                && theirs.iter().any(|k| set.starts_with(k)))
             || set
                 .strip_prefix(&own)
                 .is_some_and(|k| of_remote.iter().any(|o| k.starts_with(o)))
