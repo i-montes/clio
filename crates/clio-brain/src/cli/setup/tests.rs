@@ -3858,6 +3858,70 @@ fn the_migration_runs_once() {
     assert_eq!(mode_in(&d, "gmail", "search_threads"), Mode::Ask);
 }
 
+/// Catalog package `entry` installed by hand as `name`, its tarball `integrity`: another
+/// description, so not the catalog's own install.
+fn by_hand_server(
+    d: &Dirs,
+    entry: &str,
+    name: &str,
+    integrity: &str,
+    tools: &[(&str, Mode, bool)],
+) {
+    use clio_toolhost::mcp as m;
+    installed_server(d, entry, name, tools);
+    let root = crate::cli::mcp_servers::root(d);
+    let mut mf = m::current_manifest(&root, name).unwrap();
+    mf.description = "Added by hand, for the tests.".into();
+    write(
+        &root.join(format!("versions/{name}/1/mcp.json")),
+        m::compose(&mf).as_bytes(),
+    );
+    let _l = m::lock_root(&root).unwrap();
+    let mut st = m::load_state(&root, name).unwrap();
+    st.integrity = integrity.into();
+    m::save_state(&root, &st).unwrap();
+}
+
+// S-84: a catalog package installed by hand gets, once, the catalog's list of what reads: only
+// what asks and the list names goes free, never a tool that writes or one that changed; what the
+// person sets back to ask stays so. A server with another tarball, and one the catalog itself
+// installed (it had the list then: an ask there is the person's), are left as they are.
+#[test]
+fn what_reads_in_a_package_installed_by_hand_goes_free_once() {
+    let (_t, d) = caps_setup("{}");
+    let e = clio_toolhost::catalog::entry("notion-local").unwrap();
+    let tools = [
+        ("API-post-search", Mode::Ask, false),
+        ("API-retrieve-a-page", Mode::Ask, true),
+        ("API-patch-page", Mode::Ask, false),
+    ];
+    by_hand_server(&d, "notion-local", "notas", &e.integrity, &tools);
+    by_hand_server(&d, "notion-local", "otras", "sha512-other", &tools);
+    let search = [("tavily_search", Mode::Ask, false)];
+    installed_server(&d, "tavily", "tavily", &search);
+    super::steps::by_hand_free(&d).unwrap();
+    let modes = |name: &str| modes_of(&d, name).into_iter().map(|(_, m)| m);
+    assert!(modes("notas").eq([Mode::Free, Mode::Ask, Mode::Ask]));
+    assert!(modes("otras").all(|m| m == Mode::Ask));
+    assert_eq!(mode_in(&d, "tavily", "tavily_search"), Mode::Ask);
+    crate::cli::mcp_servers::set_mode(&d, "notas", "API-post-search", Mode::Ask).unwrap();
+    super::steps::by_hand_free(&d).unwrap();
+    assert_eq!(mode_in(&d, "notas", "API-post-search"), Mode::Ask, "once");
+}
+
+// S-84: `clio update` runs it, though the first migration ran long ago.
+#[test]
+fn an_update_frees_what_reads_in_a_package_installed_by_hand() {
+    let (t, d) = caps_setup("{}");
+    super::steps::connectors_free(&d).unwrap();
+    let e = clio_toolhost::catalog::entry("notion-local").unwrap();
+    let tools = [("API-post-search", Mode::Ask, false)];
+    by_hand_server(&d, "notion-local", "notas", &e.integrity, &tools);
+    let mut ui = FakeUi::default();
+    run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui).all(&[Step::Doctor]);
+    assert_eq!(mode_in(&d, "notas", "API-post-search"), Mode::Free);
+}
+
 // S-84: a stored 8 hours becomes 2, and only an 8: another value is the person's, 0 stays off,
 // and a config without the key follows the new default.
 #[test]

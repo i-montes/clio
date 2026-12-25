@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use clio_brain::control::Stop;
 use clio_brain::pi::launch::valid_id;
-use clio_brain::pi::preprompt::{NEWS_ASK, NOTE_ASK, RESUME_ASK, WAKE_ASK};
+use clio_brain::pi::preprompt::{NEWS_ASK, NOTE_ASK, RESUME_ASK, WAKE_ASK, is_nothing};
 use clio_brain::pi::rpc::{Cancel, ContextUsage, Event, RunSummary};
 use clio_toolhost::grant;
 use clio_toolhost::wakes::{self, Wake, WakeState};
@@ -49,7 +49,9 @@ use super::services::{self, Notice};
 use super::tui::{onward, sanitize, todo};
 use super::words::pick;
 use super::{Res, io_err, mkdir_private, now_ms, round, turn_mark, write_private};
+use crate::tr;
 
+pub(crate) mod doors;
 pub(crate) mod initiative;
 
 /// Runs kept in the record.
@@ -62,6 +64,7 @@ const LOOK: Duration = Duration::from_secs(1);
 const FIRST_MAX: usize = 120;
 const RUNNING: &str = "running.json";
 const MACHINE_LOCK: &str = "away.lock";
+const EXPIRED_LOCK: &str = "expired.lock";
 const OFF: &str = "off";
 const LOG: &str = "log.json";
 const NOTICES: &str = "notices.json";
@@ -73,9 +76,8 @@ pub const PERSON_WANTS: &str = "person.wants";
 const AWAY_STOP: &str = "away.stop";
 /// In a run folder: the page's stop (`cut`), which cuts the turn at once.
 const CUT: &str = "away.cut";
-/// The only words of the desktop notice (in Spanish too where it is sent): fixed, nothing of the
-/// conversation.
-const WAITS: &str = "Clio: decisions wait for you";
+/// The person's turn that ended with not a word for them.
+const NO_WORDS: &str = "she ended with no words";
 
 /// `AwayWhy::Read`, as `running.json` names it.
 pub(crate) const READ: &str = "read";
@@ -159,6 +161,15 @@ pub enum Outcome {
 }
 
 impl Outcome {
+    /// It was cut, and not by the person: what it was doing is not done.
+    pub(crate) fn unfinished(&self) -> bool {
+        match self {
+            Self::Stopped(why) => !by_person(why),
+            Self::Failed(_) => true,
+            _ => false,
+        }
+    }
+
     fn said(&self) -> String {
         match self {
             Self::Done => "done".into(),
@@ -232,6 +243,9 @@ struct Ctx<'a> {
     /// The page's turn: keeps that its words go to the model now, right before they do; whether
     /// they may.
     sending: Option<&'a dyn Fn() -> bool>,
+    /// The page's turn starts from the person's yes alone (`web::chat::Taken::after_yes`, S-94): it
+    /// goes on with what they asked for, and it is Clio's own, so what it sends or spends waits.
+    after_yes: bool,
 }
 
 /// What the page's turn does at each turn's end (`Ctx::turned`).
@@ -388,6 +402,19 @@ pub(crate) fn hers(reason: &str) -> bool {
         .any(|r| reason.starts_with(r))
 }
 
+/// Whether the person is who stopped it: from the page, with `clio away stop`, or in the terminal
+/// (`you_stopped`).
+fn by_person(reason: &str) -> bool {
+    ["you stopped", "detuviste"]
+        .iter()
+        .any(|w| reason.starts_with(w))
+}
+
+/// The person stopped the turn, as they are told it.
+pub(crate) fn you_stopped() -> &'static str {
+    pick("detuviste el turno", "you stopped the turn")
+}
+
 /// Whether Clio may go on by herself in conversation `run` now, or why not.
 pub fn ready(d: &Dirs, run: &str) -> Result<(), String> {
     ready_for(d, run, false)
@@ -467,6 +494,9 @@ fn push_told(d: &Dirs, text: &str, seen: bool) {
         eprintln!("clio away: a notice was lost: {e}");
     }
 }
+
+/// How the reason of a turn whose session did not start begins.
+pub(crate) const NOT_OPEN: &str = "it did not open";
 
 /// It did not run, and why: told once per conversation and reason.
 fn not_run(d: &Dirs, run: &str, why: &AwayWhy, reason: &str) -> Outcome {
@@ -642,16 +672,169 @@ pub(crate) fn notifier() -> Option<PathBuf> {
     Some(notify_path()).filter(|p| p.is_file())
 }
 
-fn notify(d: &Dirs, run: &str, prog: Option<&Path>, words: &'static str) {
-    let web = d.data.join("web");
-    let key = key_of(d, run);
-    if clio_toolhost::notify::on_page(&web, &key) {
+/// Channel `key`'s name in a notice; empty for `principal`, whose notices are Clio's own.
+fn place_name(d: &Dirs, key: &str) -> String {
+    clio_toolhost::channels::get(&super::channels::dir(d), key)
+        .filter(|c| c.key != clio_toolhost::channels::MAIN)
+        .map_or_else(String::new, |c| {
+            clio_brain::pi::round::cap(&sanitize::line(&c.name), 40)
+        })
+}
+
+/// What the person is told of a turn in channel `place` (`place_name`) that did not finish: never
+/// why, which is in the record.
+fn cut_words(place: &str) -> String {
+    match place {
+        "" => tr!(
+            "No pude terminar lo que me pediste. Escríbeme «sigue» y lo retomo",
+            "I could not finish what you asked. Write me «go on» and I take it up again"
+        ),
+        name => tr!(
+            "No pude terminar lo de {name}. Escríbeme «sigue» y lo retomo",
+            "I could not finish what I had in {name}. Write me «go on» and I take it up again"
+        ),
+    }
+}
+
+/// `cut_words` of channel `key`.
+pub(crate) fn cut_notice(d: &Dirs, key: &str) -> String {
+    cut_words(&place_name(d, key))
+}
+
+/// The one notice of a turn that ended, if any (S-83): the person's yes is missing (`kinds`, fixed
+/// words), it did not finish, or the first line of what Clio said (`first`). None when she notified
+/// them herself in it (`told`), when they stopped it or took the conversation, for the summary, which
+/// has its own, and for a turn of hers (`words`: it did not carry the person's) that says there is
+/// `nothing` for them.
+fn turn_notice(
+    place: &str,
+    (why, words): (&AwayWhy, bool),
+    outcome: &Outcome,
+    kinds: &[&str],
+    first: &str,
+    told: bool,
+) -> Option<String> {
+    let ended = matches!(outcome, Outcome::Done | Outcome::Left(_)) || outcome.unfinished();
+    if told || !ended || *why == AwayWhy::Brief {
+        return None;
+    }
+    if !kinds.is_empty() {
+        let what = super::pending::kinds_line(kinds);
+        return Some(match place {
+            "" => tr!("Falta tu sí: {what}", "Your yes is missing: {what}"),
+            name => tr!(
+                "Falta tu sí en {name}: {what}",
+                "Your yes is missing in {name}: {what}"
+            ),
+        });
+    }
+    // What the person asked for: their words, or a turn that goes on with them.
+    let theirs = matches!(why, AwayWhy::Web | AwayWhy::Resume | AwayWhy::Wake(_));
+    if outcome.unfinished() && theirs {
+        return Some(cut_words(place));
+    }
+    (!first.is_empty() && (words || !is_nothing(first))).then(|| first.to_owned())
+}
+
+/// The first line of Clio's Markdown `text`, in plain words.
+fn plain_line(text: &str) -> String {
+    use pulldown_cmark::{Event as Md, Options, Parser, TagEnd as T};
+    let mut line = String::new();
+    for e in Parser::new_ext(text, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH) {
+        match e {
+            Md::Text(t) | Md::Code(t) => line.push_str(&t),
+            Md::End(T::TableCell) => line.push(' '),
+            // A mark inside the line: it goes on.
+            Md::End(T::Emphasis | T::Strong | T::Strikethrough | T::Link | T::Image) => {}
+            Md::SoftBreak | Md::HardBreak | Md::End(_) if !line.trim().is_empty() => break,
+            _ => {}
+        }
+    }
+    // A block of code comes whole.
+    line.trim().lines().next().unwrap_or_default().to_owned()
+}
+
+/// What a notice says of Clio's `text` in conversation `run`: its first line, plain and with nothing
+/// secret (`notify` cuts it). Fixed words in a conversation the judge marked, where the model may have
+/// been told what to write, and when the vault cannot clean it.
+fn first_told(d: &Dirs, run: &str, text: &str) -> String {
+    let line = plain_line(text);
+    if line.is_empty() || is_nothing(&line) {
+        return line;
+    }
+    let m = super::pending::marks_of(d, run);
+    let marked = m.suspect || m.silent || m.late;
+    let clean = (!marked).then(|| no_secret(d, &line)).flatten();
+    clean.unwrap_or_else(|| {
+        pick(
+            "Te respondí: ábrelo para leerlo",
+            "I answered you: open it to read it",
+        )
+        .to_owned()
+    })
+}
+
+/// `text` cleaned as what the model notifies is; `None`: the vault, which knows its secrets, cannot
+/// say.
+fn no_secret(d: &Dirs, text: &str) -> Option<String> {
+    use super::vault;
+    let t = super::debug::scrubber(d).scrub(&clio_toolhost::sanitize(text));
+    if vault::state(d) == vault::State::Missing {
+        return Some(t);
+    }
+    clio_vault::VaultClient::new(&vault::gateway_socket(d).ok()?)
+        .with_timeout(Duration::from_secs(2))
+        .scrub(&t)
+        .ok()
+}
+
+/// Tells the person `words`, shaped as what the model notifies is, about channel `key`: on the page,
+/// which sends it to their devices when it is not looked at, or on the desktop when they write from
+/// the terminal. In a channel they never wrote in, where they write in `principal`.
+fn notify(d: &Dirs, key: &str, prog: Option<&Path>, words: &str) {
+    use clio_toolhost::notify as to;
+    let (web, words) = (d.data.join("web"), to::shape(words));
+    let at = if super::web::chat::said_in(d, key).1 == 0 {
+        clio_toolhost::channels::MAIN
+    } else {
+        key
+    };
+    if to::on_page(&web, at) {
         // Best effort too: the page shows what waits anyway.
-        let _ = clio_toolhost::notify::leave(&web, &key, words);
+        let _ = to::leave(&web, key, &words);
     } else if let Some(p) = prog {
         // Best effort: a desktop that does not show it loses nothing (the notice is kept). Through
         // the tool host's sender: the same command line, the same limit of 3 s.
-        let _ = clio_toolhost::notify::show(p, &notify_env(), words);
+        let _ = to::show(p, &notify_env(), &words);
+    }
+}
+
+/// Says once, in the channel each came from, what waited past its time with no answer (A5): one
+/// line a channel in its chat, and in the terminal's next one for who writes there. `run-due` and the
+/// page both look; each item is one of theirs alone (`take_expired`).
+pub(crate) fn tell_expired(d: &Dirs, now_ms: i64) {
+    use clio_toolhost::channels;
+    let root = root(d);
+    // One look at a time, so what ran out together is one line: another's tells it all.
+    let one = mkdir_private(&root).and_then(|()| try_lock(&root.join(EXPIRED_LOCK)));
+    let Ok(Some(_one)) = one else { return };
+    let mut by = BTreeMap::<String, Vec<&'static str>>::new();
+    for p in clio_toolhost::pending::take_expired(&super::pending::state(d), now_ms) {
+        let key = Some(key_of(d, &p.run))
+            .filter(|k| channels::get(&super::channels::dir(d), k).is_some())
+            .unwrap_or_else(|| channels::MAIN.into());
+        by.entry(key)
+            .or_default()
+            .push(super::pending::kind_words(&p));
+    }
+    for (key, kinds) in by {
+        let text = tr!(
+            "Se venció lo que esperaba tu sí: {}. Si todavía lo quieres, dímelo",
+            "What waited for your yes ran out of time: {}. If you still want it, tell me",
+            super::pending::kinds_line(&kinds)
+        );
+        super::web::chat::note(d, &key, &text);
+        push_told(d, &text, told_on_page(d, &key, None));
     }
 }
 
@@ -728,6 +911,7 @@ pub fn run(
             turned: None,
             acted: None,
             sending: None,
+            after_yes: false,
         },
     )
 }
@@ -785,8 +969,11 @@ fn run_with(
     let clean = || clean(&root, &dir);
     // What a run that a crash or `RuntimeMaxSec` ended left behind asks nothing of this one.
     clean();
+    doors::sweep(d, c.notify.as_deref());
     let (at_ms, began) = (now_ms(), Instant::now());
     works(&root, run, why, at_ms)?;
+    let key = key_of(d, run);
+    let read = super::web::chat::is_read(d, &key);
     let s = match (c.open)() {
         Ok(s) => s,
         Err(e) => {
@@ -798,9 +985,12 @@ fn run_with(
             if e == PI_GONE && data.is_some() {
                 return Ok(Outcome::Gone);
             }
-            return Ok(not_run(d, run, why, &format!("it did not open: {e}")));
+            return Ok(not_run(d, run, why, &format!("{NOT_OPEN}: {e}")));
         }
     };
+    let waited: Vec<String> = s.waiting().into_iter().map(|p| p.id).collect();
+    // Dropped however this ends, once the session is shut: what changed meanwhile is told (S-96).
+    let _doors = doors::watch(d, run, c.notify.as_deref());
     // A resume goes on only with the mark of a turn a restart cut, still there: another resume or
     // a chat that went on in the gap since `run-due` counted it has handled it (no turn, no notice).
     if data.is_none()
@@ -839,9 +1029,9 @@ fn run_with(
             .then(|| turn_mark::read(&dir).and_then(|m| m.chain))
             .flatten()
     });
-    // The page's turn is the person's, as one they type in the chat.
+    // The page's turn is the person's, as one they type in the chat; not the one their yes starts.
     let web = *why == AwayWhy::Web;
-    if web {
+    if web && !c.after_yes {
         s.own_turn(false);
     } else if !onward::own_turn(&*s, chain) {
         s.shutdown();
@@ -888,9 +1078,12 @@ fn run_with(
     }
     // Only now: a reason it still did not run for is told once, not at each try.
     let _ = with_json::<BTreeMap<String, String>, _>(&root, BLOCKED, |b| b.remove(run));
-    let waiting = s.waiting().len();
+    let waits = s.waiting();
+    let waiting = waits.len();
+    let theirs = !words.trim().is_empty();
     let outcome = match outcome {
         Outcome::Done if waiting > 0 => Outcome::Left(waiting),
+        Outcome::Done if theirs && last.trim().is_empty() => Outcome::Failed(NO_WORDS.into()),
         o => o,
     };
     // Before the session lock goes (`shutdown`): a chat that opens then finds nothing of this run
@@ -910,8 +1103,16 @@ fn run_with(
         first_line: first.clone(),
     };
     let logged = keep(d, rec);
+    let told = notified(d, run, at_ms);
+    // Her turn had nothing for the person: no word of it, no notice, and the channel is as read as it
+    // was. What failed, what she notified and what waits for them since are told all the same.
+    let nothing = !web && is_nothing(&last);
+    let quiet = nothing
+        && matches!(outcome, Outcome::Done | Outcome::Left(_))
+        && told.is_empty()
+        && waits.iter().all(|p| waited.contains(&p.id));
     let mut text = format!("Clio went on by herself ({})", why.label());
-    if !first.is_empty() {
+    if !first.is_empty() && !nothing {
         text = format!("{text}: {first}");
     }
     match &outcome {
@@ -920,28 +1121,49 @@ fn run_with(
         Outcome::Yielded => text.push_str(STOPPED_FOR_YOU),
         _ => {}
     }
-    let told = notified(d, run, at_ms);
     if !told.is_empty() {
         text.push_str(&format!(" · she notified you: «{}»", told.join("», «")));
     }
     if waiting > 0 {
         text.push_str(&format!(" · {waiting} decisions wait for you"));
-        // The summary's own notice says it all at once.
-        if *why != AwayWhy::Brief {
-            notify(
-                d,
-                run,
-                c.notify.as_deref(),
-                super::words::pick("Clio: hay decisiones que te esperan", WAITS),
-            );
-        }
+    }
+    // Set aside now: what waited before was told by the turn that left it.
+    let kinds: Vec<_> = (waits.iter())
+        .filter(|p| p.created_ms >= at_ms)
+        .map(super::pending::kind_words)
+        .collect();
+    // Nothing of it began (a signal came first): what it carried waits for its next turn. The page's
+    // may also go again in a new session: `web` says what came of it.
+    let again =
+        turns == 0 || web && matches!(&outcome, Outcome::Failed(e) if super::chat::local::stuck(e));
+    if !again
+        && let Some(t) = turn_notice(
+            &place_name(d, &key),
+            (why, theirs),
+            &outcome,
+            &kinds,
+            &first_told(d, run, &last),
+            !told.is_empty(),
+        )
+    {
+        notify(d, &key, c.notify.as_deref(), &t);
+    }
+    // The page's own turns, and those Clio begins, end with their events (`chat::ended`).
+    if turns > 0
+        && outcome.unfinished()
+        && matches!(why, AwayWhy::Resume | AwayWhy::Wake(_) | AwayWhy::News)
+    {
+        super::web::chat::note(d, &key, super::web::chat::cut_note());
     }
     // The page's turn is on the page: no notice for the next chat.
-    if !web {
+    if !web && !quiet {
         push(d, &text);
     }
     clean();
     s.shutdown();
+    if quiet && read {
+        super::web::chat::mark_read(d, &key);
+    }
     logged?;
     Ok(outcome)
 }
@@ -1027,8 +1249,10 @@ fn go(
         if let Some(f) = c.turned {
             f(s);
         }
+        // `nothing` after words of hers takes none of them back.
         if let Ok(sum) = &t.ran
             && !sum.text.trim().is_empty()
+            && (last.is_empty() || !is_nothing(&sum.text))
         {
             last.clone_from(&sum.text);
         }
@@ -1919,6 +2143,10 @@ pub fn chat_news(
 /// that are due, then the round's news, then the turns she begins herself, never two runs in one
 /// pass.
 pub fn due(d: &Dirs, systemd_run: Option<&Path>, exe: &Path, now_ms: i64) -> Vec<String> {
+    // Before the summary of the day, which counts it.
+    tell_expired(d, now_ms);
+    // Before any run of this pass: what a turn that was cut left to compare (S-96).
+    doors::sweep(d, notifier().as_deref());
     let mut out = due_with(d, systemd_run, exe, now_ms, &|run| ready(d, run));
     // Each line so far is a run this pass started, or tried to: her own turns wait for the next.
     if let Some(tool) = systemd_run.filter(|_| out.is_empty()) {
@@ -2443,7 +2671,8 @@ fn went_on(d: &Dirs, key: &str, old: &str) -> bool {
 /// (`local::stuck`), is renewed, once a message, as the terminal renews it (`meta.previous`, the
 /// last turns carried), and the words go there; one whose marks nothing ends, clean (`place`). A
 /// sign-in that ended on the page (`web::chat::signed`) goes with them, or in a turn Clio starts by
-/// herself when nothing else waited, as the terminal's chat starts one.
+/// herself when nothing else waited, as the terminal's chat starts one; and so does what came of what
+/// the person answered there (`web::chat::answered`, S-94).
 fn web(d: &Dirs, key: &str) -> Res<Outcome> {
     use super::chat::carry;
     use super::web::chat;
@@ -2496,10 +2725,15 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
     let mut spent = None::<String>;
     let o = loop {
         let head = super::chat::local::channel_head(d, key);
-        // How a sign-in ended is only for the conversation that waited on it, while no mark holds it.
+        // How a sign-in ended is only for the conversation that waited on it, while no mark holds it;
+        // what came of an answer, for the one that set the item aside.
         let tells = (head.as_ref())
             .is_some_and(|(run, _)| !chat::is_left(d, key, run) && !chat::marked(d, run));
-        if taken.no_words() && !tells {
+        let answers = (head.as_ref())
+            .filter(|_| tells)
+            .map_or_else(Vec::new, |(run, _)| chat::answers_of(d, &taken.queued, run));
+        let signed = tells && taken.sign_ins().next().is_some();
+        if taken.no_words() && answers.is_empty() && !signed {
             break Ok(Outcome::Done);
         }
         let mut clean = false;
@@ -2556,6 +2790,9 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
             for name in taken.sign_ins().filter(|_| tells) {
                 (o.session).signed_in(name, super::mcp_login::is_on(d, name), true);
             }
+            for id in &answers {
+                o.session.answered(id);
+            }
             // As a chat that opens (S-72, S-88): before the person's words go, so it counts for them.
             // Back after a flag that turned it off (before 2026-12-23), nothing is said of it.
             let quiet = grant::Kind::Bypass
@@ -2592,6 +2829,7 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
                 turned: Some(&turned),
                 acted: Some(&|s: &dyn Session| chat::sign_ins(d, key, &s.sign_ins_due())),
                 sending: Some(&sending),
+                after_yes: taken.after_yes(),
             },
         );
         look = false;
@@ -2628,9 +2866,24 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
     } else {
         o
     };
-    match &o {
-        Ok(o) => chat::ended(d, key, taken, o),
-        Err(e) => chat::ended(d, key, taken, &Outcome::NotRun(e.clone())),
+    let words = !taken.no_words();
+    let how = o.clone().unwrap_or_else(Outcome::NotRun);
+    chat::ended(d, key, taken, &how);
+    // What `run_with` left to say: a session that could not be renewed, or a message Clio never read
+    // (but for one the person stopped).
+    let unread = match &how {
+        Outcome::Failed(e) if super::chat::local::stuck(e) => Some(cut_notice(d, key)),
+        Outcome::NotRun(_) if words && how != unsent() => Some(
+            pick(
+                "No pude leer tu último mensaje. Envíamelo otra vez",
+                "I could not read your last message. Send it to me again",
+            )
+            .to_owned(),
+        ),
+        _ => None,
+    };
+    if let Some(t) = unread {
+        notify(d, key, notifier().as_deref(), &t);
     }
     o
 }

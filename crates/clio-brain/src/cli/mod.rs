@@ -16,6 +16,7 @@ pub mod doctor;
 pub mod home;
 pub mod jail;
 pub mod jev;
+pub mod learned;
 pub mod manage;
 pub mod mcp;
 pub mod mcp_args;

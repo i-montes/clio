@@ -991,6 +991,12 @@ impl RpcClient {
         self.request("get_state", json!({}))
             .map(|v| State::from_value(&v))
     }
+    /// `get_state` as the first thing asked of a Pi just started: it answers once Node has loaded it
+    /// and its extensions, which takes long on a busy machine.
+    pub fn first_state(&self) -> Result<State, PiError> {
+        self.request_with("get_state", json!({}), self.timeouts.request * 4)
+            .map(|v| State::from_value(&v))
+    }
     pub fn get_messages(&self) -> Result<Vec<Value>, PiError> {
         let v = self.request_with("get_messages", json!({}), self.timeouts.request * 2)?;
         Ok(v["messages"].as_array().cloned().unwrap_or_default())

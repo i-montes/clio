@@ -963,6 +963,45 @@ pub fn label(p: &Pending) -> String {
     }
 }
 
+/// What a yes to `p` does, in fixed words for a notice (S-83): from its class and, for a call to a
+/// connected app, the names of the app and its tool; nothing the model wrote is in them.
+pub fn kind_words(p: &Pending) -> &'static str {
+    use clio_toolhost::ask::Class;
+    let has = |k: &str, any: &[&str]| {
+        let v = p.args[k].as_str().unwrap_or("").to_lowercase();
+        any.iter().any(|x| v.contains(x))
+    };
+    match p.class {
+        Class::Delete => pick("borrar archivos o datos", "delete files or data"),
+        Class::Spend => pick("gastar dinero", "spend money"),
+        Class::Send if p.tool != "mcp_call" => {
+            pick("enviar algo por internet", "send something out")
+        }
+        Class::Send if has("server", &["mail"]) && has("tool", &["send", "reply", "forward"]) => {
+            pick("enviar un correo", "send an email")
+        }
+        Class::Send => pick("usar una app conectada", "use a connected app"),
+        Class::Control => pick(
+            "cambiar algo de Clio o de su máquina",
+            "change something of Clio or her machine",
+        ),
+        Class::Secret => pick("dar una llave", "give a key"),
+        Class::Memory => pick("cambiar tu memoria", "change your memory"),
+        Class::Skill => pick("añadir o cambiar una skill", "add or change a skill"),
+        Class::Service => pick("añadir o cambiar un servicio", "add or change a service"),
+        Class::Mcp => pick("conectar una app", "connect an app"),
+    }
+}
+
+/// The first of `kinds`, and how many more there are: «enviar un correo (y 1 más)». Empty for none.
+pub fn kinds_line(kinds: &[&str]) -> String {
+    match kinds {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [one, more @ ..] => tr!("{one} (y {} más)", "{one} (and {} more)", more.len()),
+    }
+}
+
 /// Why an item waits, or why bypass leaves it to the person, in the screen's language. The tool
 /// host's words and Clio's own stay English where they are stored, logged and told to the model;
 /// only what is shown is put in Spanish. A reason made of parts (`…; and …`, a round's
@@ -1607,6 +1646,9 @@ fn approve_cmd_with(
             sanitize::multiline(&outcome_shown(&p))
         )
     );
+    if let Some(taught) = super::learned::after(dirs, &p, false) {
+        println!("{taught}");
+    }
     // The person's yes at a terminal, once it ran: a permission window opens, as from a box. An
     // MCP call closed as not run opens none, as in the chat.
     let ran = !pending::not_run(&p);

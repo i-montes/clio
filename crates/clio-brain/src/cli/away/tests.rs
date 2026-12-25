@@ -10,6 +10,8 @@ use super::*;
 use crate::cli::chat::Refresh;
 use crate::cli::services::tests::dirs_in;
 
+mod notice;
+
 /// What a fake turn does: given its number (from 1), the cancel and the watch.
 type Turn = Box<dyn Fn(usize, &Cancel, &mut dyn FnMut(&Event)) -> RunSummary + Send + Sync>;
 
@@ -19,6 +21,10 @@ pub(super) struct Fake {
     turns: AtomicUsize,
     judged: Result<String, String>,
     waiting: usize,
+    /// What waits was set aside before this run.
+    old: bool,
+    /// More items wait from its first turn on.
+    set_aside: usize,
     go_on: bool,
     said: Mutex<Vec<String>>,
     /// Files that must be gone, and files that must be there, when the session shuts down (and
@@ -50,6 +56,8 @@ impl Fake {
             turns: AtomicUsize::new(0),
             judged: Ok("judged".into()),
             waiting: 0,
+            old: false,
+            set_aside: 0,
             go_on: true,
             said: Mutex::default(),
             gone: Vec::new(),
@@ -113,7 +121,16 @@ impl Session for Fake {
         Err(PiError::Protocol("no Pi here".into()))
     }
     fn waiting(&self) -> Vec<Pending> {
-        (0..self.waiting).map(item).collect()
+        let since = self.set_aside * self.turns().min(1);
+        let put = |i| Pending {
+            created_ms: if self.old && i < self.waiting {
+                0
+            } else {
+                now_ms()
+            },
+            ..item(i)
+        };
+        (0..self.waiting + since).map(put).collect()
     }
     fn go_on(&self, why: Why) -> bool {
         self.say(format!("go_on {why:?}"));
@@ -253,6 +270,7 @@ pub(super) fn ctx<'a>(open: &'a dyn Fn() -> Result<Arc<dyn Session>, String>) ->
         turned: None,
         acted: None,
         sending: None,
+        after_yes: false,
     }
 }
 
@@ -913,7 +931,7 @@ fn the_log_keeps_fifty_runs() {
 }
 
 // S-81: the notice says she went on, why, her last message's first line (cleaned and cut), and
-// how many decisions wait; then, and only then, a fixed desktop notice.
+// how many decisions wait. On the desktop, one line: what waits in fixed words, or what she said.
 #[test]
 fn the_notice_names_what_waits() {
     let t = tempfile::tempdir().unwrap();
@@ -942,10 +960,13 @@ fn the_notice_names_what_waits() {
         .unwrap();
     assert_eq!(first.chars().count(), 120, "{first}");
     let sent = std::fs::read_to_string(format!("{}.log", tool.display())).unwrap();
-    assert_eq!(sent.trim(), "-a Clio -- Clio Clio: decisions wait for you");
+    assert_eq!(
+        sent.trim(),
+        "-a Clio -- Clio Your yes is missing: send something out (and 1 more)"
+    );
     assert_eq!(take_notices(&d).len(), 1);
     assert!(take_notices(&d).is_empty());
-    // Nothing waits: no count, no desktop notice.
+    // Nothing waits: no count.
     std::fs::remove_file(format!("{}.log", tool.display())).unwrap();
     let fake = Arc::new(Fake::new(Box::new(|_, _, _| said("listo"))));
     assert_eq!(
@@ -957,7 +978,8 @@ fn the_notice_names_what_waits() {
         n.last().unwrap().text,
         "Clio went on by herself (resume): listo"
     );
-    assert!(!std::path::Path::new(&format!("{}.log", tool.display())).exists());
+    let sent = std::fs::read_to_string(format!("{}.log", tool.display())).unwrap();
+    assert_eq!(sent.trim(), "-a Clio -- Clio listo");
 }
 
 // S-83: what the model showed on the desktop in this run (its `notify` lines in the action log)
@@ -1001,6 +1023,88 @@ fn the_notice_keeps_what_the_run_showed_on_the_desktop() {
     assert_eq!(
         notices(&d).last().unwrap().text,
         "Clio went on by herself (resume): listo"
+    );
+}
+
+// S-81 (B7, design 2026-12-24): a turn of hers with nothing for the person leaves no notice and the
+// channel as read as it was, and the record keeps it. What she said before it, what she notified, what
+// waits since and what failed are told as ever.
+#[test]
+fn a_turn_with_nothing_for_the_person_is_only_in_the_record() {
+    use crate::cli::web::chat;
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    crate::cli::channels::all(&d);
+    pi_session(&d, "r1");
+    let file = crate::cli::pi::paths(&d).sessions_dir().join("r1.jsonl");
+    // As Pi does, each turn writes in the session's file.
+    let run = |says: fn(usize) -> RunSummary, tweak: &dyn Fn(&mut Fake)| {
+        let file = file.clone();
+        let mut fake = Fake::new(Box::new(move |n, _, w| {
+            std::thread::sleep(Duration::from_millis(20));
+            let text = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, text + "\n").unwrap();
+            w(&list(n == 1));
+            says(n)
+        }));
+        tweak(&mut fake);
+        drive_with(&d, "r1", &Arc::new(fake), Some("a wake"), |_| {})
+    };
+    let read = || chat::is_read(&d, "principal");
+    assert!(!read(), "never opened");
+    run(|_| said("nothing"), &|_| {});
+    assert!(!read(), "what was new before it still is");
+    assert_eq!(notices(&d).len(), 0);
+    let last = log(&d).pop().unwrap();
+    assert_eq!((&*last.outcome, &*last.first_line), ("done", "nothing"));
+
+    std::thread::sleep(Duration::from_millis(20));
+    chat::mark_read(&d, "principal");
+    assert_eq!(run(|_| said("`nothing`"), &|_| {}), Outcome::Done);
+    assert!(read() && notices(&d).is_empty());
+    // What waited before it is no news of this turn.
+    assert_eq!(
+        run(|_| said("nothing"), &|f| f.waiting = 1),
+        Outcome::Left(1)
+    );
+    assert!(read() && notices(&d).is_empty());
+
+    // What it set aside is: its card is new.
+    let aside = |f: &mut Fake| (f.waiting, f.set_aside) = (1, 1);
+    assert_eq!(run(|_| said("nothing"), &aside), Outcome::Left(2));
+    assert!(!read());
+    let told = || notices(&d).pop().unwrap().text;
+    assert_eq!(
+        told(),
+        "Clio went on by herself (resume) · 2 decisions wait for you"
+    );
+
+    // Words of hers before it stay hers.
+    chat::mark_read(&d, "principal");
+    run(
+        |n| {
+            said(if n == 1 {
+                "Apagué el servicio."
+            } else {
+                "nothing"
+            })
+        },
+        &|_| {},
+    );
+    assert!(!read());
+    assert!(told().ends_with(": Apagué el servicio."), "{}", told());
+
+    chat::mark_read(&d, "principal");
+    let failed = |n| RunSummary {
+        errors: (n > 1).then(|| "quota".into()).into_iter().collect(),
+        ..said(if n == 1 { "nothing" } else { "" })
+    };
+    assert!(matches!(run(failed, &|_| {}), Outcome::Failed(_)));
+    assert!(!read());
+    assert!(
+        told().contains("her model failed") && !told().contains("nothing"),
+        "{}",
+        told()
     );
 }
 
@@ -2895,7 +2999,7 @@ fn a_wake_the_chat_claimed_is_never_left_claimed() {
     );
 }
 
-// S-83: the desktop notice of decisions that wait is bounded like the model's notifications: a
+// S-83: the desktop notice of a turn is bounded like the model's notifications: a
 // notifier that never answers does not hold the run.
 #[test]
 fn a_notifier_that_never_answers_does_not_hold_the_run() {
@@ -2904,7 +3008,7 @@ fn a_notifier_that_never_answers_does_not_hold_the_run() {
     std::fs::write(&tool, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
     std::fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let began = Instant::now();
-    notify(&dirs_in(t.path()), "r1", Some(&tool), WAITS);
+    notify(&dirs_in(t.path()), "principal", Some(&tool), "listo");
     assert!(
         began.elapsed() < Duration::from_secs(8),
         "{:?}",
@@ -3540,6 +3644,29 @@ fn the_pages_turn_carries_the_persons_words_and_its_events() {
     assert_eq!(log(&d)[0].why, "web");
 }
 
+// S-94, S-81: the page's turn that starts from the person's yes alone has no words of theirs: it is
+// Clio's own for the tool host, which keeps for them what it sends or spends, from before it begins
+// to its end. One that does not take it so runs none.
+#[test]
+fn the_turn_a_yes_on_the_page_starts_is_clios_own() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let fake = Arc::new(Fake::new(Box::new(|_, _, _| said("listo"))));
+    let after_yes = |c: &mut Ctx<'_>| c.after_yes = true;
+    assert_eq!(drive_web(&d, &fake, "", after_yes), Outcome::Done);
+    let did = fake.said();
+    assert_eq!(
+        (did[0].as_str(), did[1].as_str()),
+        ("own_turn true", "turn 1")
+    );
+    assert!(!did.contains(&"own_turn false".to_owned()), "{did:?}");
+    let mut no = Fake::new(Box::new(|_, _, _| said("listo")));
+    no.own_ok = false;
+    let no = Arc::new(no);
+    let o = drive_web(&d, &no, "", after_yes);
+    assert!(matches!(o, Outcome::NotRun(_)) && no.turns() == 0, "{o:?}");
+}
+
 // A turn the machine's restart cut waits for the chat or the resume, never for a wake; but what the
 // person writes on the page goes on from there, whoever's that turn was: it does not wait for them
 // to open the terminal.
@@ -3960,4 +4087,39 @@ fn words_stopped_before_the_model_had_them_are_not_sent() {
             not_sent(o);
         }
     }
+}
+
+// S-96: a turn in which what opens the machine changed (whatever changed it) ends with one notice
+// in fixed words and one line of the action log, also when it fails; one in which nothing did, with
+// none; and what a turn that was killed left is told by the next.
+#[test]
+fn a_turn_that_ends_with_the_machine_open_is_told() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let keys = d.home.join(".ssh/authorized_keys");
+    std::fs::create_dir_all(keys.parent().unwrap()).unwrap();
+    let told = |d: &Dirs| {
+        let n = take_notices(d);
+        n.iter().filter(|n| n.contains("«clio actions»")).count()
+    };
+    let quiet = Arc::new(Fake::new(Box::new(|_, _, _| said("listo"))));
+    drive(&d, &quiet, |_| {});
+    assert_eq!(told(&d), 0);
+    for fails in [None, Some("killed")] {
+        let k = keys.clone();
+        let mut f = Fake::new(Box::new(move |n, _, _| {
+            std::fs::write(&k, "k".repeat(n)).unwrap();
+            said("listo")
+        }));
+        f.fail_after = fails;
+        drive(&d, &Arc::new(f), |_| {});
+        assert_eq!(told(&d), 1, "{fails:?}");
+    }
+    std::mem::forget(doors::watch(&d, "r1", None));
+    std::fs::remove_file(&keys).unwrap();
+    drive(&d, &quiet, |_| {});
+    assert_eq!(told(&d), 1);
+    let log = std::fs::read_to_string(super::super::pending::state(&d).join("actions.jsonl"));
+    let log = log.unwrap();
+    assert_eq!(log.matches("access/changed").count(), 3, "{log}");
 }

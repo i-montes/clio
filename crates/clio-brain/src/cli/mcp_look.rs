@@ -419,7 +419,7 @@ pub fn install(port: &Port, mf: &Manifest, manifest: &str) -> Result<String, Str
         packages: 0,
         lock: String::new(),
         confirmed: true,
-        tools: m::first_look(&root, mf, tools),
+        tools: m::first_look(&root, mf, "", tools),
         // Never a marker a copy of a server once of this name may still run with (the pool
         // would take it for this one's): the time, which no earlier marker reached.
         credential: u64::try_from(super::now_ms()).unwrap_or(0),
@@ -555,7 +555,7 @@ pub(super) fn turn_on(port: &Port, mf: &Manifest, failed: &str) -> Option<String
             let mut st = m::load_state(&root, name).ok_or("its state does not read")?;
             // A sign-in again or a new key never resets what the person set or unflags a change.
             st.tools = if st.tools.is_empty() {
-                m::first_look(&root, mf, tools)
+                m::first_look(&root, mf, "", tools)
             } else {
                 m::next_look(&root, mf, &st.tools, tools)
             };

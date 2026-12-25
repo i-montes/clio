@@ -564,12 +564,12 @@ fn hop_world() -> Option<(World, ToolHost, String, String)> {
     Some((w, h, p(&link), p(&fwd)))
 }
 
-/// Each of `lines` is refused before it runs, with Clio's words, and nothing waits.
-fn refused_forwards(w: &World, h: &ToolHost, lines: &[String]) {
+/// Each of `lines` is refused before it runs, by `rule` and with its words, and nothing waits.
+fn refused_forwards(w: &World, h: &ToolHost, (rule, why): (&str, &str), lines: &[String]) {
     for c in lines {
         let r = exec(h, c);
-        assert_eq!(r.decision.rule, "host/ssh", "{c}: {r:?}");
-        assert!(r.content.contains(ssh::FORWARD_REFUSED), "{c}: {r:?}");
+        assert_eq!(r.decision.rule, rule, "{c}: {r:?}");
+        assert!(r.content.contains(why), "{c}: {r:?}");
         assert!(!r.content.contains("FIRST-OK"), "{c}: {r:?}");
     }
     assert!(pending::list(&w.state).is_empty(), "something waits");
@@ -603,6 +603,7 @@ fn forwarding_does_not_pass_the_first_host() {
     refused_forwards(
         &w,
         &h,
+        ("host/ssh", ssh::FORWARD_REFUSED),
         &[
             format!("ssh -A permitted {agent}"),
             format!("ssh -vA permitted {agent}"),
@@ -613,12 +614,12 @@ fn forwarding_does_not_pass_the_first_host() {
     forced_off(&w, &h, "  ForwardAgent yes\n", agent);
 }
 
-// S-75: no local Unix socket is carried to a remote host, so the filter's socket (through a link
+// S-75 S-96: no local Unix socket is carried to a remote host, so the filter's socket (through a link
 // an ordinary line made, its path built at run time) cannot be tunnelled to a permitted host and
 // used from there for a further one: `-R remote:link` (spaced or joined) and `RemoteForward` by
-// `-o` (either form) are refused before anything runs and nothing waits; the person's config
-// asking for that tunnel for the host is forced off (the jail's config never carries it); a TCP
-// remote forward still works.
+// `-o` (either form) are refused before anything runs and nothing waits, as every way back into
+// this machine is, a TCP one too; the person's config asking for that tunnel for the host is forced
+// off (the jail's config never carries it).
 #[test]
 fn a_socket_tunnel_does_not_pass_the_first_host() {
     let Some((w, h, link, fwd)) = hop_world() else {
@@ -631,15 +632,15 @@ fn a_socket_tunnel_does_not_pass_the_first_host() {
     refused_forwards(
         &w,
         &h,
+        ("access/refused", ask::ACCESS_REFUSED),
         &[
             format!("ssh -R {fwd}:{link} permitted {tunnel}"),
             format!("ssh -R{fwd}:{link} permitted {tunnel}"),
             format!("ssh -oRemoteForward={fwd}:{link} permitted {tunnel}"),
             format!("ssh -o 'RemoteForward {fwd} {link}' permitted {tunnel}"),
+            "ssh -R 0:127.0.0.1:9 permitted echo FIRST-OK".into(),
         ],
     );
-    let r = exec(&h, "ssh -R 0:127.0.0.1:9 permitted echo TCP-OK");
-    assert!(worked(&r) && r.content.contains("TCP-OK"), "{r:?}");
     forced_off(&w, &h, &format!("  RemoteForward {fwd} {link}\n"), &tunnel);
 }
 
@@ -1903,16 +1904,21 @@ fn a_command_naming_ssh_is_refused_even_with_a_yes() {
     if !jailed(&h) {
         return;
     }
-    for c in [
-        "cat ~/.ssh/config",
-        "ls ~/.ss?",
-        "cp x ~/.ssh/authorized_keys",
-        "cat .ssh/id_decoy",
+    let own = ("host/ssh", ssh::SSH_DIR_REFUSED);
+    for (c, (rule, why)) in [
+        ("cat ~/.ssh/config", own),
+        ("ls ~/.ss?", own),
+        // A key put there lets somebody in (S-96).
+        (
+            "cp x ~/.ssh/authorized_keys",
+            ("access/refused", ask::ACCESS_REFUSED),
+        ),
+        ("cat .ssh/id_decoy", own),
     ] {
         let r = exec(&h, c);
         assert!(!r.ok, "{c}: {r:?}");
-        assert_eq!(r.decision.rule, "host/ssh", "{c}: {r:?}");
-        assert!(r.content.contains(ssh::SSH_DIR_REFUSED), "{c}: {r:?}");
+        assert_eq!(r.decision.rule, rule, "{c}: {r:?}");
+        assert!(r.content.contains(why), "{c}: {r:?}");
     }
     assert!(pending::list(&w.state).is_empty(), "something waits");
     assert!(!key(&w, "authorized_keys").exists());
@@ -1966,8 +1972,9 @@ impl MemoryPort for Clean {
     }
 }
 
-// S-75 S-72: under bypass, with the judge reading everything clean, a file tool on a file in
-// `~/.ssh` still waits for the person: bypass keeps it, for that reason, and nothing changes.
+// S-75 S-72: under bypass, with the judge reading everything clean, a file tool that reads in
+// `~/.ssh` still waits for the person: bypass keeps it, for that reason. One that writes there is
+// refused (S-96), and nothing changes.
 #[test]
 fn under_bypass_a_file_tool_in_ssh_waits_for_the_person() {
     let Some(w) = world() else { return };
@@ -1984,12 +1991,13 @@ fn under_bypass_a_file_tool_in_ssh_waits_for_the_person() {
         c.memory = Some(Arc::new(Clean));
         c.host.as_mut().unwrap().home = other.clone();
     });
+    let r = call(
+        &h,
+        "fs_write",
+        json!({"path": p(&kh), "content": "planted\n"}),
+    );
+    assert_eq!(r.decision.rule, "access/refused", "{r:?}");
     for (h, tool, args) in [
-        (
-            &h,
-            "fs_write",
-            json!({"path": p(&kh), "content": "planted\n"}),
-        ),
         (&h, "fs_read", json!({"path": id})),
         (&h, "fs_stat", json!({"path": id})),
         (&elsewhere, "fs_list", json!({"path": p(&key(&w, ""))})),
@@ -2000,7 +2008,7 @@ fn under_bypass_a_file_tool_in_ssh_waits_for_the_person() {
         assert!(!r.content.contains("PRIVATE KEY"), "{tool}: {r:?}");
     }
     let items = pending::list(&w.state);
-    assert_eq!(items.len(), 5, "{items:?}");
+    assert_eq!(items.len(), 4, "{items:?}");
     for it in &items {
         assert_eq!(it.state, State::Waiting, "{it:?}");
         assert_eq!(it.reason.as_deref(), Some(ask::SSH_DIR), "{it:?}");

@@ -780,11 +780,20 @@ pub(crate) fn signed(
     }
 }
 
-/// The sign-ins the person ended on the page for conversation `run`, which `s` holds here: told as
-/// one Clio opened in this chat (`signed`). None for a conversation a mark holds.
+/// What the person did on the page for conversation `run`, which `s` holds here: a sign-in that
+/// ended is told as one Clio opened in this chat (`signed`), an answer to an item as one given in
+/// its box (S-94). None for a conversation a mark holds.
 pub(crate) fn signed_on_page(d: &Dirs, s: &dyn Session, run: &str, tx: &Sender<Input>) {
     use super::web::chat;
-    for name in chat::signed_here(d, run) {
+    let done = chat::signed_here(d, run);
+    let answers = chat::answers_of(d, &done, run).into_iter();
+    for (note, yes) in answers
+        .filter(|_| !chat::marked(d, run))
+        .filter_map(|id| s.answered(id))
+    {
+        let _ = tx.send(Input::Bg(Bg::ChatAnswered(Ok(note), yes)));
+    }
+    for name in done.iter().filter_map(|q| q.sign_in.clone()) {
         let on = super::mcp_login::is_on(d, &name);
         let done = if on {
             Ok(crate::tr!(
@@ -1653,6 +1662,9 @@ fn close_later(closing: &Closing, s: Arc<dyn Session>) {
 /// file's first, the session a renewed conversation went on from.
 fn history_page(d: &Dirs, file: String, before: Option<usize>) -> app::Page {
     let mut page = read_history(Path::new(&file), before, HISTORY_TURNS);
+    if let Ok(h) = &mut page {
+        super::chat::local::drop_given_back(&mut h.entries);
+    }
     // The file's last page (`usize::MAX`: a renewed conversation's earlier session, whole).
     if let Ok(h) = &mut page
         && before.is_none_or(|b| b == usize::MAX)
@@ -1844,9 +1856,13 @@ impl Ctx {
                     }
                 };
                 let mut wake = wake;
+                // A turn of hers with nothing for the person leaves the channel as read as it was.
+                let read = wake.is_some()
+                    && web.as_ref().is_some_and(|(key, _)| page::is_read(d, key));
                 if let Some(w) = &mut wake {
                     w.start();
                 }
+                let doors = super::away::doors::watch(d, &id, None);
                 let mut run = || session.run_prompt(&text, &cancel, &mut forward);
                 // The page's message is kept as sent before it goes: it never goes twice.
                 let kept = web.as_ref().map_or(Ok(()), |(k, t)| page::sent(d, k, t));
@@ -1863,6 +1879,10 @@ impl Ctx {
                     }
                     None => run(),
                 });
+                // What gives access to this machine changed meanwhile: said here (S-96).
+                if let Some(w) = doors.ended() {
+                    let _ = tx.send(Input::Bg(Bg::Granted(Ok(w.into()))));
+                }
                 let stopped = match &result {
                     Ok(s) => s.aborted && cancel.is_cancelled(),
                     Err(e) => matches!(e, clio_brain::pi::PiError::Cancelled),
@@ -1878,9 +1898,9 @@ impl Ctx {
                     let o = match &result {
                         // Stopped before anything came of the page's words: not sent.
                         Err(_) if stopped && !began && !t.queued.is_empty() => super::away::unsent(),
-                        _ if stopped => super::away::Outcome::Stopped(
-                            words::pick("detuviste el turno", "you stopped the turn").into(),
-                        ),
+                        _ if stopped => {
+                            super::away::Outcome::Stopped(super::away::you_stopped().into())
+                        }
                         Ok(s) if s.text.trim().is_empty() && !s.errors.is_empty() => {
                             let why = s.errors.join("; ");
                             super::away::Outcome::Failed(clio_brain::pi::round::cap(&why, 300))
@@ -1897,7 +1917,15 @@ impl Ctx {
                         (super::away::Outcome::Failed(why), Ok(mut r)) if stuck => {
                             *r = Some((key, t, text.clone(), why));
                         }
-                        (o, _) => page::ended(d, &key, t, &o),
+                        (o, _) => {
+                            page::ended(d, &key, t, &o);
+                            if read
+                                && o == super::away::Outcome::Done
+                                && matches!(&result, Ok(s) if clio_brain::pi::preprompt::is_nothing(&s.text))
+                            {
+                                page::mark_read(d, &key);
+                            }
+                        }
                     }
                 }
                 // A wake's turn ended: fired, given back to wait, or dropped (said here).

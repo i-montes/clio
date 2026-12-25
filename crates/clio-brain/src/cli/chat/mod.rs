@@ -267,6 +267,12 @@ pub trait Session: Send + Sync {
     ) -> Result<String, String> {
         Err(format!("{id} is not of this session"))
     }
+    /// The person answered item `id` of this conversation on the page (S-94): the model hears what
+    /// came of it with the next message, as of an answer in the chat's own box. What the chat shows,
+    /// and whether it was a yes and was done; `None` when it was told already, or is gone.
+    fn answered(&self, _id: &str) -> Option<(String, bool)> {
+        None
+    }
     /// Whether Clio may start an onward turn now (`Why`): checked again by the runtime before it
     /// runs, and a yes lets the next empty-text `run_prompt` go on with its fixed request.
     fn go_on(&self, _why: Why) -> bool {

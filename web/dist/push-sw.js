@@ -8,7 +8,9 @@ self.addEventListener("push", (e) => {
     // Shown anyway: a browser takes the permission away from a push that shows nothing.
   }
   const icon = "/icons/icon-192.png";
-  const o = { body: n.text || "", icon, data: { channel: n.channel || "principal" } };
+  const channel = n.channel || "principal";
+  // One a channel: the new one takes the place of the last, and is heard.
+  const o = { body: n.text || "", icon, tag: channel, renotify: true, data: { channel } };
   e.waitUntil(self.registration.showNotification(n.name || "Clio", o));
 });
 

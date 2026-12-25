@@ -189,7 +189,7 @@ fn argv(program: &Path, text: &str) -> Vec<String> {
 /// What the vault's cleaner left of a text, as a notification: one line, links (a bare domain
 /// with a path too) replaced by `[link]`, `&`, `<` and `>` escaped, and no more than `MAX_NOTIFY` characters, never cut inside
 /// an escape.
-fn shape(clean: &str) -> String {
+pub fn shape(clean: &str) -> String {
     static MARK: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\[secret(?:o)?:[^\]]*\]").expect("a fixed pattern"));
     static LINK: LazyLock<Regex> = LazyLock::new(|| {

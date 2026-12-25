@@ -1173,6 +1173,40 @@ fn a_round_reads_tavily_and_notion() {
     round_refused(&e, &r, clio_toolhost::ROUND_MCP_READS);
 }
 
+// S-71, S-84: a round reads the same through Notion's package installed by hand (other words, the
+// same code): only a tool the catalog names, though the person freed another, and nothing at all
+// when its tarball is not the catalog's.
+#[test]
+fn a_round_reads_a_catalog_package_installed_by_hand() {
+    let c = catalog::entry("notion-local").unwrap();
+    let free = |n: &str| Tool {
+        name: n.into(),
+        schema: json!({"type": "object"}),
+        mode: Mode::Free,
+        ..Default::default()
+    };
+    for (integrity, reads) in [(c.integrity.as_str(), true), ("sha512-other", false)] {
+        let e = env_with(true);
+        let mut m = catalog::manifest(&c, &e.root);
+        (m.name, m.description) = ("notas".into(), "My notes and tasks in Notion.".into());
+        put(&e, m, vec![free("API-post-search"), free("API-patch-page")]);
+        {
+            let _l = mcp::lock_root(&e.root).unwrap();
+            let mut st = mcp::load_state(&e.root, "notas").unwrap();
+            st.integrity = integrity.into();
+            mcp::save_state(&e.root, &st).unwrap();
+        }
+        let r = call(&e, "s", "notas", "API-patch-page", json!({}));
+        round_refused(&e, &r, clio_toolhost::ROUND_MCP_READS);
+        let r = call(&e, "s", "notas", "API-post-search", json!({"query": "x"}));
+        if reads {
+            ran(&e, &r, "notas");
+        } else {
+            round_refused(&e, &r, clio_toolhost::ROUND_MCP_READS);
+        }
+    }
+}
+
 // S-71: a round never writes, sends or sets aside through a connector: a tool that writes (even
 // one the person freed), sends, changed, asks, or that the catalog does not list is refused with
 // fixed words, under bypass too, and nothing waits for the person.

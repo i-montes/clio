@@ -514,7 +514,7 @@ fn same_file(a: &str, b: &Path) -> bool {
 /// The checks that make a launch fail closed. Pi is killed (by the caller dropping the client)
 /// if any of them fails.
 pub fn verify_startup(c: &RpcClient, l: &Launch, session_id: &str) -> Result<State, PiError> {
-    let st = c.get_state()?;
+    let st = c.first_state()?;
     let fail = |m: String| {
         c.kill();
         Err(PiError::Verification(m))

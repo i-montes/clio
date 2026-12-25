@@ -53,7 +53,8 @@ const spent = (value: number, messages: number, unpriced = 0) => ({
 
 const messages: Record<string, Msg[]> = {
   principal: [
-    msg("m1", "separator", null, 30),
+    msg("m0", "person", "¿Me recuerdas pagar la luz mañana?", 26 * 60),
+    msg("m1", "clio", "Listo, te aviso mañana a las 8.", 26 * 60 - 1),
     msg("m2", "person", "Buenos días. ¿Qué pasó anoche?", 30),
     msg(
       "m3",
@@ -73,7 +74,7 @@ const messages: Record<string, Msg[]> = {
 };
 
 /** A channel's events (`seq` per channel) and the turn working in it, if one is. */
-type Live = { events: ChatEvent[]; seq: number; turn: number; queue: { id: string; text: string }[]; words: string[] };
+type Live = { events: ChatEvent[]; seq: number; turn: number; queue: { id: string; text: string; at: number }[]; words: string[] };
 const live: Record<string, Live> = {};
 const liveOf = (key: string) => (live[key] ??= { events: [], seq: 0, turn: 0, queue: [], words: [] });
 const push = (l: Live, e: Omit<ChatEvent, "seq" | "at_ms">) => l.events.push({ ...e, seq: ++l.seq, at_ms: Date.now() });
@@ -88,9 +89,10 @@ function step(key: string, l: Live) {
   if (!l.words.length && l.queue.length) {
     const q = l.queue.splice(0);
     l.turn++;
-    push(l, { kind: "turn_start", turn: l.turn, client_ids: q.map((x) => x.id) });
-    for (const x of q) messages[key]?.push(msg(`u-${x.id}`, "person", x.text, 0));
-    l.words = reply(q.map((x) => x.text).join(" "));
+    const text = q.map((x) => x.text).join("\n\n");
+    push(l, { kind: "turn_start", turn: l.turn, client_ids: q.map((x) => x.id), text });
+    l.words = reply(text);
+    push(l, { kind: "text_delta", text: "Voy a mirarlo." });
     push(l, { kind: "tool", name: "memory_search", state: "start" });
     push(l, { kind: "tool", name: "memory_search", state: "end" });
     return;
@@ -99,12 +101,19 @@ function step(key: string, l: Live) {
   const words = l.words.splice(0, 3);
   push(l, { kind: "text_delta", text: words.join(" ") + (l.words.length ? " " : "") });
   if (l.words.length) return;
-  const text = l.events
-    .filter((e) => e.kind === "text_delta" && e.seq > (l.events.findLast((x) => x.kind === "turn_start")?.seq ?? 0))
-    .map((e) => e.text)
-    .join("");
-  messages[key]?.push(msg(`t${l.seq}`, "tool", "memory_search", 0), msg(`c${l.seq}`, "clio", text, 0));
-  push(l, { kind: "turn_end", turn: l.turn, outcome: "done" });
+  over(key, l, "done");
+}
+
+/** The turn ends: the messages have it from now on, its words and the last text Clio wrote in it. */
+function over(key: string, l: Live, outcome: ChatEvent["outcome"]) {
+  const its = l.events.slice(l.events.findLastIndex((e) => e.kind === "turn_start"));
+  // What she wrote between one tool and the next is a text of its own.
+  const texts = its.map((e) => (e.kind === "tool" ? "\0" : e.kind === "text_delta" ? e.text : "")).join("").split("\0");
+  const text = texts.findLast((t) => t.trim())?.trim();
+  const at = its[0]?.at_ms ?? Date.now();
+  messages[key]?.push({ ...msg(`u${l.seq}`, "person", its[0]?.text ?? "", 0), ts: at });
+  if (text) messages[key]?.push({ ...msg(`c${l.seq}`, "clio", text, 0), ts: Date.now() });
+  push(l, { kind: "turn_end", turn: l.turn, outcome });
 }
 
 const json = (status: number, body: unknown) =>
@@ -123,13 +132,32 @@ const pending = {
       secret: null,
       suspect: false,
       keeps: null,
+      always: null as string | null,
       created_ms: now - 29 * min,
       expires_ms: now + 60 * min,
       digest: "d1",
       channel: "principal",
     },
+    {
+      id: "p2",
+      run: "r-demo",
+      tool: "exec",
+      class: "send",
+      reason: "Envía algo afuera",
+      what: "cd web && git push origin main",
+      rows: null,
+      secret: null,
+      suspect: false,
+      keeps: null,
+      always: "subir a main en github.com/acme/web",
+      created_ms: now - 4 * min,
+      expires_ms: now + 60 * min,
+      digest: "d2",
+      channel: "principal",
+    },
   ],
   interrupted: [{ id: "x1", line: "x1 · Corrida r-demo-2 · cortada a mitad" }],
+  learned: [{ id: "k1", what: "mirar cómo está servidor por ssh" }],
   window_hours: 1,
   yes_says: {
     clean: "Tu sí corre exactamente esto.",
@@ -407,6 +435,8 @@ function mcpAnswer(method: string, path: string, body: Record<string, unknown>):
   const answer = path.match(/^\/api\/pending\/([^/]+)\/(reject|secret)$/);
   if (path === "/api/pending/approve") {
     const done = (body.items as { id: string }[]).map(({ id }) => {
+      const what = pending.items.find((i) => i.id === id)?.always;
+      if (body.always && what) pending.learned.push({ id: `k-${id}`, what });
       const e = drop(id);
       if (e) {
         e.installed = true;
@@ -415,6 +445,10 @@ function mcpAnswer(method: string, path: string, body: Record<string, unknown>):
       return { id, said: "hecho" };
     });
     return { done, window: null };
+  }
+  if (path === "/api/learned/forget") {
+    pending.learned = pending.learned.filter((k) => k.id !== body.id);
+    return { said: "hecho" };
   }
   if (path === "/api/parts/mcp/add") {
     const e = entryOf(String(body.name));
@@ -800,21 +834,22 @@ export async function mockFetch(input: RequestInfo | URL, init: RequestInit = {}
       const id = String(body.client_id ?? "");
       if (!l.queue.some((q) => q.id === id) && !l.events.some((e) => e.client_ids?.includes(id))) {
         if (l.queue.length >= 8) return json(429, { error: "ya esperan 8 mensajes en este canal" });
-        l.queue.push({ id, text });
+        l.queue.push({ id, text, at: Date.now() });
       }
       return json(200, { turn: l.turn + 1, seq: l.seq, ...state() });
     }
     case "GET events": {
       step(ch.key, l);
       const after = Number(url.searchParams.get("after") ?? 0);
-      return json(200, { events: l.events.filter((e) => e.seq > after), gap: false, queued: l.queue.length, ...state() });
+      const waiting = l.queue.map((q) => ({ client_id: q.id, text: q.text, at_ms: q.at }));
+      return json(200, { events: l.events.filter((e) => e.seq > after), gap: false, queued: waiting.length, waiting, ...state() });
     }
     case "POST stop": {
       const dropped = l.queue.splice(0).length;
       const stopped = l.words.length > 0;
       if (stopped) {
         l.words = [];
-        push(l, { kind: "turn_end", turn: l.turn, outcome: "stopped" });
+        over(ch.key, l, "stopped");
       }
       return json(200, { stopped, dropped });
     }

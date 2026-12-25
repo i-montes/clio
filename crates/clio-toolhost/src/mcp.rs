@@ -840,13 +840,13 @@ pub fn is_on(root: &Path, name: &str) -> bool {
 
 /// Tool `tool` of server `m` (installed under `root`) only reads: not changed since the person
 /// confirmed it, not set to ask by the person (`Mode::Free`), and the server says so
-/// (`read_only`) or Clio's catalog does (`modes`, for a server that is exactly its entry,
-/// `catalog::of`).
+/// (`read_only`) or Clio's catalog does (`modes`, `catalog::installed_reads`).
 pub fn reads(root: &Path, m: &Manifest, tool: &Tool) -> bool {
     !tool.flagged
         && tool.mode == Mode::Free
         && (tool.read_only
-            || crate::catalog::of(m, root).is_some_and(|e| e.modes.contains(&tool.name)))
+            || crate::catalog::installed_reads(m, root)
+                .is_some_and(|e| e.modes.contains(&tool.name)))
 }
 
 /// Every entry of an agent service's `web` is one tool (`server.tool`, never `server.*`) of a
@@ -1001,28 +1001,25 @@ pub fn with_rules(
         .collect()
 }
 
-/// The modes of the catalog entry server `m` is (`catalog::of`: a profile's server too), and the
-/// rules of the entry at its address (`catalog::rules_for`), or none.
-fn catalog_says(
-    root: &Path,
-    m: &Manifest,
-) -> (Vec<String>, BTreeMap<String, crate::catalog::ToolRule>) {
-    let modes = crate::catalog::of(m, root).map(|e| e.modes);
-    let rules = crate::catalog::rules_for(m, root).map(|e| e.rules);
-    (modes.unwrap_or_default(), rules.unwrap_or_default())
+/// The rules of the catalog entry of server `m` (`catalog::rules_for`: a profile's server too), or
+/// none.
+fn catalog_rules(root: &Path, m: &Manifest) -> BTreeMap<String, crate::catalog::ToolRule> {
+    crate::catalog::rules_for(m, root)
+        .map(|e| e.rules)
+        .unwrap_or_default()
 }
 
-/// The tools a first look of `m` saves: their first modes and, when `m` is a catalog entry,
-/// the entry's modes and rules.
-pub fn first_look(root: &Path, m: &Manifest, seen: Vec<Tool>) -> Vec<Tool> {
-    let (modes, rules) = catalog_says(root, m);
-    first_modes(seen, &modes, &rules)
+/// The tools a first look of `m`, whose tarball is `integrity` (a remote server's: empty), saves:
+/// their first modes, with what the catalog says reads in it (`catalog::reads_for`) and its rules.
+pub fn first_look(root: &Path, m: &Manifest, integrity: &str, seen: Vec<Tool>) -> Vec<Tool> {
+    let modes = crate::catalog::reads_for(m, integrity, root).map(|e| e.modes);
+    first_modes(seen, &modes.unwrap_or_default(), &catalog_rules(root, m))
 }
 
 /// The tools a later look of `m` finds, against the stored ones (`observe`), with the entry's
 /// rules (`first_look`): what a new version of Clio's catalog says arrives without a question.
 pub fn next_look(root: &Path, m: &Manifest, stored: &[Tool], seen: Vec<Tool>) -> Vec<Tool> {
-    with_rules(observe(stored, seen), &catalog_says(root, m).1)
+    with_rules(observe(stored, seen), &catalog_rules(root, m))
 }
 
 /// The tools a start of installed server `server` found, against the stored ones: `next_look`
@@ -2578,7 +2575,7 @@ impl ToolHost {
         // Notion): a server the person added, or a browser, could carry what the round read anywhere.
         let only_reads = current_manifest(root, server).is_some_and(|m| {
             reads(root, &m, t)
-                && crate::catalog::of(&m, root)
+                && crate::catalog::installed_reads(&m, root)
                     .is_some_and(|e| (!e.rules.is_empty() || e.round) && e.modes.contains(&t.name))
         });
         if !only_reads || t.person || !t.forbid_args.is_empty() || !t.require_args.is_empty() {

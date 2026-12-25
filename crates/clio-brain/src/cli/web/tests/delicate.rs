@@ -27,13 +27,14 @@ const READS: [&str; 5] = [
     "/api/voice/write?id=1",
 ];
 
-const WRITES: [&str; 18] = [
+const WRITES: [&str; 19] = [
     "/api/pending/approve",
     "/api/pending/p1/approve",
     "/api/pending/p1/reject",
     "/api/pending/p1/secret",
     "/api/bypass",
     "/api/grant/off",
+    "/api/learned/forget",
     "/api/keys",
     "/api/vault/open",
     "/api/vault/restart",

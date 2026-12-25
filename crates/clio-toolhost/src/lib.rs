@@ -34,6 +34,7 @@ pub mod host;
 mod jobs;
 mod judge;
 mod late;
+pub mod learned;
 pub mod locks;
 pub mod manage;
 pub mod mcp;
@@ -42,6 +43,7 @@ pub mod notify;
 mod ops;
 pub use ops::image_mime;
 pub mod pending;
+mod push;
 mod sanitize;
 pub mod scope;
 mod self_check;
@@ -200,9 +202,10 @@ pub const ROUND_MCP_ARGS: &str = "a round's call takes short arguments";
 pub const ROUND_MCP_MAX_ARGS: usize = 2048;
 /// What a round given no connected apps is told by the MCP tools.
 pub const ROUND_NO_MCP: &str = "this round reads no connected app: leave them out of your report";
-/// Why what a round would send out waits for the person.
+/// Why what a round would send out waited for the person, until a round left nothing waiting:
+/// items set aside before carry it.
 pub const ROUND_REACHES: &str = "a round reaches nothing outside by itself";
-/// Why a round's change to a unit waits for the person.
+/// Why a round's change to a unit waited for the person (`ROUND_REACHES`).
 pub const ROUND_UNITS: &str = "a round changes no service";
 /// The tools a round never uses: each changes something, or needs the person.
 const ROUND_REFUSED: [&str; 29] = [
@@ -291,8 +294,9 @@ pub struct Config {
     pub review: bool,
     /// A round (`--unattended`, S-71): nobody watches and nobody answers. It only reads: its
     /// commands run read-only with no new privileges, what changes something is refused
-    /// (`ROUND_ONLY_READS`), what reaches out waits for the person, no permission window covers
-    /// it, and a judge that does not answer withholds the text and ends it.
+    /// (`ROUND_ONLY_READS`), and so is what reaches out: nothing waits for the person. No
+    /// permission window covers it, and a judge that does not answer withholds the text and ends
+    /// it.
     pub unattended: bool,
     /// A round's (`--mcp-calls`): how many calls to connectors it may run (`round.max_mcp_calls`);
     /// 0 none.
@@ -1502,6 +1506,19 @@ impl ToolHost {
             // With each identity file Clio's ssh agent uses walled as `~/.ssh` (S-75).
             let rules = h.rules();
             let agent_keys = h.cfg.ssh.as_ref().map(ssh::agent_keys).unwrap_or_default();
+            // Nobody gets into this machine from the chat (S-96): refused before its class, so
+            // nothing waits, and neither a yes, bypass, a window nor the judge opens it.
+            let command = map.get("command").and_then(Value::as_str);
+            if rules.call_gives_access(&req.tool, command, real.as_deref()) {
+                let at = (h.cfg.state.as_path(), h.cfg.run.as_str());
+                return self.refuse_in_review(
+                    Some(at),
+                    &req,
+                    &req.args,
+                    "access/refused",
+                    ask::ACCESS_REFUSED,
+                );
+            }
             // Clio's agent, or a socket of this machine, never goes past the first host (S-75).
             if req.tool == "exec"
                 && let Some(command) = map.get("command").and_then(Value::as_str)
@@ -1599,6 +1616,20 @@ impl ToolHost {
                 }
                 _ => None,
             };
+            // A round (nobody watches it) never reaches out by itself, nor changes a unit through
+            // the service manager its sockets reach: refused, as what has a class is (`aside_at`),
+            // so nothing waits (S-71). Asking this machine's Docker what it has is reading.
+            if self.unattended && req.tool == "exec" && {
+                let command = map.get("command").and_then(Value::as_str).unwrap_or("");
+                map.get("network").and_then(Value::as_bool) == Some(true)
+                    || rules.sends_by_itself(command)
+                    || rules.uses_sudo(command)
+                    || rules.changes_units(command)
+            } {
+                let at = (h.cfg.state.as_path(), h.cfg.run.as_str());
+                let rule = "round/read-only";
+                return self.refuse_in_review(Some(at), &req, &req.args, rule, ROUND_ONLY_READS);
+            }
             // Nobody at the chat, or a turn of Clio's own (S-81): what reaches another machine by
             // itself, or uses `sudo`, waits as a `send` (`AWAY_KEPT`); asking for the network alone
             // (a build's downloads) or asking this machine's Docker what it has does not. Before its class: a `delete` that also reaches out
@@ -1631,19 +1662,6 @@ impl ToolHost {
             // the command: what it read may be what wants out.
             if reaches && self.is_suspect(&req.session) {
                 return self.aside(h, &req, ask::Class::Send, Some(SUSPECT_REASON), cancel);
-            }
-            // A round (nobody watches it) never reaches out by itself, nor changes a unit through
-            // the service manager its sockets reach: it waits for the person.
-            if reaches && self.unattended {
-                return self.aside(h, &req, ask::Class::Send, Some(ROUND_REACHES), cancel);
-            }
-            if self.unattended
-                && req.tool == "exec"
-                && h.cfg
-                    .rules
-                    .changes_units(map.get("command").and_then(Value::as_str).unwrap_or(""))
-            {
-                return self.aside(h, &req, ask::Class::Control, Some(ROUND_UNITS), cancel);
             }
             if req.tool == "exec" && map.get("background").and_then(Value::as_bool) == Some(true) {
                 if self.review || self.writer() {

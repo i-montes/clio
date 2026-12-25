@@ -408,7 +408,7 @@ impl ToolHost {
 
 impl ToolHost {
     /// A source set in a session of this host or left in the run folder's file.
-    fn marked(&self, source: &'static str) -> bool {
+    pub(crate) fn marked(&self, source: &'static str) -> bool {
         lock(&self.sessions)
             .values()
             .any(|t| t.sources.contains(&source))
