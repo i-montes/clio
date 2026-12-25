@@ -1572,7 +1572,8 @@ fn host_report(o: &mut Report, found: Result<(clio_node::Launcher, Result<(), St
             None,
         ),
     }
-    if matches!(found, Ok((Launcher::Bwrap, _))) {
+    // The page's server has no `sudo` itself (`NoNewPrivileges`); the turns it starts do.
+    if matches!(found, Ok((Launcher::Bwrap, _))) && !super::outside::no_new_privileges() {
         o.say(
             Level::Warn,
             pick(

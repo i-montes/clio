@@ -71,8 +71,8 @@ pub(crate) struct JobWalls {
     pub(crate) read_only: Vec<PathBuf>,
     /// `false` for a client's line: no login files, the system's `PATH`.
     pub(crate) login: bool,
-    /// What its command runs after: for a client's line, its `PATH` and (a credential client's)
-    /// `walls::CRED_ENV`.
+    /// What its command runs after: for a client's line, its `PATH`, (a credential client's)
+    /// `walls::CRED_ENV` and (Docker's) `docker::exports`.
     pub(crate) prefix: String,
     /// It was nothing but clients: its stores were opened.
     pub(crate) pure: bool,
@@ -205,15 +205,21 @@ impl ToolHost {
             login: line.is_none(),
             prefix: match &line {
                 None => String::new(),
-                Some(_) => format!(
-                    "export PATH='{}'\n{}",
-                    self.system_path
-                        .iter()
-                        .map(|d| d.to_string_lossy().replace('\'', "'\\''"))
-                        .collect::<Vec<_>>()
-                        .join(":"),
-                    if cred { crate::walls::CRED_ENV } else { "" }
-                ),
+                Some(_) => {
+                    format!(
+                        "export PATH='{}'\n{}",
+                        self.system_path
+                            .iter()
+                            .map(|d| d.to_string_lossy().replace('\'', "'\\''"))
+                            .collect::<Vec<_>>()
+                            .join(":"),
+                        if cred { crate::walls::CRED_ENV } else { "" }
+                    ) + &if keys.contains(&"docker") {
+                        crate::docker::exports(&h.cfg.home)
+                    } else {
+                        String::new()
+                    }
+                }
             },
             pure: line.is_some(),
             env,

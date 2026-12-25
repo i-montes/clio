@@ -407,15 +407,15 @@ const REACHING: [&str; 8] = [
     "docker -H ssh://otra ps",
 ];
 
-/// What the person's yes would not make work under `bwrap`: `sudo`, and this machine's Docker,
-/// its socket hidden.
+/// What the person's yes would not make work under `bwrap`: `sudo`, and this machine's Docker on
+/// a line that is not its own, its socket hidden.
 const IN_VAIN: [&str; 6] = [
-    "sudo -n du /x",
+    "sudo -n cat /x",
     "sudo rm -r /x",
     "cd proj && sudo -n true; echo $?",
-    "docker logs x",
-    "cd proj && docker compose up -d",
-    "docker volume rm x",
+    "docker restart x; echo done",
+    "cd proj && docker compose up -d | tail",
+    "docker volume rm x && echo done",
 ];
 
 /// Each of `REACHING` waits with `AWAY_KEPT` as a send, its own class or not, each of `IN_VAIN` is
@@ -725,7 +725,7 @@ fn only_what_a_yes_cannot_fix_is_refused_instead_of_asked() {
     let person = host(&e, |_| {});
     let r = exec(&person, "p1", "sudo -n true");
     assert_eq!(r.decision.outcome, "allow", "it runs, and fails: {r:?}");
-    let r = exec(&person, "p2", "docker volume rm x");
+    let r = exec(&person, "p2", "docker volume rm x; echo done");
     assert_eq!(r.decision.rule, "host/cannot-work", "{r:?}");
     // What bypass answers asks nobody, so it runs as it did, `sudo` failing in it.
     std::fs::create_dir(e.r.join("home/proj/old")).unwrap();

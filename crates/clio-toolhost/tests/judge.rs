@@ -373,7 +373,7 @@ fn a_suspect_session_asks_before_it_reaches_out() {
                 && p.reason.as_deref() == Some(clio_toolhost::SUSPECT_REASON))
     );
     // What cannot work here is refused instead: nobody is asked in vain (S-81).
-    for command in ["sudo -n true", "docker ps"] {
+    for command in ["sudo -n true", "docker ps | cat"] {
         let r = call(&e, "s", "c4", "exec", json!({ "command": command }));
         assert_eq!(r.decision.rule, "host/cannot-work", "{command}: {r:?}");
     }

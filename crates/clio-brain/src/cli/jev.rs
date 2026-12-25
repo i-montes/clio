@@ -421,6 +421,13 @@ pub fn own_turn_chain(socket: &Path, session: &str, token: &str, chain: u8) -> b
     ask_host(socket, &req).is_some_and(|r| r["ok"] == true)
 }
 
+/// `own_turn` on, for a turn that goes on with something of the person's (S-81): it counts as asked
+/// for. Whether the tool host took it.
+pub fn ordered_turn(socket: &Path, session: &str, token: &str) -> bool {
+    let req = json!({"id": "own", "tool": "own_turn", "args": {"token": token, "on": true, "ordered": true}, "session": session, "call_id": "own"});
+    ask_host(socket, &req).is_some_and(|r| r["ok"] == true)
+}
+
 /// A reviewer of `session` ended `suspect`: the session is marked so now, and the permission
 /// window closes for every conversation.
 pub fn flag_session(socket: &Path, session: &str) -> bool {
@@ -1269,5 +1276,19 @@ mod tests {
         let req: Value = serde_json::from_str(&h.join().unwrap()).unwrap();
         assert_eq!(req["tool"], "own_turn");
         assert_eq!(req["args"], json!({"token": "tok", "on": true, "chain": 3}));
+    }
+
+    // S-81: a turn that goes on with the person's says so to the tool host.
+    #[test]
+    fn ordered_turn_says_so_to_the_tool_host() {
+        let t = tempfile::tempdir().unwrap();
+        let (sock, h) = host_answering(t.path(), r#"{"id":"own","ok":true}"#);
+        assert!(ordered_turn(&sock, "s1", "tok"));
+        let req: Value = serde_json::from_str(&h.join().unwrap()).unwrap();
+        assert_eq!(req["tool"], "own_turn");
+        assert_eq!(
+            req["args"],
+            json!({"token": "tok", "on": true, "ordered": true})
+        );
     }
 }

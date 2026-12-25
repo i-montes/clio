@@ -288,6 +288,12 @@ pub trait Session: Send + Sync {
     fn own_turn_chain(&self, _chain: u8) -> bool {
         self.own_turn(true)
     }
+    /// `own_turn(true)` for a turn that goes on with something of the person's (their turn a restart
+    /// cut, the one after their yes): it counts as asked for (S-81, `ToolHost::ordered`), so `sudo`
+    /// works in it as in theirs. Whether the tool host took it.
+    fn ordered_turn(&self) -> bool {
+        self.own_turn(true)
+    }
     /// The memory holds the first day's last entry (`FIRST_DAY_DONE`, S-72).
     fn first_day_over(&self) -> bool {
         false

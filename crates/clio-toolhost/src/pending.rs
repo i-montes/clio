@@ -748,7 +748,7 @@ pub(crate) fn already_text(p: &Pending) -> String {
 /// make work: `sudo` where commands get no new privileges.
 pub const NO_SUDO_HERE: &str = "there is no sudo here, and the person's approval would not change that, so they were not asked: do it without sudo, or tell them the exact command to run in their own terminal";
 /// The same for this machine's Docker, its socket hidden from the line.
-pub const NO_DOCKER_HERE: &str = "this command does not reach this machine's Docker, and the person's approval would not change that, so they were not asked: do it without Docker, or tell them the exact command to run in their own terminal";
+pub const NO_DOCKER_HERE: &str = "this command does not reach this machine's Docker, and the person's approval would not change that, so they were not asked: run docker alone on its line (a cd before it is fine; no pipe, `;`, script or sudo), or tell them the exact command to run in their own terminal";
 
 /// Why `command` would not work here even with the person's yes, from how this host runs its
 /// commands now: `sudo` under a launcher that gives no new privileges, or this machine's Docker
@@ -1261,7 +1261,8 @@ impl ToolHost {
         };
         draft.what = self.clean(shown(&draft));
         // One with a reason of its own is asked for that reason, each time (S-95).
-        if matches!(reason, None | Some(crate::mcp::ASK_TOOL)) && self.may_learn(&draft.session) {
+        let teaches = [crate::mcp::ASK_TOOL, crate::ask::DOCKER_DELETES];
+        if reason.is_none_or(|r| teaches.contains(&r)) && self.may_learn(&draft.session) {
             draft.kinds = self.kinds_of(&draft);
         }
         // Under bypass the judge answers in the person's place; an act it flags is refused, and
@@ -1859,6 +1860,13 @@ impl ToolHost {
         if p.tool == "exec" {
             self.exec_available()
                 .map_err(|why| format!("no console: {why}"))?;
+            // What a compose file says may have changed while it waited: looked at again.
+            if matches!(
+                self.docker_look(h, shown(&p)),
+                Some(crate::docker::Look::Refused | crate::docker::Look::Unread)
+            ) {
+                return Err(crate::docker::CHANGED.into());
+            }
         }
         let real = match p.args.get("path").and_then(Value::as_str) {
             Some(raw) => Some(h.path(raw).map_err(|(_, why)| why)?),
