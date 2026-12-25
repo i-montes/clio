@@ -915,14 +915,16 @@ fn killing_clio_with_sigkill_leaves_no_pi_and_no_toolhost() {
     assert_eq!(v["orphans_left"], json!([]));
 }
 
-// A message from the page that the open terminal took and that was with the model when the terminal
+// A message from the page that the open terminal took, and of which a tool had come when the terminal
 // was killed (`kill -9`): the page says it was not finished, and it is never sent again.
 #[test]
 fn a_page_message_the_killed_terminal_had_sent_is_not_sent_again() {
     if can_run("page_sigkill", true).is_none() {
         return;
     }
-    let w = World::new(r#"[{"text":"hello from the fake model"},{"hang":true}]"#);
+    let w = World::new(
+        r#"[{"text":"hello from the fake model"},{"tool_calls":[{"name":"read","arguments":{"reason":"mirar","path":"x"}}]},{"hang":true}]"#,
+    );
     let cfg_path = w.home().join(".config/clio/config.json");
     let mut cfg: Value =
         serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
@@ -945,7 +947,7 @@ fn a_page_message_the_killed_terminal_had_sent_is_not_sent_again() {
         .lines()
         .filter(|l| l.contains("manda el correo"))
         .count();
-    assert_eq!(asked, 1, "{log}");
+    assert_eq!(asked, 2, "{log}");
     let events = std::fs::read_to_string(chat.join("principal.events.jsonl")).unwrap();
     let last: Value = serde_json::from_str(events.lines().last().unwrap()).unwrap();
     assert_eq!(last["outcome"], "stopped", "{events}");
