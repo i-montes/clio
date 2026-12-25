@@ -125,7 +125,12 @@ impl Env {
     fn one(&self, command: &str) -> Kind {
         let k = self.kinds(command);
         let Some([k]) = k.as_deref() else {
-            panic!("{command}: {k:?}");
+            let set = Command::new("/usr/bin/git")
+                .args(["config", "--list", "--show-scope"])
+                .env("HOME", &self.home)
+                .current_dir(self.proj())
+                .output();
+            panic!("{command}: {k:?} {set:?}");
         };
         k.clone()
     }
