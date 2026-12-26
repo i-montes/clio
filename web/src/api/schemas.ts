@@ -30,6 +30,10 @@ export const StateSchema = z.object({
   version: z.string(),
   language: z.enum(["es", "en"]),
   config_error: z.string().nullable(),
+  /** What a new Clio lacks before she can answer: the page asks for it first (`pages/welcome`). */
+  setup: z.enum(["vault", "model"]).nullable().default(null),
+  /** Her first conversation is not over. */
+  first_day: z.boolean().default(false),
   mode: z.enum(["host", "copy"]).nullable(),
   provider: z.string().nullable(),
   model: z.string().nullable(),
@@ -642,6 +646,7 @@ export const KeysSchema = z.object({
       provider: z.string(),
       prefix: z.string(),
       key: z.boolean(),
+      /** Its key is a sign-in, never typed. */
       terminal: z.boolean(),
       models: z.array(z.string()),
       chosen: z.string(),

@@ -717,7 +717,7 @@ pub fn wizard(
     ui.view.page = Page::Doing;
     opts.update = action == Action::Update;
     // Every question first; after the last answer nothing stops until the end.
-    let (failed, replaced, left, blocked, said) = {
+    let (failed, replaced, left, blocked, page, said) = {
         let mut r = super::run_with(dirs, lang, sys, pins, opts.clone(), &mut ui);
         r.ask_all(&steps);
         r.all(&steps);
@@ -727,6 +727,7 @@ pub fn wizard(
             r.replaced,
             r.left,
             r.blocked,
+            r.page,
             std::mem::take(&mut r.said),
         )
     };
@@ -752,7 +753,8 @@ pub fn wizard(
     };
     use std::io::IsTerminal;
     let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-    pieces_at_end(dirs, lang, action, terminal, &mut ui);
+    // A person who goes on in the page is done here: the pieces' questions wait for `clio update`.
+    pieces_at_end(dirs, lang, action, terminal && !page, &mut ui);
     ui.view.page = done_page(dirs, lang, action, &end);
     ui.close();
     ui.print();
@@ -762,6 +764,22 @@ pub fn wizard(
     }
     if failed || blocked.is_some() {
         return Ok(1);
+    }
+    if opens_chat(opts.new_install, &end) && page {
+        return match crate::cli::web::from_chat(dirs) {
+            Ok(said) => {
+                println!("\n{said}");
+                Ok(0)
+            }
+            Err(e) => {
+                println!(
+                    "{}\n{}",
+                    crate::cli::tui::sanitize::multiline(&e),
+                    t(M::PageFailed)
+                );
+                Ok(1)
+            }
+        };
     }
     if opens_chat(opts.new_install, &end) {
         // The person types nothing else: this process becomes the chat.

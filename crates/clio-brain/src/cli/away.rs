@@ -2692,6 +2692,8 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
     // Each item set aside in a turn is a card on the page, once.
     let shown = std::sync::Mutex::new(std::collections::HashSet::<String>::new());
     let turned = |s: &dyn Session| {
+        // The first day ends here too (S-72): its box is the terminal's, which offers it there.
+        let _ = super::pending::bypass_offer(d, || s.first_day_over(), &s.marks().0, None);
         let mut seen = shown
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
