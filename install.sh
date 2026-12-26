@@ -144,6 +144,8 @@ clio_install() {
     # so the screens would never get one.
     term=$(tty <&2 2>/dev/null) || term=''
     case "$term" in /dev/?*) ;; *) term=/dev/tty ;; esac
+    # After `su - somebody` that name is the other user's: Linux reads /dev/tty as well.
+    [ "$os" = unknown-linux-gnu ] && ! (: <"$term") 2>/dev/null && term=/dev/tty
     if (: <"$term") 2>/dev/null; then
         # --fresh: what was just installed is not looked for again.
         exec "$bin/clio" setup --fresh <"$term"

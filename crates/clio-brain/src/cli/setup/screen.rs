@@ -707,6 +707,8 @@ pub fn wizard(
         }
     };
     ui.view.lang = Some(lang);
+    // The language is new to this process: what other commands say from here on is in it too.
+    crate::cli::words::set(lang);
     let t = |m: M| m.get(lang).to_owned();
     let Some(action) = choose(&mut ui, dirs, lang, resume) else {
         return Ok(0);
