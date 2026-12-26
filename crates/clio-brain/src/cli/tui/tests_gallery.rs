@@ -232,6 +232,7 @@ pub(super) fn block_ask(args: serde_json::Value, suspect: bool) -> super::ask::B
         expires_ms: 1,
         state: clio_toolhost::pending::State::Waiting,
         reason: None,
+        kinds: vec![],
         granted: None,
     };
     super::ask::BlockAsk::new(&p, suspect).unwrap()
@@ -263,6 +264,7 @@ pub(super) fn skill_ask(
         expires_ms: 1,
         state: clio_toolhost::pending::State::Waiting,
         reason: Some(reason.into()),
+        kinds: vec![],
         granted: None,
     };
     super::ask::BlockAsk::new(&p, suspect).unwrap()
@@ -297,6 +299,7 @@ pub(super) fn service_ask(
         expires_ms: 1,
         state: clio_toolhost::pending::State::Waiting,
         reason: Some("a service always waits for your approval".into()),
+        kinds: vec![],
         granted: None,
     };
     super::ask::BlockAsk::new(&p, suspect).unwrap()
@@ -960,13 +963,13 @@ fn command_states() -> Vec<(&'static str, App)> {
     out
 }
 
-/// The round: its notices when a chat opens, what it set aside in the one box, and `/round`.
+/// The round: its notices when a chat opens, what one set aside before it stopped leaving anything
+/// waiting in the one box, and `/round`.
 fn round_states(out: &mut Vec<(&'static str, App)>) {
     let mut a = pi(true);
     for n in [
         "the round at 08:00: «disk-root» The root disk is at 86 % (df -h /); the build cache takes 48 GB. I propose clearing it: `docker buildx prune`.",
         "the round at 08:00: «backup-notes» resolved: The backup ran again last night.",
-        "the round at 08:00: 1 action(s) it found wait for your yes: the approval box asks when a chat opens (or clio pending)",
     ] {
         a.chat.items.push(Item::Note(n.into()));
     }
@@ -994,9 +997,8 @@ fn round_states(out: &mut Vec<(&'static str, App)>) {
         root.join("state.json"),
         serde_json::json!({"last_start_ms": now - 3_600_000, "rounds": [
             {"start_ms": now - 9 * 3_600_000, "ms": 74_000, "by": "timer", "run": "20261119-000000-a1b2", "outcome": "nothing to tell"},
-            {"start_ms": now - 3_600_000, "ms": 131_000, "by": "timer", "run": "20261119-080000-c3d4", "outcome": "2 thing(s) found, 2 told", "aside": 1,
-             "notices": ["the round at 08:00: «disk-root» The root disk is at 86 % (df -h /); the build cache takes 48 GB. I propose clearing it: `docker buildx prune`.",
-                         "the round at 08:00: 1 action(s) it found wait for your yes: the approval box asks when a chat opens (or clio pending)"]}
+            {"start_ms": now - 3_600_000, "ms": 131_000, "by": "timer", "run": "20261119-080000-c3d4", "outcome": "1 thing(s) found, 1 told",
+             "notices": ["the round at 08:00: «disk-root» The root disk is at 86 % (df -h /); the build cache takes 48 GB. I propose clearing it: `docker buildx prune`."]}
         ]})
         .to_string(),
     )
@@ -1047,6 +1049,7 @@ pub(super) fn mcp_ask() -> super::ask::BlockAsk {
         expires_ms: 1,
         state: clio_toolhost::pending::State::Waiting,
         reason: Some("the person asked for GitHub's tools".into()),
+        kinds: vec![],
         granted: None,
     };
     super::ask::BlockAsk::new(&p, false).unwrap()
@@ -1362,6 +1365,7 @@ pub(super) fn manage_item(
         expires_ms: 1,
         state: clio_toolhost::pending::State::Waiting,
         reason: reason.map(str::to_owned),
+        kinds: vec![],
         granted: None,
     }
 }

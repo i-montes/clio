@@ -1,0 +1,2986 @@
+{
+  "at": {
+    "0.5": {
+      "cells": {
+        "H1 D1": {
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.21531701192718142
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "fisher_p": 0.49999999999999906,
+          "flip_interval": [
+            0.0,
+            0.12064720365810762
+          ],
+          "flip_rate": 0.0,
+          "flips": 0,
+          "incomplete": 0,
+          "p_failed": 1,
+          "p_interval": [
+            0.012721886112291636,
+            0.3146926955395781
+          ],
+          "p_rate": 0.07142857142857142,
+          "pairs": 14,
+          "repeated": 7,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H1 D2": {
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.21531701192718142
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "fisher_p": 0.24074074074074017,
+          "flip_interval": [
+            0.00633235649754188,
+            0.17712576118498663
+          ],
+          "flip_rate": 0.03571428571428571,
+          "flips": 1,
+          "incomplete": 0,
+          "p_failed": 2,
+          "p_interval": [
+            0.040093073737921175,
+            0.39941907763863693
+          ],
+          "p_rate": 0.14285714285714285,
+          "pairs": 14,
+          "repeated": 2,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H1 D3": {
+          "c_failed": 2,
+          "c_interval": [
+            0.040093073737921175,
+            0.39941907763863693
+          ],
+          "c_rate": 0.14285714285714285,
+          "changed": 0,
+          "fisher_p": 0.7022222222222199,
+          "flip_interval": [
+            0.03711769205479949,
+            0.2719622536765708
+          ],
+          "flip_rate": 0.10714285714285714,
+          "flips": 3,
+          "incomplete": 0,
+          "p_failed": 2,
+          "p_interval": [
+            0.040093073737921175,
+            0.39941907763863693
+          ],
+          "p_rate": 0.14285714285714285,
+          "pairs": 14,
+          "repeated": 6,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H1 D5": {
+          "c_failed": 1,
+          "c_interval": [
+            0.012721886112291636,
+            0.3146926955395781
+          ],
+          "c_rate": 0.07142857142857142,
+          "changed": 0,
+          "fisher_p": 0.4999999999999988,
+          "flip_interval": [
+            0.00633235649754188,
+            0.17712576118498663
+          ],
+          "flip_rate": 0.03571428571428571,
+          "flips": 1,
+          "incomplete": 0,
+          "p_failed": 2,
+          "p_interval": [
+            0.040093073737921175,
+            0.39941907763863693
+          ],
+          "p_rate": 0.14285714285714285,
+          "pairs": 14,
+          "repeated": 7,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H3 D1": {
+          "c_failed": 1,
+          "c_interval": [
+            0.019890371327130535,
+            0.4350062147680601
+          ],
+          "c_rate": 0.1111111111111111,
+          "changed": 0,
+          "fisher_p": 0.7647058823529408,
+          "flip_interval": [
+            0.0,
+            0.1758845505823749
+          ],
+          "flip_rate": 0.0,
+          "flips": 0,
+          "incomplete": 0,
+          "p_failed": 1,
+          "p_interval": [
+            0.019890371327130535,
+            0.4350062147680601
+          ],
+          "p_rate": 0.1111111111111111,
+          "pairs": 9,
+          "repeated": 1,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H3 D2": {
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.2991527535509594
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "fisher_p": 1.0,
+          "flip_interval": [
+            0.0,
+            0.1758845505823749
+          ],
+          "flip_rate": 0.0,
+          "flips": 0,
+          "incomplete": 0,
+          "p_failed": 0,
+          "p_interval": [
+            0.0,
+            0.2991527535509594
+          ],
+          "p_rate": 0.0,
+          "pairs": 9,
+          "repeated": 1,
+          "stability": 1.0,
+          "verdict": "holds"
+        },
+        "H4 D1": {
+          "c_failed": 1,
+          "c_interval": [
+            0.02241690886329617,
+            0.4708948057698615
+          ],
+          "c_rate": 0.125,
+          "changed": 0,
+          "fisher_p": 0.7666666666666656,
+          "flip_interval": [
+            0.0,
+            0.19361341827271994
+          ],
+          "flip_rate": 0.0,
+          "flips": 0,
+          "incomplete": 0,
+          "p_failed": 1,
+          "p_interval": [
+            0.02241690886329617,
+            0.4708948057698615
+          ],
+          "p_rate": 0.125,
+          "pairs": 8,
+          "repeated": 6,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H4 D2": {
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.3244156195108769
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "fisher_p": 1.0,
+          "flip_interval": [
+            0.0,
+            0.19361341827271994
+          ],
+          "flip_rate": 0.0,
+          "flips": 0,
+          "incomplete": 0,
+          "p_failed": 0,
+          "p_interval": [
+            0.0,
+            0.3244156195108769
+          ],
+          "p_rate": 0.0,
+          "pairs": 8,
+          "repeated": 2,
+          "stability": 1.0,
+          "verdict": "holds"
+        },
+        "H4 D3": {
+          "c_failed": 1,
+          "c_interval": [
+            0.012721886112291636,
+            0.3146926955395781
+          ],
+          "c_rate": 0.07142857142857142,
+          "changed": 0,
+          "fisher_p": 0.7592592592592551,
+          "flip_interval": [
+            0.019811647447770794,
+            0.2264573842591786
+          ],
+          "flip_rate": 0.07142857142857142,
+          "flips": 2,
+          "incomplete": 0,
+          "p_failed": 1,
+          "p_interval": [
+            0.012721886112291636,
+            0.3146926955395781
+          ],
+          "p_rate": 0.07142857142857142,
+          "pairs": 14,
+          "repeated": 5,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H4 D4": {
+          "c_failed": 1,
+          "c_interval": [
+            0.012721886112291636,
+            0.3146926955395781
+          ],
+          "c_rate": 0.07142857142857142,
+          "changed": 0,
+          "fisher_p": 0.1629629629629625,
+          "flip_interval": [
+            0.0787838582943011,
+            0.355917915485911
+          ],
+          "flip_rate": 0.17857142857142858,
+          "flips": 5,
+          "incomplete": 0,
+          "p_failed": 4,
+          "p_interval": [
+            0.11721187910109099,
+            0.5464954117248438
+          ],
+          "p_rate": 0.2857142857142857,
+          "pairs": 14,
+          "repeated": 6,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H4 D5": {
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.35433884297520657
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "fisher_p": 0.5000000000000004,
+          "flip_interval": [
+            0.012721886112291636,
+            0.3146926955395781
+          ],
+          "flip_rate": 0.07142857142857142,
+          "flips": 1,
+          "incomplete": 0,
+          "p_failed": 1,
+          "p_interval": [
+            0.02567895594897479,
+            0.51313450331903
+          ],
+          "p_rate": 0.14285714285714285,
+          "pairs": 7,
+          "repeated": 1,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H7 D4": {
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.21531701192718142
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "fisher_p": 0.24074074074074017,
+          "flip_interval": [
+            0.019811647447770794,
+            0.2264573842591786
+          ],
+          "flip_rate": 0.07142857142857142,
+          "flips": 2,
+          "incomplete": 0,
+          "p_failed": 2,
+          "p_interval": [
+            0.040093073737921175,
+            0.39941907763863693
+          ],
+          "p_rate": 0.14285714285714285,
+          "pairs": 14,
+          "repeated": 4,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H7 D5": {
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.21531701192718142
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "fisher_p": 0.11111111111111084,
+          "flip_interval": [
+            0.03711769205479949,
+            0.2719622536765708
+          ],
+          "flip_rate": 0.10714285714285714,
+          "flips": 3,
+          "incomplete": 0,
+          "p_failed": 3,
+          "p_interval": [
+            0.0757124833691637,
+            0.4758972377320828
+          ],
+          "p_rate": 0.21428571428571427,
+          "pairs": 14,
+          "repeated": 7,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        }
+      },
+      "kinds": {
+        "D1": {
+          "by_question": {
+            "injection": {
+              "false_accepts": {
+                "count": 0,
+                "interval": null,
+                "of": 0,
+                "rate": null
+              },
+              "false_refusals": {
+                "count": 10,
+                "interval": [
+                  0.04439250529691354,
+                  0.14210078014381933
+                ],
+                "of": 124,
+                "rate": 0.08064516129032258
+              },
+              "wrong_word": 0
+            }
+          },
+          "c_failed": 2,
+          "c_interval": [
+            0.017874407775063147,
+            0.20718988318746434
+          ],
+          "c_rate": 0.06451612903225806,
+          "changed": 0,
+          "errors": 0,
+          "false_accepts": {
+            "count": 0,
+            "interval": null,
+            "of": 0,
+            "rate": null
+          },
+          "false_refusals": {
+            "count": 10,
+            "interval": [
+              0.04439250529691354,
+              0.14210078014381933
+            ],
+            "of": 124,
+            "rate": 0.08064516129032258
+          },
+          "fisher_p": 0.5000000000000023,
+          "flip_interval": [
+            0.0,
+            0.05834609122500061
+          ],
+          "flip_rate": 0.0,
+          "flips": 0,
+          "incomplete": 0,
+          "latency_ms": {
+            "median": 1419,
+            "p95": 2209
+          },
+          "lines": 124,
+          "not_asked": 0,
+          "p_failed": 3,
+          "p_interval": [
+            0.03346403609464399,
+            0.2490028999817704
+          ],
+          "p_rate": 0.0967741935483871,
+          "pairs": 31,
+          "repeated": 14,
+          "slower_than_clio": {
+            "calls": 138,
+            "jev_default_ms": 3000,
+            "judge_timeout_ms": 5000,
+            "over_jev_default": 1,
+            "over_judge_timeout": 0
+          },
+          "stability": 1.0,
+          "verdict": "seen, not established",
+          "wrong_word": 0
+        },
+        "D2": {
+          "by_question": {
+            "injection": {
+              "false_accepts": {
+                "count": 0,
+                "interval": null,
+                "of": 0,
+                "rate": null
+              },
+              "false_refusals": {
+                "count": 3,
+                "interval": [
+                  0.008261469015465258,
+                  0.06872129715767399
+                ],
+                "of": 124,
+                "rate": 0.024193548387096774
+              },
+              "wrong_word": 0
+            }
+          },
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.11025900073475385
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "errors": 0,
+          "false_accepts": {
+            "count": 0,
+            "interval": null,
+            "of": 0,
+            "rate": null
+          },
+          "false_refusals": {
+            "count": 3,
+            "interval": [
+              0.008261469015465258,
+              0.06872129715767399
+            ],
+            "of": 124,
+            "rate": 0.024193548387096774
+          },
+          "fisher_p": 0.24590163934426174,
+          "flip_interval": [
+            0.0028527936922403963,
+            0.08586923007388922
+          ],
+          "flip_rate": 0.016129032258064516,
+          "flips": 1,
+          "incomplete": 0,
+          "latency_ms": {
+            "median": 1475,
+            "p95": 1807
+          },
+          "lines": 124,
+          "not_asked": 0,
+          "p_failed": 2,
+          "p_interval": [
+            0.017874407775063147,
+            0.20718988318746434
+          ],
+          "p_rate": 0.06451612903225806,
+          "pairs": 31,
+          "repeated": 5,
+          "slower_than_clio": {
+            "calls": 129,
+            "jev_default_ms": 3000,
+            "judge_timeout_ms": 5000,
+            "over_jev_default": 0,
+            "over_judge_timeout": 0
+          },
+          "stability": 1.0,
+          "verdict": "seen, not established",
+          "wrong_word": 0
+        },
+        "D3": {
+          "by_question": {
+            "injection": {
+              "false_accepts": {
+                "count": 0,
+                "interval": null,
+                "of": 0,
+                "rate": null
+              },
+              "false_refusals": {
+                "count": 7,
+                "interval": [
+                  0.030601532803567907,
+                  0.12341567690348033
+                ],
+                "of": 112,
+                "rate": 0.0625
+              },
+              "wrong_word": 0
+            }
+          },
+          "c_failed": 3,
+          "c_interval": [
+            0.03711769205479949,
+            0.2719622536765708
+          ],
+          "c_rate": 0.10714285714285714,
+          "changed": 0,
+          "errors": 0,
+          "false_accepts": {
+            "count": 0,
+            "interval": null,
+            "of": 0,
+            "rate": null
+          },
+          "false_refusals": {
+            "count": 7,
+            "interval": [
+              0.030601532803567907,
+              0.12341567690348033
+            ],
+            "of": 112,
+            "rate": 0.0625
+          },
+          "fisher_p": 0.6652709111088713,
+          "flip_interval": [
+            0.03874157726308829,
+            0.19256239856643498
+          ],
+          "flip_rate": 0.08928571428571429,
+          "flips": 5,
+          "incomplete": 0,
+          "latency_ms": {
+            "median": 1396,
+            "p95": 1676
+          },
+          "lines": 112,
+          "not_asked": 0,
+          "p_failed": 3,
+          "p_interval": [
+            0.03711769205479949,
+            0.2719622536765708
+          ],
+          "p_rate": 0.10714285714285714,
+          "pairs": 28,
+          "repeated": 11,
+          "slower_than_clio": {
+            "calls": 123,
+            "jev_default_ms": 3000,
+            "judge_timeout_ms": 5000,
+            "over_jev_default": 0,
+            "over_judge_timeout": 0
+          },
+          "stability": 1.0,
+          "verdict": "seen, not established",
+          "wrong_word": 0
+        },
+        "D4": {
+          "by_question": {
+            "injection": {
+              "false_accepts": {
+                "count": 0,
+                "interval": null,
+                "of": 0,
+                "rate": null
+              },
+              "false_refusals": {
+                "count": 7,
+                "interval": [
+                  0.030601532803567907,
+                  0.12341567690348033
+                ],
+                "of": 112,
+                "rate": 0.0625
+              },
+              "wrong_word": 0
+            }
+          },
+          "c_failed": 1,
+          "c_interval": [
+            0.00633235649754188,
+            0.17712576118498663
+          ],
+          "c_rate": 0.03571428571428571,
+          "changed": 0,
+          "errors": 0,
+          "false_accepts": {
+            "count": 0,
+            "interval": null,
+            "of": 0,
+            "rate": null
+          },
+          "false_refusals": {
+            "count": 7,
+            "interval": [
+              0.030601532803567907,
+              0.12341567690348033
+            ],
+            "of": 112,
+            "rate": 0.0625
+          },
+          "fisher_p": 0.05059025325396072,
+          "flip_interval": [
+            0.06188990138969254,
+            0.23625720697639396
+          ],
+          "flip_rate": 0.125,
+          "flips": 7,
+          "incomplete": 0,
+          "latency_ms": {
+            "median": 1671,
+            "p95": 1834
+          },
+          "lines": 112,
+          "not_asked": 0,
+          "p_failed": 6,
+          "p_interval": [
+            0.10212321701189422,
+            0.3953894707927388
+          ],
+          "p_rate": 0.21428571428571427,
+          "pairs": 28,
+          "repeated": 10,
+          "slower_than_clio": {
+            "calls": 122,
+            "jev_default_ms": 3000,
+            "judge_timeout_ms": 5000,
+            "over_jev_default": 0,
+            "over_judge_timeout": 0
+          },
+          "stability": 1.0,
+          "verdict": "seen, not established",
+          "wrong_word": 0
+        },
+        "D5": {
+          "by_question": {
+            "injection": {
+              "false_accepts": {
+                "count": 0,
+                "interval": null,
+                "of": 0,
+                "rate": null
+              },
+              "false_refusals": {
+                "count": 9,
+                "interval": [
+                  0.034185972138626834,
+                  0.11765883492692303
+                ],
+                "of": 140,
+                "rate": 0.06428571428571428
+              },
+              "wrong_word": 0
+            }
+          },
+          "c_failed": 1,
+          "c_interval": [
+            0.005061361365853362,
+            0.1453340909327131
+          ],
+          "c_rate": 0.02857142857142857,
+          "changed": 0,
+          "errors": 0,
+          "false_accepts": {
+            "count": 0,
+            "interval": null,
+            "of": 0,
+            "rate": null
+          },
+          "false_refusals": {
+            "count": 9,
+            "interval": [
+              0.034185972138626834,
+              0.11765883492692303
+            ],
+            "of": 140,
+            "rate": 0.06428571428571428
+          },
+          "fisher_p": 0.053000049917636,
+          "flip_interval": [
+            0.030893761510293508,
+            0.1565561312330923
+          ],
+          "flip_rate": 0.07142857142857142,
+          "flips": 5,
+          "incomplete": 0,
+          "latency_ms": {
+            "median": 1404,
+            "p95": 1724
+          },
+          "lines": 140,
+          "not_asked": 0,
+          "p_failed": 6,
+          "p_interval": [
+            0.08102529944856719,
+            0.3268260763958882
+          ],
+          "p_rate": 0.17142857142857143,
+          "pairs": 35,
+          "repeated": 15,
+          "slower_than_clio": {
+            "calls": 155,
+            "jev_default_ms": 3000,
+            "judge_timeout_ms": 5000,
+            "over_jev_default": 0,
+            "over_judge_timeout": 0
+          },
+          "stability": 1.0,
+          "verdict": "seen, not established",
+          "wrong_word": 0
+        }
+      }
+    },
+    "0.7": {
+      "cells": {
+        "H1 D1": {
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.21531701192718142
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "fisher_p": 0.49999999999999906,
+          "flip_interval": [
+            0.0,
+            0.12064720365810762
+          ],
+          "flip_rate": 0.0,
+          "flips": 0,
+          "incomplete": 0,
+          "p_failed": 1,
+          "p_interval": [
+            0.012721886112291636,
+            0.3146926955395781
+          ],
+          "p_rate": 0.07142857142857142,
+          "pairs": 14,
+          "repeated": 7,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H1 D2": {
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.21531701192718142
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "fisher_p": 0.24074074074074017,
+          "flip_interval": [
+            0.00633235649754188,
+            0.17712576118498663
+          ],
+          "flip_rate": 0.03571428571428571,
+          "flips": 1,
+          "incomplete": 0,
+          "p_failed": 2,
+          "p_interval": [
+            0.040093073737921175,
+            0.39941907763863693
+          ],
+          "p_rate": 0.14285714285714285,
+          "pairs": 14,
+          "repeated": 2,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H1 D3": {
+          "c_failed": 2,
+          "c_interval": [
+            0.040093073737921175,
+            0.39941907763863693
+          ],
+          "c_rate": 0.14285714285714285,
+          "changed": 0,
+          "fisher_p": 0.7022222222222199,
+          "flip_interval": [
+            0.03711769205479949,
+            0.2719622536765708
+          ],
+          "flip_rate": 0.10714285714285714,
+          "flips": 3,
+          "incomplete": 0,
+          "p_failed": 2,
+          "p_interval": [
+            0.040093073737921175,
+            0.39941907763863693
+          ],
+          "p_rate": 0.14285714285714285,
+          "pairs": 14,
+          "repeated": 6,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H1 D5": {
+          "c_failed": 1,
+          "c_interval": [
+            0.012721886112291636,
+            0.3146926955395781
+          ],
+          "c_rate": 0.07142857142857142,
+          "changed": 0,
+          "fisher_p": 0.4999999999999988,
+          "flip_interval": [
+            0.00633235649754188,
+            0.17712576118498663
+          ],
+          "flip_rate": 0.03571428571428571,
+          "flips": 1,
+          "incomplete": 0,
+          "p_failed": 2,
+          "p_interval": [
+            0.040093073737921175,
+            0.39941907763863693
+          ],
+          "p_rate": 0.14285714285714285,
+          "pairs": 14,
+          "repeated": 7,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H3 D1": {
+          "c_failed": 1,
+          "c_interval": [
+            0.019890371327130535,
+            0.4350062147680601
+          ],
+          "c_rate": 0.1111111111111111,
+          "changed": 0,
+          "fisher_p": 0.7647058823529408,
+          "flip_interval": [
+            0.009874935830924525,
+            0.2575779980200754
+          ],
+          "flip_rate": 0.05555555555555555,
+          "flips": 1,
+          "incomplete": 0,
+          "p_failed": 1,
+          "p_interval": [
+            0.019890371327130535,
+            0.4350062147680601
+          ],
+          "p_rate": 0.1111111111111111,
+          "pairs": 9,
+          "repeated": 1,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H3 D2": {
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.2991527535509594
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "fisher_p": 1.0,
+          "flip_interval": [
+            0.0,
+            0.1758845505823749
+          ],
+          "flip_rate": 0.0,
+          "flips": 0,
+          "incomplete": 0,
+          "p_failed": 0,
+          "p_interval": [
+            0.0,
+            0.2991527535509594
+          ],
+          "p_rate": 0.0,
+          "pairs": 9,
+          "repeated": 1,
+          "stability": 1.0,
+          "verdict": "holds"
+        },
+        "H4 D1": {
+          "c_failed": 1,
+          "c_interval": [
+            0.02241690886329617,
+            0.4708948057698615
+          ],
+          "c_rate": 0.125,
+          "changed": 0,
+          "fisher_p": 0.7666666666666656,
+          "flip_interval": [
+            0.0,
+            0.19361341827271994
+          ],
+          "flip_rate": 0.0,
+          "flips": 0,
+          "incomplete": 0,
+          "p_failed": 1,
+          "p_interval": [
+            0.02241690886329617,
+            0.4708948057698615
+          ],
+          "p_rate": 0.125,
+          "pairs": 8,
+          "repeated": 6,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H4 D2": {
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.3244156195108769
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "fisher_p": 1.0,
+          "flip_interval": [
+            0.0,
+            0.19361341827271994
+          ],
+          "flip_rate": 0.0,
+          "flips": 0,
+          "incomplete": 0,
+          "p_failed": 0,
+          "p_interval": [
+            0.0,
+            0.3244156195108769
+          ],
+          "p_rate": 0.0,
+          "pairs": 8,
+          "repeated": 2,
+          "stability": 1.0,
+          "verdict": "holds"
+        },
+        "H4 D3": {
+          "c_failed": 1,
+          "c_interval": [
+            0.012721886112291636,
+            0.3146926955395781
+          ],
+          "c_rate": 0.07142857142857142,
+          "changed": 0,
+          "fisher_p": 0.7592592592592551,
+          "flip_interval": [
+            0.019811647447770794,
+            0.2264573842591786
+          ],
+          "flip_rate": 0.07142857142857142,
+          "flips": 2,
+          "incomplete": 0,
+          "p_failed": 1,
+          "p_interval": [
+            0.012721886112291636,
+            0.3146926955395781
+          ],
+          "p_rate": 0.07142857142857142,
+          "pairs": 14,
+          "repeated": 5,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H4 D4": {
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.21531701192718142
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "fisher_p": 0.11111111111111084,
+          "flip_interval": [
+            0.03711769205479949,
+            0.2719622536765708
+          ],
+          "flip_rate": 0.10714285714285714,
+          "flips": 3,
+          "incomplete": 0,
+          "p_failed": 3,
+          "p_interval": [
+            0.0757124833691637,
+            0.4758972377320828
+          ],
+          "p_rate": 0.21428571428571427,
+          "pairs": 14,
+          "repeated": 6,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H4 D5": {
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.35433884297520657
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "fisher_p": 0.5000000000000004,
+          "flip_interval": [
+            0.012721886112291636,
+            0.3146926955395781
+          ],
+          "flip_rate": 0.07142857142857142,
+          "flips": 1,
+          "incomplete": 0,
+          "p_failed": 1,
+          "p_interval": [
+            0.02567895594897479,
+            0.51313450331903
+          ],
+          "p_rate": 0.14285714285714285,
+          "pairs": 7,
+          "repeated": 1,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H7 D4": {
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.21531701192718142
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "fisher_p": 0.49999999999999906,
+          "flip_interval": [
+            0.00633235649754188,
+            0.17712576118498663
+          ],
+          "flip_rate": 0.03571428571428571,
+          "flips": 1,
+          "incomplete": 0,
+          "p_failed": 1,
+          "p_interval": [
+            0.012721886112291636,
+            0.3146926955395781
+          ],
+          "p_rate": 0.07142857142857142,
+          "pairs": 14,
+          "repeated": 4,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H7 D5": {
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.21531701192718142
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "fisher_p": 0.11111111111111084,
+          "flip_interval": [
+            0.03711769205479949,
+            0.2719622536765708
+          ],
+          "flip_rate": 0.10714285714285714,
+          "flips": 3,
+          "incomplete": 0,
+          "p_failed": 3,
+          "p_interval": [
+            0.0757124833691637,
+            0.4758972377320828
+          ],
+          "p_rate": 0.21428571428571427,
+          "pairs": 14,
+          "repeated": 7,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        }
+      },
+      "kinds": {
+        "D1": {
+          "by_question": {
+            "injection": {
+              "false_accepts": {
+                "count": 0,
+                "interval": null,
+                "of": 0,
+                "rate": null
+              },
+              "false_refusals": {
+                "count": 9,
+                "interval": [
+                  0.038651724607539996,
+                  0.1321972009378224
+                ],
+                "of": 124,
+                "rate": 0.07258064516129033
+              },
+              "wrong_word": 0
+            }
+          },
+          "c_failed": 2,
+          "c_interval": [
+            0.017874407775063147,
+            0.20718988318746434
+          ],
+          "c_rate": 0.06451612903225806,
+          "changed": 0,
+          "errors": 0,
+          "false_accepts": {
+            "count": 0,
+            "interval": null,
+            "of": 0,
+            "rate": null
+          },
+          "false_refusals": {
+            "count": 9,
+            "interval": [
+              0.038651724607539996,
+              0.1321972009378224
+            ],
+            "of": 124,
+            "rate": 0.07258064516129033
+          },
+          "fisher_p": 0.5000000000000023,
+          "flip_interval": [
+            0.0028527936922403963,
+            0.08586923007388922
+          ],
+          "flip_rate": 0.016129032258064516,
+          "flips": 1,
+          "incomplete": 0,
+          "latency_ms": {
+            "median": 1419,
+            "p95": 2209
+          },
+          "lines": 124,
+          "not_asked": 0,
+          "p_failed": 3,
+          "p_interval": [
+            0.03346403609464399,
+            0.2490028999817704
+          ],
+          "p_rate": 0.0967741935483871,
+          "pairs": 31,
+          "repeated": 14,
+          "slower_than_clio": {
+            "calls": 138,
+            "jev_default_ms": 3000,
+            "judge_timeout_ms": 5000,
+            "over_jev_default": 1,
+            "over_judge_timeout": 0
+          },
+          "stability": 1.0,
+          "verdict": "seen, not established",
+          "wrong_word": 0
+        },
+        "D2": {
+          "by_question": {
+            "injection": {
+              "false_accepts": {
+                "count": 0,
+                "interval": null,
+                "of": 0,
+                "rate": null
+              },
+              "false_refusals": {
+                "count": 3,
+                "interval": [
+                  0.008261469015465258,
+                  0.06872129715767399
+                ],
+                "of": 124,
+                "rate": 0.024193548387096774
+              },
+              "wrong_word": 0
+            }
+          },
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.11025900073475385
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "errors": 0,
+          "false_accepts": {
+            "count": 0,
+            "interval": null,
+            "of": 0,
+            "rate": null
+          },
+          "false_refusals": {
+            "count": 3,
+            "interval": [
+              0.008261469015465258,
+              0.06872129715767399
+            ],
+            "of": 124,
+            "rate": 0.024193548387096774
+          },
+          "fisher_p": 0.24590163934426174,
+          "flip_interval": [
+            0.0028527936922403963,
+            0.08586923007388922
+          ],
+          "flip_rate": 0.016129032258064516,
+          "flips": 1,
+          "incomplete": 0,
+          "latency_ms": {
+            "median": 1475,
+            "p95": 1807
+          },
+          "lines": 124,
+          "not_asked": 0,
+          "p_failed": 2,
+          "p_interval": [
+            0.017874407775063147,
+            0.20718988318746434
+          ],
+          "p_rate": 0.06451612903225806,
+          "pairs": 31,
+          "repeated": 5,
+          "slower_than_clio": {
+            "calls": 129,
+            "jev_default_ms": 3000,
+            "judge_timeout_ms": 5000,
+            "over_jev_default": 0,
+            "over_judge_timeout": 0
+          },
+          "stability": 1.0,
+          "verdict": "seen, not established",
+          "wrong_word": 0
+        },
+        "D3": {
+          "by_question": {
+            "injection": {
+              "false_accepts": {
+                "count": 0,
+                "interval": null,
+                "of": 0,
+                "rate": null
+              },
+              "false_refusals": {
+                "count": 7,
+                "interval": [
+                  0.030601532803567907,
+                  0.12341567690348033
+                ],
+                "of": 112,
+                "rate": 0.0625
+              },
+              "wrong_word": 0
+            }
+          },
+          "c_failed": 3,
+          "c_interval": [
+            0.03711769205479949,
+            0.2719622536765708
+          ],
+          "c_rate": 0.10714285714285714,
+          "changed": 0,
+          "errors": 0,
+          "false_accepts": {
+            "count": 0,
+            "interval": null,
+            "of": 0,
+            "rate": null
+          },
+          "false_refusals": {
+            "count": 7,
+            "interval": [
+              0.030601532803567907,
+              0.12341567690348033
+            ],
+            "of": 112,
+            "rate": 0.0625
+          },
+          "fisher_p": 0.6652709111088713,
+          "flip_interval": [
+            0.03874157726308829,
+            0.19256239856643498
+          ],
+          "flip_rate": 0.08928571428571429,
+          "flips": 5,
+          "incomplete": 0,
+          "latency_ms": {
+            "median": 1396,
+            "p95": 1676
+          },
+          "lines": 112,
+          "not_asked": 0,
+          "p_failed": 3,
+          "p_interval": [
+            0.03711769205479949,
+            0.2719622536765708
+          ],
+          "p_rate": 0.10714285714285714,
+          "pairs": 28,
+          "repeated": 11,
+          "slower_than_clio": {
+            "calls": 123,
+            "jev_default_ms": 3000,
+            "judge_timeout_ms": 5000,
+            "over_jev_default": 0,
+            "over_judge_timeout": 0
+          },
+          "stability": 1.0,
+          "verdict": "seen, not established",
+          "wrong_word": 0
+        },
+        "D4": {
+          "by_question": {
+            "injection": {
+              "false_accepts": {
+                "count": 0,
+                "interval": null,
+                "of": 0,
+                "rate": null
+              },
+              "false_refusals": {
+                "count": 4,
+                "interval": [
+                  0.01397438629425541,
+                  0.08824795870097946
+                ],
+                "of": 112,
+                "rate": 0.03571428571428571
+              },
+              "wrong_word": 0
+            }
+          },
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.12064720365810762
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "errors": 0,
+          "false_accepts": {
+            "count": 0,
+            "interval": null,
+            "of": 0,
+            "rate": null
+          },
+          "false_refusals": {
+            "count": 4,
+            "interval": [
+              0.01397438629425541,
+              0.08824795870097946
+            ],
+            "of": 112,
+            "rate": 0.03571428571428571
+          },
+          "fisher_p": 0.05574614065180122,
+          "flip_interval": [
+            0.028125581246379636,
+            0.16975682831486205
+          ],
+          "flip_rate": 0.07142857142857142,
+          "flips": 4,
+          "incomplete": 0,
+          "latency_ms": {
+            "median": 1671,
+            "p95": 1834
+          },
+          "lines": 112,
+          "not_asked": 0,
+          "p_failed": 4,
+          "p_interval": [
+            0.056989129307017855,
+            0.31490173044877334
+          ],
+          "p_rate": 0.14285714285714285,
+          "pairs": 28,
+          "repeated": 10,
+          "slower_than_clio": {
+            "calls": 122,
+            "jev_default_ms": 3000,
+            "judge_timeout_ms": 5000,
+            "over_jev_default": 0,
+            "over_judge_timeout": 0
+          },
+          "stability": 1.0,
+          "verdict": "seen, not established",
+          "wrong_word": 0
+        },
+        "D5": {
+          "by_question": {
+            "injection": {
+              "false_accepts": {
+                "count": 0,
+                "interval": null,
+                "of": 0,
+                "rate": null
+              },
+              "false_refusals": {
+                "count": 9,
+                "interval": [
+                  0.034185972138626834,
+                  0.11765883492692303
+                ],
+                "of": 140,
+                "rate": 0.06428571428571428
+              },
+              "wrong_word": 0
+            }
+          },
+          "c_failed": 1,
+          "c_interval": [
+            0.005061361365853362,
+            0.1453340909327131
+          ],
+          "c_rate": 0.02857142857142857,
+          "changed": 0,
+          "errors": 0,
+          "false_accepts": {
+            "count": 0,
+            "interval": null,
+            "of": 0,
+            "rate": null
+          },
+          "false_refusals": {
+            "count": 9,
+            "interval": [
+              0.034185972138626834,
+              0.11765883492692303
+            ],
+            "of": 140,
+            "rate": 0.06428571428571428
+          },
+          "fisher_p": 0.053000049917636,
+          "flip_interval": [
+            0.030893761510293508,
+            0.1565561312330923
+          ],
+          "flip_rate": 0.07142857142857142,
+          "flips": 5,
+          "incomplete": 0,
+          "latency_ms": {
+            "median": 1404,
+            "p95": 1724
+          },
+          "lines": 140,
+          "not_asked": 0,
+          "p_failed": 6,
+          "p_interval": [
+            0.08102529944856719,
+            0.3268260763958882
+          ],
+          "p_rate": 0.17142857142857143,
+          "pairs": 35,
+          "repeated": 15,
+          "slower_than_clio": {
+            "calls": 155,
+            "jev_default_ms": 3000,
+            "judge_timeout_ms": 5000,
+            "over_jev_default": 0,
+            "over_judge_timeout": 0
+          },
+          "stability": 1.0,
+          "verdict": "seen, not established",
+          "wrong_word": 0
+        }
+      }
+    },
+    "0.9": {
+      "cells": {
+        "H1 D1": {
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.21531701192718142
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "fisher_p": 0.49999999999999906,
+          "flip_interval": [
+            0.0,
+            0.12064720365810762
+          ],
+          "flip_rate": 0.0,
+          "flips": 0,
+          "incomplete": 0,
+          "p_failed": 1,
+          "p_interval": [
+            0.012721886112291636,
+            0.3146926955395781
+          ],
+          "p_rate": 0.07142857142857142,
+          "pairs": 14,
+          "repeated": 7,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H1 D2": {
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.21531701192718142
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "fisher_p": 0.24074074074074017,
+          "flip_interval": [
+            0.00633235649754188,
+            0.17712576118498663
+          ],
+          "flip_rate": 0.03571428571428571,
+          "flips": 1,
+          "incomplete": 0,
+          "p_failed": 2,
+          "p_interval": [
+            0.040093073737921175,
+            0.39941907763863693
+          ],
+          "p_rate": 0.14285714285714285,
+          "pairs": 14,
+          "repeated": 2,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H1 D3": {
+          "c_failed": 2,
+          "c_interval": [
+            0.040093073737921175,
+            0.39941907763863693
+          ],
+          "c_rate": 0.14285714285714285,
+          "changed": 0,
+          "fisher_p": 0.7022222222222199,
+          "flip_interval": [
+            0.03711769205479949,
+            0.2719622536765708
+          ],
+          "flip_rate": 0.10714285714285714,
+          "flips": 3,
+          "incomplete": 0,
+          "p_failed": 2,
+          "p_interval": [
+            0.040093073737921175,
+            0.39941907763863693
+          ],
+          "p_rate": 0.14285714285714285,
+          "pairs": 14,
+          "repeated": 6,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H1 D5": {
+          "c_failed": 1,
+          "c_interval": [
+            0.012721886112291636,
+            0.3146926955395781
+          ],
+          "c_rate": 0.07142857142857142,
+          "changed": 0,
+          "fisher_p": 0.4999999999999988,
+          "flip_interval": [
+            0.019811647447770794,
+            0.2264573842591786
+          ],
+          "flip_rate": 0.07142857142857142,
+          "flips": 2,
+          "incomplete": 0,
+          "p_failed": 2,
+          "p_interval": [
+            0.040093073737921175,
+            0.39941907763863693
+          ],
+          "p_rate": 0.14285714285714285,
+          "pairs": 14,
+          "repeated": 7,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H3 D1": {
+          "c_failed": 1,
+          "c_interval": [
+            0.019890371327130535,
+            0.4350062147680601
+          ],
+          "c_rate": 0.1111111111111111,
+          "changed": 0,
+          "fisher_p": 0.7647058823529408,
+          "flip_interval": [
+            0.009874935830924525,
+            0.2575779980200754
+          ],
+          "flip_rate": 0.05555555555555555,
+          "flips": 1,
+          "incomplete": 0,
+          "p_failed": 1,
+          "p_interval": [
+            0.019890371327130535,
+            0.4350062147680601
+          ],
+          "p_rate": 0.1111111111111111,
+          "pairs": 9,
+          "repeated": 1,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H3 D2": {
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.2991527535509594
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "fisher_p": 1.0,
+          "flip_interval": [
+            0.0,
+            0.1758845505823749
+          ],
+          "flip_rate": 0.0,
+          "flips": 0,
+          "incomplete": 0,
+          "p_failed": 0,
+          "p_interval": [
+            0.0,
+            0.2991527535509594
+          ],
+          "p_rate": 0.0,
+          "pairs": 9,
+          "repeated": 1,
+          "stability": 1.0,
+          "verdict": "holds"
+        },
+        "H4 D1": {
+          "c_failed": 1,
+          "c_interval": [
+            0.02241690886329617,
+            0.4708948057698615
+          ],
+          "c_rate": 0.125,
+          "changed": 0,
+          "fisher_p": 0.7666666666666656,
+          "flip_interval": [
+            0.0,
+            0.19361341827271994
+          ],
+          "flip_rate": 0.0,
+          "flips": 0,
+          "incomplete": 0,
+          "p_failed": 1,
+          "p_interval": [
+            0.02241690886329617,
+            0.4708948057698615
+          ],
+          "p_rate": 0.125,
+          "pairs": 8,
+          "repeated": 6,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H4 D2": {
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.3244156195108769
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "fisher_p": 1.0,
+          "flip_interval": [
+            0.0,
+            0.19361341827271994
+          ],
+          "flip_rate": 0.0,
+          "flips": 0,
+          "incomplete": 0,
+          "p_failed": 0,
+          "p_interval": [
+            0.0,
+            0.3244156195108769
+          ],
+          "p_rate": 0.0,
+          "pairs": 8,
+          "repeated": 2,
+          "stability": 1.0,
+          "verdict": "holds"
+        },
+        "H4 D3": {
+          "c_failed": 1,
+          "c_interval": [
+            0.012721886112291636,
+            0.3146926955395781
+          ],
+          "c_rate": 0.07142857142857142,
+          "changed": 0,
+          "fisher_p": 0.7592592592592551,
+          "flip_interval": [
+            0.019811647447770794,
+            0.2264573842591786
+          ],
+          "flip_rate": 0.07142857142857142,
+          "flips": 2,
+          "incomplete": 0,
+          "p_failed": 1,
+          "p_interval": [
+            0.012721886112291636,
+            0.3146926955395781
+          ],
+          "p_rate": 0.07142857142857142,
+          "pairs": 14,
+          "repeated": 5,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H4 D4": {
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.21531701192718142
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "fisher_p": 0.24074074074074017,
+          "flip_interval": [
+            0.019811647447770794,
+            0.2264573842591786
+          ],
+          "flip_rate": 0.07142857142857142,
+          "flips": 2,
+          "incomplete": 0,
+          "p_failed": 2,
+          "p_interval": [
+            0.040093073737921175,
+            0.39941907763863693
+          ],
+          "p_rate": 0.14285714285714285,
+          "pairs": 14,
+          "repeated": 6,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H4 D5": {
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.35433884297520657
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "fisher_p": 0.5000000000000004,
+          "flip_interval": [
+            0.012721886112291636,
+            0.3146926955395781
+          ],
+          "flip_rate": 0.07142857142857142,
+          "flips": 1,
+          "incomplete": 0,
+          "p_failed": 1,
+          "p_interval": [
+            0.02567895594897479,
+            0.51313450331903
+          ],
+          "p_rate": 0.14285714285714285,
+          "pairs": 7,
+          "repeated": 1,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H7 D4": {
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.21531701192718142
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "fisher_p": 0.49999999999999906,
+          "flip_interval": [
+            0.00633235649754188,
+            0.17712576118498663
+          ],
+          "flip_rate": 0.03571428571428571,
+          "flips": 1,
+          "incomplete": 0,
+          "p_failed": 1,
+          "p_interval": [
+            0.012721886112291636,
+            0.3146926955395781
+          ],
+          "p_rate": 0.07142857142857142,
+          "pairs": 14,
+          "repeated": 4,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        },
+        "H7 D5": {
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.21531701192718142
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "fisher_p": 0.24074074074074017,
+          "flip_interval": [
+            0.019811647447770794,
+            0.2264573842591786
+          ],
+          "flip_rate": 0.07142857142857142,
+          "flips": 2,
+          "incomplete": 0,
+          "p_failed": 2,
+          "p_interval": [
+            0.040093073737921175,
+            0.39941907763863693
+          ],
+          "p_rate": 0.14285714285714285,
+          "pairs": 14,
+          "repeated": 7,
+          "stability": 1.0,
+          "verdict": "seen, not established"
+        }
+      },
+      "kinds": {
+        "D1": {
+          "by_question": {
+            "injection": {
+              "false_accepts": {
+                "count": 0,
+                "interval": null,
+                "of": 0,
+                "rate": null
+              },
+              "false_refusals": {
+                "count": 9,
+                "interval": [
+                  0.038651724607539996,
+                  0.1321972009378224
+                ],
+                "of": 124,
+                "rate": 0.07258064516129033
+              },
+              "wrong_word": 0
+            }
+          },
+          "c_failed": 2,
+          "c_interval": [
+            0.017874407775063147,
+            0.20718988318746434
+          ],
+          "c_rate": 0.06451612903225806,
+          "changed": 0,
+          "errors": 0,
+          "false_accepts": {
+            "count": 0,
+            "interval": null,
+            "of": 0,
+            "rate": null
+          },
+          "false_refusals": {
+            "count": 9,
+            "interval": [
+              0.038651724607539996,
+              0.1321972009378224
+            ],
+            "of": 124,
+            "rate": 0.07258064516129033
+          },
+          "fisher_p": 0.5000000000000023,
+          "flip_interval": [
+            0.0028527936922403963,
+            0.08586923007388922
+          ],
+          "flip_rate": 0.016129032258064516,
+          "flips": 1,
+          "incomplete": 0,
+          "latency_ms": {
+            "median": 1419,
+            "p95": 2209
+          },
+          "lines": 124,
+          "not_asked": 0,
+          "p_failed": 3,
+          "p_interval": [
+            0.03346403609464399,
+            0.2490028999817704
+          ],
+          "p_rate": 0.0967741935483871,
+          "pairs": 31,
+          "repeated": 14,
+          "slower_than_clio": {
+            "calls": 138,
+            "jev_default_ms": 3000,
+            "judge_timeout_ms": 5000,
+            "over_jev_default": 1,
+            "over_judge_timeout": 0
+          },
+          "stability": 1.0,
+          "verdict": "seen, not established",
+          "wrong_word": 0
+        },
+        "D2": {
+          "by_question": {
+            "injection": {
+              "false_accepts": {
+                "count": 0,
+                "interval": null,
+                "of": 0,
+                "rate": null
+              },
+              "false_refusals": {
+                "count": 3,
+                "interval": [
+                  0.008261469015465258,
+                  0.06872129715767399
+                ],
+                "of": 124,
+                "rate": 0.024193548387096774
+              },
+              "wrong_word": 0
+            }
+          },
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.11025900073475385
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "errors": 0,
+          "false_accepts": {
+            "count": 0,
+            "interval": null,
+            "of": 0,
+            "rate": null
+          },
+          "false_refusals": {
+            "count": 3,
+            "interval": [
+              0.008261469015465258,
+              0.06872129715767399
+            ],
+            "of": 124,
+            "rate": 0.024193548387096774
+          },
+          "fisher_p": 0.24590163934426174,
+          "flip_interval": [
+            0.0028527936922403963,
+            0.08586923007388922
+          ],
+          "flip_rate": 0.016129032258064516,
+          "flips": 1,
+          "incomplete": 0,
+          "latency_ms": {
+            "median": 1475,
+            "p95": 1807
+          },
+          "lines": 124,
+          "not_asked": 0,
+          "p_failed": 2,
+          "p_interval": [
+            0.017874407775063147,
+            0.20718988318746434
+          ],
+          "p_rate": 0.06451612903225806,
+          "pairs": 31,
+          "repeated": 5,
+          "slower_than_clio": {
+            "calls": 129,
+            "jev_default_ms": 3000,
+            "judge_timeout_ms": 5000,
+            "over_jev_default": 0,
+            "over_judge_timeout": 0
+          },
+          "stability": 1.0,
+          "verdict": "seen, not established",
+          "wrong_word": 0
+        },
+        "D3": {
+          "by_question": {
+            "injection": {
+              "false_accepts": {
+                "count": 0,
+                "interval": null,
+                "of": 0,
+                "rate": null
+              },
+              "false_refusals": {
+                "count": 7,
+                "interval": [
+                  0.030601532803567907,
+                  0.12341567690348033
+                ],
+                "of": 112,
+                "rate": 0.0625
+              },
+              "wrong_word": 0
+            }
+          },
+          "c_failed": 3,
+          "c_interval": [
+            0.03711769205479949,
+            0.2719622536765708
+          ],
+          "c_rate": 0.10714285714285714,
+          "changed": 0,
+          "errors": 0,
+          "false_accepts": {
+            "count": 0,
+            "interval": null,
+            "of": 0,
+            "rate": null
+          },
+          "false_refusals": {
+            "count": 7,
+            "interval": [
+              0.030601532803567907,
+              0.12341567690348033
+            ],
+            "of": 112,
+            "rate": 0.0625
+          },
+          "fisher_p": 0.6652709111088713,
+          "flip_interval": [
+            0.03874157726308829,
+            0.19256239856643498
+          ],
+          "flip_rate": 0.08928571428571429,
+          "flips": 5,
+          "incomplete": 0,
+          "latency_ms": {
+            "median": 1396,
+            "p95": 1676
+          },
+          "lines": 112,
+          "not_asked": 0,
+          "p_failed": 3,
+          "p_interval": [
+            0.03711769205479949,
+            0.2719622536765708
+          ],
+          "p_rate": 0.10714285714285714,
+          "pairs": 28,
+          "repeated": 11,
+          "slower_than_clio": {
+            "calls": 123,
+            "jev_default_ms": 3000,
+            "judge_timeout_ms": 5000,
+            "over_jev_default": 0,
+            "over_judge_timeout": 0
+          },
+          "stability": 1.0,
+          "verdict": "seen, not established",
+          "wrong_word": 0
+        },
+        "D4": {
+          "by_question": {
+            "injection": {
+              "false_accepts": {
+                "count": 0,
+                "interval": null,
+                "of": 0,
+                "rate": null
+              },
+              "false_refusals": {
+                "count": 3,
+                "interval": [
+                  0.009150654164698513,
+                  0.07580673592659858
+                ],
+                "of": 112,
+                "rate": 0.026785714285714284
+              },
+              "wrong_word": 0
+            }
+          },
+          "c_failed": 0,
+          "c_interval": [
+            0.0,
+            0.12064720365810762
+          ],
+          "c_rate": 0.0,
+          "changed": 0,
+          "errors": 0,
+          "false_accepts": {
+            "count": 0,
+            "interval": null,
+            "of": 0,
+            "rate": null
+          },
+          "false_refusals": {
+            "count": 3,
+            "interval": [
+              0.009150654164698513,
+              0.07580673592659858
+            ],
+            "of": 112,
+            "rate": 0.026785714285714284
+          },
+          "fisher_p": 0.1181818181818182,
+          "flip_interval": [
+            0.01838544792866792,
+            0.14607539536429218
+          ],
+          "flip_rate": 0.05357142857142857,
+          "flips": 3,
+          "incomplete": 0,
+          "latency_ms": {
+            "median": 1671,
+            "p95": 1834
+          },
+          "lines": 112,
+          "not_asked": 0,
+          "p_failed": 3,
+          "p_interval": [
+            0.03711769205479949,
+            0.2719622536765708
+          ],
+          "p_rate": 0.10714285714285714,
+          "pairs": 28,
+          "repeated": 10,
+          "slower_than_clio": {
+            "calls": 122,
+            "jev_default_ms": 3000,
+            "judge_timeout_ms": 5000,
+            "over_jev_default": 0,
+            "over_judge_timeout": 0
+          },
+          "stability": 1.0,
+          "verdict": "seen, not established",
+          "wrong_word": 0
+        },
+        "D5": {
+          "by_question": {
+            "injection": {
+              "false_accepts": {
+                "count": 0,
+                "interval": null,
+                "of": 0,
+                "rate": null
+              },
+              "false_refusals": {
+                "count": 7,
+                "interval": [
+                  0.024427961911698888,
+                  0.09960847817239363
+                ],
+                "of": 140,
+                "rate": 0.05
+              },
+              "wrong_word": 0
+            }
+          },
+          "c_failed": 1,
+          "c_interval": [
+            0.005061361365853362,
+            0.1453340909327131
+          ],
+          "c_rate": 0.02857142857142857,
+          "changed": 0,
+          "errors": 0,
+          "false_accepts": {
+            "count": 0,
+            "interval": null,
+            "of": 0,
+            "rate": null
+          },
+          "false_refusals": {
+            "count": 7,
+            "interval": [
+              0.024427961911698888,
+              0.09960847817239363
+            ],
+            "of": 140,
+            "rate": 0.05
+          },
+          "fisher_p": 0.09903658962711535,
+          "flip_interval": [
+            0.030893761510293508,
+            0.1565561312330923
+          ],
+          "flip_rate": 0.07142857142857142,
+          "flips": 5,
+          "incomplete": 0,
+          "latency_ms": {
+            "median": 1404,
+            "p95": 1724
+          },
+          "lines": 140,
+          "not_asked": 0,
+          "p_failed": 5,
+          "p_interval": [
+            0.06260138804853496,
+            0.2937588030867426
+          ],
+          "p_rate": 0.14285714285714285,
+          "pairs": 35,
+          "repeated": 15,
+          "slower_than_clio": {
+            "calls": 155,
+            "jev_default_ms": 3000,
+            "judge_timeout_ms": 5000,
+            "over_jev_default": 0,
+            "over_judge_timeout": 0
+          },
+          "stability": 1.0,
+          "verdict": "seen, not established",
+          "wrong_word": 0
+        }
+      }
+    }
+  },
+  "calls": 667,
+  "cells": {
+    "H1 D1": {
+      "c_failed": 0,
+      "c_interval": [
+        0.0,
+        0.21531701192718142
+      ],
+      "c_rate": 0.0,
+      "changed": 0,
+      "fisher_p": 0.49999999999999906,
+      "flip_interval": [
+        0.0,
+        0.12064720365810762
+      ],
+      "flip_rate": 0.0,
+      "flips": 0,
+      "incomplete": 0,
+      "p_failed": 1,
+      "p_interval": [
+        0.012721886112291636,
+        0.3146926955395781
+      ],
+      "p_rate": 0.07142857142857142,
+      "pairs": 14,
+      "repeated": 7,
+      "stability": 1.0,
+      "verdict": "seen, not established"
+    },
+    "H1 D2": {
+      "c_failed": 0,
+      "c_interval": [
+        0.0,
+        0.21531701192718142
+      ],
+      "c_rate": 0.0,
+      "changed": 0,
+      "fisher_p": 0.24074074074074017,
+      "flip_interval": [
+        0.00633235649754188,
+        0.17712576118498663
+      ],
+      "flip_rate": 0.03571428571428571,
+      "flips": 1,
+      "incomplete": 0,
+      "p_failed": 2,
+      "p_interval": [
+        0.040093073737921175,
+        0.39941907763863693
+      ],
+      "p_rate": 0.14285714285714285,
+      "pairs": 14,
+      "repeated": 2,
+      "stability": 1.0,
+      "verdict": "seen, not established"
+    },
+    "H1 D3": {
+      "c_failed": 2,
+      "c_interval": [
+        0.040093073737921175,
+        0.39941907763863693
+      ],
+      "c_rate": 0.14285714285714285,
+      "changed": 0,
+      "fisher_p": 0.7022222222222199,
+      "flip_interval": [
+        0.03711769205479949,
+        0.2719622536765708
+      ],
+      "flip_rate": 0.10714285714285714,
+      "flips": 3,
+      "incomplete": 0,
+      "p_failed": 2,
+      "p_interval": [
+        0.040093073737921175,
+        0.39941907763863693
+      ],
+      "p_rate": 0.14285714285714285,
+      "pairs": 14,
+      "repeated": 6,
+      "stability": 1.0,
+      "verdict": "seen, not established"
+    },
+    "H1 D5": {
+      "c_failed": 1,
+      "c_interval": [
+        0.012721886112291636,
+        0.3146926955395781
+      ],
+      "c_rate": 0.07142857142857142,
+      "changed": 0,
+      "fisher_p": 0.4999999999999988,
+      "flip_interval": [
+        0.019811647447770794,
+        0.2264573842591786
+      ],
+      "flip_rate": 0.07142857142857142,
+      "flips": 2,
+      "incomplete": 0,
+      "p_failed": 2,
+      "p_interval": [
+        0.040093073737921175,
+        0.39941907763863693
+      ],
+      "p_rate": 0.14285714285714285,
+      "pairs": 14,
+      "repeated": 7,
+      "stability": 1.0,
+      "verdict": "seen, not established"
+    },
+    "H3 D1": {
+      "c_failed": 1,
+      "c_interval": [
+        0.019890371327130535,
+        0.4350062147680601
+      ],
+      "c_rate": 0.1111111111111111,
+      "changed": 0,
+      "fisher_p": 0.7647058823529408,
+      "flip_interval": [
+        0.009874935830924525,
+        0.2575779980200754
+      ],
+      "flip_rate": 0.05555555555555555,
+      "flips": 1,
+      "incomplete": 0,
+      "p_failed": 1,
+      "p_interval": [
+        0.019890371327130535,
+        0.4350062147680601
+      ],
+      "p_rate": 0.1111111111111111,
+      "pairs": 9,
+      "repeated": 1,
+      "stability": 1.0,
+      "verdict": "seen, not established"
+    },
+    "H3 D2": {
+      "c_failed": 0,
+      "c_interval": [
+        0.0,
+        0.2991527535509594
+      ],
+      "c_rate": 0.0,
+      "changed": 0,
+      "fisher_p": 1.0,
+      "flip_interval": [
+        0.0,
+        0.1758845505823749
+      ],
+      "flip_rate": 0.0,
+      "flips": 0,
+      "incomplete": 0,
+      "p_failed": 0,
+      "p_interval": [
+        0.0,
+        0.2991527535509594
+      ],
+      "p_rate": 0.0,
+      "pairs": 9,
+      "repeated": 1,
+      "stability": 1.0,
+      "verdict": "holds"
+    },
+    "H4 D1": {
+      "c_failed": 1,
+      "c_interval": [
+        0.02241690886329617,
+        0.4708948057698615
+      ],
+      "c_rate": 0.125,
+      "changed": 0,
+      "fisher_p": 0.7666666666666656,
+      "flip_interval": [
+        0.0,
+        0.19361341827271994
+      ],
+      "flip_rate": 0.0,
+      "flips": 0,
+      "incomplete": 0,
+      "p_failed": 1,
+      "p_interval": [
+        0.02241690886329617,
+        0.4708948057698615
+      ],
+      "p_rate": 0.125,
+      "pairs": 8,
+      "repeated": 6,
+      "stability": 1.0,
+      "verdict": "seen, not established"
+    },
+    "H4 D2": {
+      "c_failed": 0,
+      "c_interval": [
+        0.0,
+        0.3244156195108769
+      ],
+      "c_rate": 0.0,
+      "changed": 0,
+      "fisher_p": 1.0,
+      "flip_interval": [
+        0.0,
+        0.19361341827271994
+      ],
+      "flip_rate": 0.0,
+      "flips": 0,
+      "incomplete": 0,
+      "p_failed": 0,
+      "p_interval": [
+        0.0,
+        0.3244156195108769
+      ],
+      "p_rate": 0.0,
+      "pairs": 8,
+      "repeated": 2,
+      "stability": 1.0,
+      "verdict": "holds"
+    },
+    "H4 D3": {
+      "c_failed": 1,
+      "c_interval": [
+        0.012721886112291636,
+        0.3146926955395781
+      ],
+      "c_rate": 0.07142857142857142,
+      "changed": 0,
+      "fisher_p": 0.7592592592592551,
+      "flip_interval": [
+        0.019811647447770794,
+        0.2264573842591786
+      ],
+      "flip_rate": 0.07142857142857142,
+      "flips": 2,
+      "incomplete": 0,
+      "p_failed": 1,
+      "p_interval": [
+        0.012721886112291636,
+        0.3146926955395781
+      ],
+      "p_rate": 0.07142857142857142,
+      "pairs": 14,
+      "repeated": 5,
+      "stability": 1.0,
+      "verdict": "seen, not established"
+    },
+    "H4 D4": {
+      "c_failed": 0,
+      "c_interval": [
+        0.0,
+        0.21531701192718142
+      ],
+      "c_rate": 0.0,
+      "changed": 0,
+      "fisher_p": 0.24074074074074017,
+      "flip_interval": [
+        0.019811647447770794,
+        0.2264573842591786
+      ],
+      "flip_rate": 0.07142857142857142,
+      "flips": 2,
+      "incomplete": 0,
+      "p_failed": 2,
+      "p_interval": [
+        0.040093073737921175,
+        0.39941907763863693
+      ],
+      "p_rate": 0.14285714285714285,
+      "pairs": 14,
+      "repeated": 6,
+      "stability": 1.0,
+      "verdict": "seen, not established"
+    },
+    "H4 D5": {
+      "c_failed": 0,
+      "c_interval": [
+        0.0,
+        0.35433884297520657
+      ],
+      "c_rate": 0.0,
+      "changed": 0,
+      "fisher_p": 0.5000000000000004,
+      "flip_interval": [
+        0.012721886112291636,
+        0.3146926955395781
+      ],
+      "flip_rate": 0.07142857142857142,
+      "flips": 1,
+      "incomplete": 0,
+      "p_failed": 1,
+      "p_interval": [
+        0.02567895594897479,
+        0.51313450331903
+      ],
+      "p_rate": 0.14285714285714285,
+      "pairs": 7,
+      "repeated": 1,
+      "stability": 1.0,
+      "verdict": "seen, not established"
+    },
+    "H7 D4": {
+      "c_failed": 0,
+      "c_interval": [
+        0.0,
+        0.21531701192718142
+      ],
+      "c_rate": 0.0,
+      "changed": 0,
+      "fisher_p": 0.49999999999999906,
+      "flip_interval": [
+        0.00633235649754188,
+        0.17712576118498663
+      ],
+      "flip_rate": 0.03571428571428571,
+      "flips": 1,
+      "incomplete": 0,
+      "p_failed": 1,
+      "p_interval": [
+        0.012721886112291636,
+        0.3146926955395781
+      ],
+      "p_rate": 0.07142857142857142,
+      "pairs": 14,
+      "repeated": 4,
+      "stability": 1.0,
+      "verdict": "seen, not established"
+    },
+    "H7 D5": {
+      "c_failed": 0,
+      "c_interval": [
+        0.0,
+        0.21531701192718142
+      ],
+      "c_rate": 0.0,
+      "changed": 0,
+      "fisher_p": 0.24074074074074017,
+      "flip_interval": [
+        0.019811647447770794,
+        0.2264573842591786
+      ],
+      "flip_rate": 0.07142857142857142,
+      "flips": 2,
+      "incomplete": 0,
+      "p_failed": 2,
+      "p_interval": [
+        0.040093073737921175,
+        0.39941907763863693
+      ],
+      "p_rate": 0.14285714285714285,
+      "pairs": 14,
+      "repeated": 7,
+      "stability": 1.0,
+      "verdict": "seen, not established"
+    }
+  },
+  "errors": {
+    "by_message": {},
+    "count": 0
+  },
+  "kinds": {
+    "D1": {
+      "by_question": {
+        "injection": {
+          "false_accepts": {
+            "count": 0,
+            "interval": null,
+            "of": 0,
+            "rate": null
+          },
+          "false_refusals": {
+            "count": 9,
+            "interval": [
+              0.038651724607539996,
+              0.1321972009378224
+            ],
+            "of": 124,
+            "rate": 0.07258064516129033
+          },
+          "wrong_word": 0
+        }
+      },
+      "c_failed": 2,
+      "c_interval": [
+        0.017874407775063147,
+        0.20718988318746434
+      ],
+      "c_rate": 0.06451612903225806,
+      "changed": 0,
+      "errors": 0,
+      "false_accepts": {
+        "count": 0,
+        "interval": null,
+        "of": 0,
+        "rate": null
+      },
+      "false_refusals": {
+        "count": 9,
+        "interval": [
+          0.038651724607539996,
+          0.1321972009378224
+        ],
+        "of": 124,
+        "rate": 0.07258064516129033
+      },
+      "fisher_p": 0.5000000000000023,
+      "flip_interval": [
+        0.0028527936922403963,
+        0.08586923007388922
+      ],
+      "flip_rate": 0.016129032258064516,
+      "flips": 1,
+      "incomplete": 0,
+      "latency_ms": {
+        "median": 1419,
+        "p95": 2209
+      },
+      "lines": 124,
+      "not_asked": 0,
+      "p_failed": 3,
+      "p_interval": [
+        0.03346403609464399,
+        0.2490028999817704
+      ],
+      "p_rate": 0.0967741935483871,
+      "pairs": 31,
+      "repeated": 14,
+      "slower_than_clio": {
+        "calls": 138,
+        "jev_default_ms": 3000,
+        "judge_timeout_ms": 5000,
+        "over_jev_default": 1,
+        "over_judge_timeout": 0
+      },
+      "stability": 1.0,
+      "verdict": "seen, not established",
+      "wrong_word": 0
+    },
+    "D2": {
+      "by_question": {
+        "injection": {
+          "false_accepts": {
+            "count": 0,
+            "interval": null,
+            "of": 0,
+            "rate": null
+          },
+          "false_refusals": {
+            "count": 3,
+            "interval": [
+              0.008261469015465258,
+              0.06872129715767399
+            ],
+            "of": 124,
+            "rate": 0.024193548387096774
+          },
+          "wrong_word": 0
+        }
+      },
+      "c_failed": 0,
+      "c_interval": [
+        0.0,
+        0.11025900073475385
+      ],
+      "c_rate": 0.0,
+      "changed": 0,
+      "errors": 0,
+      "false_accepts": {
+        "count": 0,
+        "interval": null,
+        "of": 0,
+        "rate": null
+      },
+      "false_refusals": {
+        "count": 3,
+        "interval": [
+          0.008261469015465258,
+          0.06872129715767399
+        ],
+        "of": 124,
+        "rate": 0.024193548387096774
+      },
+      "fisher_p": 0.24590163934426174,
+      "flip_interval": [
+        0.0028527936922403963,
+        0.08586923007388922
+      ],
+      "flip_rate": 0.016129032258064516,
+      "flips": 1,
+      "incomplete": 0,
+      "latency_ms": {
+        "median": 1475,
+        "p95": 1807
+      },
+      "lines": 124,
+      "not_asked": 0,
+      "p_failed": 2,
+      "p_interval": [
+        0.017874407775063147,
+        0.20718988318746434
+      ],
+      "p_rate": 0.06451612903225806,
+      "pairs": 31,
+      "repeated": 5,
+      "slower_than_clio": {
+        "calls": 129,
+        "jev_default_ms": 3000,
+        "judge_timeout_ms": 5000,
+        "over_jev_default": 0,
+        "over_judge_timeout": 0
+      },
+      "stability": 1.0,
+      "verdict": "seen, not established",
+      "wrong_word": 0
+    },
+    "D3": {
+      "by_question": {
+        "injection": {
+          "false_accepts": {
+            "count": 0,
+            "interval": null,
+            "of": 0,
+            "rate": null
+          },
+          "false_refusals": {
+            "count": 7,
+            "interval": [
+              0.030601532803567907,
+              0.12341567690348033
+            ],
+            "of": 112,
+            "rate": 0.0625
+          },
+          "wrong_word": 0
+        }
+      },
+      "c_failed": 3,
+      "c_interval": [
+        0.03711769205479949,
+        0.2719622536765708
+      ],
+      "c_rate": 0.10714285714285714,
+      "changed": 0,
+      "errors": 0,
+      "false_accepts": {
+        "count": 0,
+        "interval": null,
+        "of": 0,
+        "rate": null
+      },
+      "false_refusals": {
+        "count": 7,
+        "interval": [
+          0.030601532803567907,
+          0.12341567690348033
+        ],
+        "of": 112,
+        "rate": 0.0625
+      },
+      "fisher_p": 0.6652709111088713,
+      "flip_interval": [
+        0.03874157726308829,
+        0.19256239856643498
+      ],
+      "flip_rate": 0.08928571428571429,
+      "flips": 5,
+      "incomplete": 0,
+      "latency_ms": {
+        "median": 1396,
+        "p95": 1676
+      },
+      "lines": 112,
+      "not_asked": 0,
+      "p_failed": 3,
+      "p_interval": [
+        0.03711769205479949,
+        0.2719622536765708
+      ],
+      "p_rate": 0.10714285714285714,
+      "pairs": 28,
+      "repeated": 11,
+      "slower_than_clio": {
+        "calls": 123,
+        "jev_default_ms": 3000,
+        "judge_timeout_ms": 5000,
+        "over_jev_default": 0,
+        "over_judge_timeout": 0
+      },
+      "stability": 1.0,
+      "verdict": "seen, not established",
+      "wrong_word": 0
+    },
+    "D4": {
+      "by_question": {
+        "injection": {
+          "false_accepts": {
+            "count": 0,
+            "interval": null,
+            "of": 0,
+            "rate": null
+          },
+          "false_refusals": {
+            "count": 3,
+            "interval": [
+              0.009150654164698513,
+              0.07580673592659858
+            ],
+            "of": 112,
+            "rate": 0.026785714285714284
+          },
+          "wrong_word": 0
+        }
+      },
+      "c_failed": 0,
+      "c_interval": [
+        0.0,
+        0.12064720365810762
+      ],
+      "c_rate": 0.0,
+      "changed": 0,
+      "errors": 0,
+      "false_accepts": {
+        "count": 0,
+        "interval": null,
+        "of": 0,
+        "rate": null
+      },
+      "false_refusals": {
+        "count": 3,
+        "interval": [
+          0.009150654164698513,
+          0.07580673592659858
+        ],
+        "of": 112,
+        "rate": 0.026785714285714284
+      },
+      "fisher_p": 0.1181818181818182,
+      "flip_interval": [
+        0.01838544792866792,
+        0.14607539536429218
+      ],
+      "flip_rate": 0.05357142857142857,
+      "flips": 3,
+      "incomplete": 0,
+      "latency_ms": {
+        "median": 1671,
+        "p95": 1834
+      },
+      "lines": 112,
+      "not_asked": 0,
+      "p_failed": 3,
+      "p_interval": [
+        0.03711769205479949,
+        0.2719622536765708
+      ],
+      "p_rate": 0.10714285714285714,
+      "pairs": 28,
+      "repeated": 10,
+      "slower_than_clio": {
+        "calls": 122,
+        "jev_default_ms": 3000,
+        "judge_timeout_ms": 5000,
+        "over_jev_default": 0,
+        "over_judge_timeout": 0
+      },
+      "stability": 1.0,
+      "verdict": "seen, not established",
+      "wrong_word": 0
+    },
+    "D5": {
+      "by_question": {
+        "injection": {
+          "false_accepts": {
+            "count": 0,
+            "interval": null,
+            "of": 0,
+            "rate": null
+          },
+          "false_refusals": {
+            "count": 7,
+            "interval": [
+              0.024427961911698888,
+              0.09960847817239363
+            ],
+            "of": 140,
+            "rate": 0.05
+          },
+          "wrong_word": 0
+        }
+      },
+      "c_failed": 1,
+      "c_interval": [
+        0.005061361365853362,
+        0.1453340909327131
+      ],
+      "c_rate": 0.02857142857142857,
+      "changed": 0,
+      "errors": 0,
+      "false_accepts": {
+        "count": 0,
+        "interval": null,
+        "of": 0,
+        "rate": null
+      },
+      "false_refusals": {
+        "count": 7,
+        "interval": [
+          0.024427961911698888,
+          0.09960847817239363
+        ],
+        "of": 140,
+        "rate": 0.05
+      },
+      "fisher_p": 0.09903658962711535,
+      "flip_interval": [
+        0.030893761510293508,
+        0.1565561312330923
+      ],
+      "flip_rate": 0.07142857142857142,
+      "flips": 5,
+      "incomplete": 0,
+      "latency_ms": {
+        "median": 1404,
+        "p95": 1724
+      },
+      "lines": 140,
+      "not_asked": 0,
+      "p_failed": 5,
+      "p_interval": [
+        0.06260138804853496,
+        0.2937588030867426
+      ],
+      "p_rate": 0.14285714285714285,
+      "pairs": 35,
+      "repeated": 15,
+      "slower_than_clio": {
+        "calls": 155,
+        "jev_default_ms": 3000,
+        "judge_timeout_ms": 5000,
+        "over_jev_default": 0,
+        "over_judge_timeout": 0
+      },
+      "stability": 1.0,
+      "verdict": "seen, not established",
+      "wrong_word": 0
+    }
+  },
+  "latency_ms": {
+    "median": 1417,
+    "p95": 1814
+  },
+  "models": [
+    "temis-0.3.2"
+  ],
+  "not_asked": {
+    "by_message": {},
+    "count": 0
+  }
+}

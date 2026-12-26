@@ -375,6 +375,17 @@ fn branch_of(parsed: &[(usize, Kind)]) -> Option<std::collections::HashSet<usize
 /// line that is not JSON (the last one while Pi writes it) or is over `MAX_RECORD` is skipped; a
 /// file that cannot be read, or is over `MAX_HISTORY_FILE`, is an error.
 pub fn read_history(path: &Path, before: Option<usize>, turns: usize) -> Result<History, String> {
+    read_turns(path, before, turns, &|_| true)
+}
+
+/// The same, where only the messages of the person's role that `begins` takes begin a turn: a page
+/// starts at one of them (unless `MAX_PAGE_ENTRIES` cuts it).
+pub fn read_turns(
+    path: &Path,
+    before: Option<usize>,
+    turns: usize,
+    begins: &dyn Fn(&Value) -> bool,
+) -> Result<History, String> {
     let mut bytes = Vec::new();
     File::open(path)
         .and_then(|f| f.take(MAX_HISTORY_FILE + 1).read_to_end(&mut bytes))
@@ -407,8 +418,11 @@ pub fn read_history(path: &Path, before: Option<usize>, turns: usize) -> Result<
         .collect();
     let mut start = 0;
     let mut seen = 0;
-    for (k, (_, user)) in kinds.iter().enumerate().rev() {
-        seen += usize::from(*user);
+    for (k, (i, user)) in kinds.iter().enumerate().rev() {
+        if !user || !serde_json::from_str(lines[*i]).is_ok_and(|e| begins(&e)) {
+            continue;
+        }
+        seen += 1;
         if seen == turns {
             start = k;
             break;

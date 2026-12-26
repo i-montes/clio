@@ -358,7 +358,12 @@ impl ToolHost {
             "undo" if prev.is_none() => Some(format!(
                 "«{name}» has no earlier version: `remove` takes it away"
             )),
-            "sign-in" => sign_in_plain(&root, name, on, off_why),
+            "sign-in" => sign_in_plain(&root, name, on, off_why).or_else(|| {
+                let port = self.mcp.as_ref()?;
+                mcp::current_manifest(&root, name)
+                    .filter(|m| port.lacks_client(m))
+                    .map(|_| mcp::remote::no_client_line(name))
+            }),
             "on" if k.class == Class::Mcp
                 && !mcp::load_state(&root, name).is_some_and(|s| s.confirmed) =>
             {
@@ -717,6 +722,7 @@ impl ToolHost {
             expires_ms: now + 24 * 3600 * 1000,
             state: State::Waiting,
             reason: reason.map(str::to_owned),
+            kinds: vec![],
             granted: None,
         };
         let content = match set_aside(&h.cfg.state, p) {

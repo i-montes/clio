@@ -225,7 +225,7 @@ impl ToolHost {
         // A conversation that read outside text may have been told what to write.
         if self.is_tainted(&req.session) {
             let source = format!("wake_set «{}»", one_line(&self.clean(name)));
-            match self.verdict_of(&self.clean(note), &source) {
+            match self.verdict_own(&self.clean(note), &source) {
                 TextVerdict::Clean => {}
                 TextVerdict::Injection => {
                     self.flagged(

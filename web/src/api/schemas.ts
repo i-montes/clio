@@ -151,6 +151,8 @@ export const PendingItemSchema = z.object({
     .nullable(),
   suspect: z.boolean(),
   keeps: z.string().nullable(),
+  /** What «and ask no more for…» would be about, in the server's words; `null` where Clio asks each time (S-95). */
+  always: z.string().nullable(),
   created_ms: Ms,
   expires_ms: Ms,
   /** What the page showed, bound: a yes sends it back, and runs nothing if the item changed. */
@@ -162,6 +164,8 @@ export const PendingItemSchema = z.object({
 export const PendingSchema = z.object({
   items: z.array(PendingItemSchema),
   interrupted: z.array(z.object({ id: z.string(), line: z.string() })),
+  /** What the person's yeses taught: Clio no longer asks before it. */
+  learned: z.array(z.object({ id: z.string(), what: z.string() })),
   /** The hours a yes with the window's option is worth; `null` when none would open now. */
   window_hours: z.number().int().positive().nullable(),
   /** What a yes does, as the chat's box says it: for a clean session, and for a suspect one. */
@@ -338,6 +342,15 @@ export type Row = z.infer<typeof RowSchema>;
  * their words in the chat, where Clio makes what it signs in with (Google's). */
 const NeedsSchema = z.enum(["sign_in", "key", "chat"]).nullable();
 
+const WatchPlaceSchema = z.object({ id: z.string(), prop: z.string(), name: z.string() });
+
+/** What there is to choose from to be told of new tasks: what its job says, as JSON. */
+export const WatchOptionsSchema = z.object({
+  people: z.array(z.object({ id: z.string(), name: z.string() })),
+  /** `task`: of a base that keeps tasks. */
+  places: z.array(WatchPlaceSchema.extend({ task: z.boolean() })),
+});
+
 export const McpListSchema = z.object({
   servers: z.array(
     z.object({
@@ -371,6 +384,16 @@ export const McpListSchema = z.object({
       /** The log's line of its last failure, while nothing of it worked since: that it is there is
        * what the page tells; its words are read in the log. */
       last_error: z.string().nullable(),
+      /** Whether it tells the person of their new tasks, and what it looks at (S-93); none for a
+       * connection that has no such thing. */
+      watch: z
+        .object({
+          on: z.boolean(),
+          person: z.string(),
+          places: z.array(WatchPlaceSchema.extend({ yours: z.number() })),
+          failing_ms: z.number().nullable(),
+        })
+        .nullable(),
     }),
   ),
   catalog: z.array(

@@ -129,9 +129,9 @@ function useReject() {
 function useApprove() {
   const w = useT().delicado;
   const refresh = useRefresh();
-  return async (items: PendingItem[], window: boolean) => {
+  return async (items: PendingItem[], window: boolean, always = false) => {
     try {
-      const body = { items: items.map((i) => ({ id: i.id, digest: i.digest })), window };
+      const body = { items: items.map((i) => ({ id: i.id, digest: i.digest })), window, always };
       const r = await api("/api/pending/approve", ApprovedSchema, { method: "POST", body });
       for (const d of r.done) {
         const item = items.find((i) => i.id === d.id);
@@ -272,16 +272,20 @@ function SecretForm({ item }: { item: PendingItem }) {
 
 /**
  * An item whole, as the chat's box shows it, and its answers: Aprobar, «Sí, y N h» (where a window
- * would open) and Rechazar. A yes sends back the digest of what is shown here (S-36).
+ * would open), «Sí, y no preguntes más por…» (where its yes teaches, S-95) and Rechazar. A yes sends
+ * back the digest of what is shown here (S-36). `code`: its id, for `clio approve <id>`; the chat
+ * shows none.
  */
 export function PendingBody({
   item,
   hours,
   rowsClass,
+  code = true,
 }: {
   item: PendingItem;
   hours: number | null;
   rowsClass?: string;
+  code?: boolean;
 }) {
   const t = useT();
   const w = t.web.ap;
@@ -326,7 +330,8 @@ export function PendingBody({
         <>
           <Rows item={item} className={rowsClass} />
           <p className="text-xs text-muted-foreground">
-            {t.web.exact} · {item.id} · {fill(a.expires, { time: when(item.expires_ms) })}
+            {t.web.exact} · {code && `${item.id} · `}
+            {fill(a.expires, { time: when(item.expires_ms) })}
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -345,6 +350,16 @@ export function PendingBody({
                 onClick={() => void act(() => approve([item], true))}
               >
                 {fill(w.yesWindow, { n: String(window) })}
+              </button>
+            )}
+            {item.always && (
+              <button
+                type="button"
+                className={`${btn()} max-w-full text-left wrap-anywhere`}
+                disabled={busy}
+                onClick={() => void act(() => approve([item], false, true))}
+              >
+                {fill(w.yesAlways, { what: item.always })}
               </button>
             )}
             <button type="button" className={btn("g")} disabled={busy} onClick={() => void act(() => reject(item.id))}>
@@ -535,6 +550,26 @@ function IdeaRow({ idea }: { idea: Idea }) {
   );
 }
 
+/** What Clio no longer asks before (S-95), each with its way back. */
+function Learned({ kinds }: { kinds: Pending["learned"] }) {
+  const w = useT().web.ap;
+  const { busy, run } = useAct();
+  return kinds.map((k) => (
+    <div key={k.id} className="flex items-center justify-between gap-3 border-b py-2.5">
+      <span className="min-w-0 text-[13.5px] break-words">{k.what}</span>
+      <button
+        type="button"
+        className={btn("g")}
+        aria-label={`${w.forget}: ${k.what}`}
+        disabled={busy !== null}
+        onClick={() => void run("/api/learned/forget", { id: k.id }, ["/api/pending"])}
+      >
+        {w.forget}
+      </button>
+    </div>
+  ));
+}
+
 /** A section with nothing: one quiet line. */
 const Quiet = ({ children }: { children: string }) => (
   <p className="py-2 text-[13.5px] text-muted-foreground">{children}</p>
@@ -634,6 +669,8 @@ export function Approvals() {
       ))}
       {list(w.running, running, w.none.running)}
       {list(w.scheduled, of("detenida"), w.none.scheduled)}
+      {p.learned.length > 0 && label(w.learned, p.learned.length)}
+      <Learned kinds={p.learned} />
       {p.interrupted.length > 0 && (
         <>
           <Group>

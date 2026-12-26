@@ -963,6 +963,45 @@ pub fn label(p: &Pending) -> String {
     }
 }
 
+/// What a yes to `p` does, in fixed words for a notice (S-83): from its class and, for a call to a
+/// connected app, the names of the app and its tool; nothing the model wrote is in them.
+pub fn kind_words(p: &Pending) -> &'static str {
+    use clio_toolhost::ask::Class;
+    let has = |k: &str, any: &[&str]| {
+        let v = p.args[k].as_str().unwrap_or("").to_lowercase();
+        any.iter().any(|x| v.contains(x))
+    };
+    match p.class {
+        Class::Delete => pick("borrar archivos o datos", "delete files or data"),
+        Class::Spend => pick("gastar dinero", "spend money"),
+        Class::Send if p.tool != "mcp_call" => {
+            pick("enviar algo por internet", "send something out")
+        }
+        Class::Send if has("server", &["mail"]) && has("tool", &["send", "reply", "forward"]) => {
+            pick("enviar un correo", "send an email")
+        }
+        Class::Send => pick("usar una app conectada", "use a connected app"),
+        Class::Control => pick(
+            "cambiar algo de Clio o de su máquina",
+            "change something of Clio or her machine",
+        ),
+        Class::Secret => pick("dar una llave", "give a key"),
+        Class::Memory => pick("cambiar tu memoria", "change your memory"),
+        Class::Skill => pick("añadir o cambiar una skill", "add or change a skill"),
+        Class::Service => pick("añadir o cambiar un servicio", "add or change a service"),
+        Class::Mcp => pick("conectar una app", "connect an app"),
+    }
+}
+
+/// The first of `kinds`, and how many more there are: «enviar un correo (y 1 más)». Empty for none.
+pub fn kinds_line(kinds: &[&str]) -> String {
+    match kinds {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [one, more @ ..] => tr!("{one} (y {} más)", "{one} (and {} more)", more.len()),
+    }
+}
+
 /// Why an item waits, or why bypass leaves it to the person, in the screen's language. The tool
 /// host's words and Clio's own stay English where they are stored, logged and told to the model;
 /// only what is shown is put in Spanish. A reason made of parts (`…; and …`, a round's
@@ -1006,6 +1045,12 @@ fn spanish(why: &str) -> Option<&'static str> {
         ask::MACHINE => {
             "actúa sobre la máquina (apagarla, sus usuarios o sudo), no sobre Clio, y no arranca nada fuera de la jaula"
         }
+        ask::SUDO_DELETES => {
+            "borra con sudo, por encima de toda protección y sin vuelta atrás: solo se hace con tu propio sí"
+        }
+        ask::DOCKER_DELETES => {
+            "borra volúmenes de Docker, o todo lo que Docker no usa, sin vuelta atrás: solo se hace con tu propio sí"
+        }
         ask::SSH_DIR => "~/.ssh es solo tuyo: un archivo de ahí se lee o se cambia solo con tu sí",
         ask::SIGNS_IN => {
             "entrar a un servidor MCP o salir de él, y su credencial en el baúl, nunca son un comando del modelo: para entrar, lo pide con mcp_manage (acción sign-in) y Clio lo abre en tu pantalla; nunca lo corre, ni te pide su dirección, código o token"
@@ -1021,6 +1066,9 @@ fn spanish(why: &str) -> Option<&'static str> {
         }
         clio_toolhost::ROUND_REACHES => "una ronda no llega a nada de fuera por sí sola",
         clio_toolhost::ROUND_UNITS => "una ronda no cambia ningún servicio",
+        clio_toolhost::docker::UNSEEN => {
+            "Clio no puede saber qué arrancaría o abriría en la máquina este comando de Docker"
+        }
         mcp::ASK_TOOL => "esta herramienta del servidor puede cambiar algo",
         mcp::TOOL_CHANGED => "la herramienta cambió desde que la confirmaste",
         manage::PERSON_OFF => "lo apagaste tú: solo tú lo vuelves a encender",
@@ -1459,6 +1507,29 @@ pub fn approve_as(dirs: &Dirs, id: &str, granted: Option<&str>) -> Res<Pending> 
     Ok(done)
 }
 
+/// `approve` from the page's server, whose unit carries `NoNewPrivileges`: `sudo` can do nothing in
+/// it, so the yes to a command runs as `clio approve <id>` in a service of its own (S-81), as at a
+/// terminal, and the item says what came of it. One that still waits after (no service here, or
+/// a refusal, which says why again) is approved here.
+pub fn approve_on_page(dirs: &Dirs, id: &str) -> Res<Pending> {
+    let p = pending::check(&state(dirs), id, now_ms())?;
+    if p.tool == "exec"
+        && super::outside::no_new_privileges()
+        && let (Some(tool), Ok(exe)) = (super::outside::tool(), std::env::current_exe())
+    {
+        super::outside::run_apart(&tool, APPROVED_MAX_SECS, &exe, &["approve", id]);
+        let after = pending::list(&state(dirs)).into_iter().find(|q| q.id == id);
+        if let Some(p) = after.filter(|q| matches!(q.state, State::Done { .. })) {
+            return Ok(p);
+        }
+    }
+    approve(dirs, id)
+}
+
+/// Past which an approved command's service is stopped: the longest a command may take (an hour),
+/// and 5 minutes.
+const APPROVED_MAX_SECS: u64 = 3_900;
+
 /// Registers skill `p` exactly as it was set aside (and shown): its SKILL.md and files must still
 /// be what was reviewed (`sha256`).
 fn register_skill(dirs: &Dirs, p: &Pending) -> Res<String> {
@@ -1607,6 +1678,9 @@ fn approve_cmd_with(
             sanitize::multiline(&outcome_shown(&p))
         )
     );
+    if let Some(taught) = super::learned::after(dirs, &p, false) {
+        println!("{taught}");
+    }
     // The person's yes at a terminal, once it ran: a permission window opens, as from a box. An
     // MCP call closed as not run opens none, as in the chat.
     let ran = !pending::not_run(&p);
@@ -2283,12 +2357,15 @@ pub(crate) mod tests {
         let known = [
             clio_toolhost::ask::MACHINE,
             clio_toolhost::ask::SSH_DIR,
+            clio_toolhost::ask::SUDO_DELETES,
+            clio_toolhost::ask::DOCKER_DELETES,
             clio_toolhost::ask::SIGNS_IN,
             clio_toolhost::ask::OWN_COMMAND,
             clio_toolhost::ask::BODY_LINE,
             clio_toolhost::SUSPECT_REASON,
             clio_toolhost::ROUND_REACHES,
             clio_toolhost::ROUND_UNITS,
+            clio_toolhost::docker::UNSEEN,
             clio_toolhost::mcp::ASK_TOOL,
             clio_toolhost::mcp::TOOL_CHANGED,
             clio_toolhost::manage::PERSON_OFF,

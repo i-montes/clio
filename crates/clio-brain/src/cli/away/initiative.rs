@@ -683,6 +683,13 @@ fn facts(d: &Dirs, now: Now, since: i64) -> (String, Vec<Channel>) {
     ];
     let day = days[usize::try_from(now.weekday()).unwrap_or(0) % 7];
     let mut out = vec![format!("now: {day} {}", now.stamp())];
+    let wrote = |c: &Channel| {
+        let ms = chat::said_in(d, &c.key).1;
+        Now { ms, ..now }.day() == now.day()
+    };
+    if person_channels::all(d).iter().any(wrote) {
+        out.push("the person already wrote to you today".into());
+    }
     let mut list = |title: &str, all: Vec<String>| {
         if all.is_empty() {
             return out.push(format!("{title}: none"));
@@ -706,6 +713,15 @@ fn facts(d: &Dirs, now: Now, since: i64) -> (String, Vec<Channel>) {
         "waits for the person's yes",
         waiting.iter().map(line).collect(),
     );
+    let late = clio_toolhost::pending::list(&pending::state(d))
+        .iter()
+        .filter(|p| p.state == clio_toolhost::pending::State::Expired && p.expires_ms >= since)
+        .map(line)
+        .collect();
+    list(
+        "ran out of time with no answer since the last summary",
+        late,
+    );
     // What a yes would do is above: its task says nothing more.
     let (ready, open): (Vec<_>, Vec<_>) = tasks::open(d)
         .into_iter()
@@ -726,6 +742,8 @@ fn facts(d: &Dirs, now: Now, since: i64) -> (String, Vec<Channel>) {
                 .iter()
                 .any(|w| w.label() == r.why)
         })
+        // A turn that had nothing for them is not told here either.
+        .filter(|r| !(is_nothing(&r.first_line) && r.outcome.starts_with("done")))
         .map(|r| {
             format!(
                 "{} · channel {} · {} · {}",
@@ -783,7 +801,7 @@ fn today(d: &Dirs, c: &Channel, o: &Own, now: Now, quiet: bool) -> String {
         return "you could not begin it: it waits for the person's first message".into();
     }
     if o.done && o.day == now.day() {
-        return "you worked there today".into();
+        return "you had your turn there today".into();
     }
     "you go on there another day".into()
 }
@@ -859,7 +877,9 @@ fn go(d: &Dirs, key: &str, why: &AwayWhy, data: &str, chain: u8, ask: &'static s
             chain: Some(chain),
             sink: Some(&sink),
             turned: Some(&turned),
+            acted: Some(&|s: &dyn Session| chat::sign_ins(d, key, &s.sign_ins_due())),
             sending: None,
+            after_yes: false,
         },
     );
     if let Some(t) = taken.into_inner() {

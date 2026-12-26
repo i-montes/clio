@@ -1,5 +1,5 @@
-import { ArrowDown, ArrowUp, Paperclip, SlidersHorizontal, Square, Wrench } from "lucide-react";
-import { type FormEvent, memo, useCallback, useEffect, useRef, useState } from "react";
+import { ArrowDown, ArrowUp, Clock3, Paperclip, SlidersHorizontal, Square } from "lucide-react";
+import { type FormEvent, Fragment, memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import useSWR from "swr";
 
@@ -11,12 +11,13 @@ import { AttachedRow, SentFiles, useAttached } from "../components/attach";
 import { colorClass, colorOf } from "../components/channel-style";
 import { focus, press } from "../components/design";
 import { OptionsSheet } from "../components/options";
+import { SignInCard } from "../components/sign-in-card";
 import { useDictation } from "../components/voice/dictation";
 import { MicButton, MicDialog, MicPanel, MicWave } from "../components/voice/mic";
 import { toast } from "../components/ui/toast";
 import { useT } from "../i18n";
-import { apply, current, type Draft, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, type Page, retried, settled, typed } from "../lib/chat";
-import { when } from "../lib/format";
+import { advance, type Draft, ended, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, openDays, type Page, retried, settled, typed } from "../lib/chat";
+import { dayOf, hour } from "../lib/format";
 import { markdown, spoken } from "../lib/markdown";
 import { cn } from "../lib/utils";
 import { useDrafts, useUi } from "../store/ui";
@@ -35,20 +36,60 @@ function Card({ id }: { id: string }) {
       <p className="mb-2.5 flex items-center gap-2 text-[13px] font-semibold text-seal">
         <span className="size-2 rounded-full bg-seal" aria-hidden="true" />
         {t.waits}
-        <em className="ml-auto font-mono text-xs font-normal text-muted-foreground not-italic">{item.id}</em>
       </p>
       <h3 className="mb-3 text-[15.5px] leading-snug font-semibold break-words">{headOf(item)}</h3>
-      <PendingBody item={item} hours={data.window_hours} rowsClass="max-h-64" />
+      <PendingBody item={item} hours={data.window_hours} rowsClass="max-h-64" code={false} />
     </div>
   );
 }
 
-/** One line of the conversation. Kept as drawn while it is the same: its Markdown is read once, not
- * at every key the person types. */
-const Line = memo(function Line({ m, channel, color }: { m: Item; channel: string; color?: string | null }) {
+/** Under Clio's answer, before the cards: it is not done until the person says yes. Goes with the last
+ * of them. */
+function YesLeft({ ids }: { ids: string[] }) {
   const t = useT().web;
-  if (m.role === "separator")
-    return <p className="mt-0.5 mb-[18px] text-center text-xs text-muted-foreground">{m.text || (m.ts ? when(m.ts) : "")}</p>;
+  const { data } = useLive("/api/pending", PendingSchema);
+  if (!data?.items.some((i) => ids.includes(i.id))) return null;
+  return <p className="mb-2 px-1 text-[13px] text-muted-foreground">{t.yesLeft}</p>;
+}
+
+const CLIO = "mb-4 w-fit max-w-full rounded-[20px_20px_20px_6px] bg-bubble px-4 py-[11px] break-words md:max-w-[90%]";
+
+/** What a bubble says and its hour, beside it where there is room, or under it. */
+function Said({ children, ms, className }: { children: ReactNode; ms?: number | null; className?: string }) {
+  return (
+    <div className="flex flex-wrap items-end gap-x-3">
+      <div className="max-w-full min-w-0 [&>:first-child]:mt-0 [&>:last-child]:mb-0">{children}</div>
+      {!!ms && <time className={cn("-mb-0.5 ml-auto text-[11px] leading-5 whitespace-nowrap", className)}>{hour(ms)}</time>}
+    </div>
+  );
+}
+
+/** What Clio did with the message: 👍 once a turn has it, a clock until then. On the bubble's edge,
+ * so nothing moves when it comes or goes. */
+function Mark({ taken }: { taken: boolean }) {
+  const t = useT().web;
+  return (
+    <span
+      key={String(taken)}
+      role="img"
+      aria-label={taken ? t.taken : t.queued}
+      title={taken ? t.taken : t.queued}
+      className={cn(
+        "absolute -bottom-3 left-2.5 grid h-6 min-w-7 place-items-center rounded-full border bg-card text-[13px] leading-none text-ink2",
+        taken && "motion-safe:animate-pop",
+      )}
+    >
+      {taken ? "👍" : <Clock3 className="size-3.5" strokeWidth={1.9} aria-hidden="true" />}
+    </span>
+  );
+}
+
+/** One line of the conversation. Kept as drawn while it is the same: its Markdown is read once, not
+ * at every key the person types. `fresh`: it has just come. */
+const Line = memo(function Line({ m, channel, color, fresh }: { m: Item; channel: string; color?: string | null; fresh?: boolean }) {
+  const t = useT().web;
+  // A session of Clio's own that began, with no words, is nothing of the person's.
+  if (m.role === "separator") return m.text ? <p className="mt-0.5 mb-[18px] text-center text-xs text-muted-foreground">{m.text}</p> : null;
   if (m.role === "note")
     return (
       <p
@@ -58,46 +99,58 @@ const Line = memo(function Line({ m, channel, color }: { m: Item; channel: strin
         {m.text}
       </p>
     );
-  if (m.role === "tool")
-    return (
-      <p className={cn("mb-3 flex items-center gap-1.5 font-mono text-xs", m.failed ? "text-seal" : "text-muted-foreground")}>
-        <Wrench className="size-3" strokeWidth={1.7} aria-hidden="true" />
-        {m.text}
-      </p>
-    );
+  if (m.sign_in) return <SignInCard name={m.sign_in} />;
   if (m.role === "card") return m.card ? <Card id={m.card.pending_id} /> : null;
   if (m.role === "person") {
     const { text, files } = filesOf(m.text ?? "");
     return (
-      <div className="mb-5 flex flex-col items-end">
+      <div className="mb-4 flex flex-col items-end">
         <span className="sr-only">{t.you}:</span>
         <SentFiles channel={channel} names={files} />
-        {text && (
+        <div className={cn("relative max-w-[90%]", !text && "px-4 pb-2")}>
           <div
             className={cn(
-              "ch-bubble max-w-[90%] rounded-[20px_20px_6px_20px] px-4 py-[11px] break-words whitespace-pre-wrap",
-              colorClass(color),
+              text && "ch-bubble rounded-[20px_20px_6px_20px] px-4 py-[11px] break-words whitespace-pre-wrap",
+              text && colorClass(color),
               m.failed && "opacity-60",
             )}
           >
-            {text}
+            <Said ms={m.ts} className="text-ink2">
+              {text}
+            </Said>
           </div>
-        )}
-        {m.client_id && (m.failed || m.turn === undefined) && (
-          <span className={cn("mt-1 px-1 text-[11px]", m.failed ? "text-seal" : "text-muted-foreground")}>
-            {m.failed ? t.notSent : t.queued}
-          </span>
-        )}
+          {!m.failed && (m.turn !== undefined || m.client_id) && <Mark taken={m.turn !== undefined} />}
+        </div>
+        {m.failed && <span className="mt-1 px-1 text-[11px] text-seal">{t.notSent}</span>}
       </div>
     );
   }
   return (
-    <div className="mb-5 w-fit max-w-full rounded-[20px_20px_20px_6px] bg-bubble px-4 py-[11px] break-words md:max-w-[90%]">
+    <div className={CLIO}>
       <span className="sr-only">{t.clio}: </span>
-      {markdown(m.text ?? "")}
+      <div className={cn(fresh && "motion-safe:animate-arrive")}>
+        <Said ms={m.ts} className="text-muted-foreground">
+          {markdown(m.text ?? "")}
+        </Said>
+      </div>
     </div>
   );
 });
+
+/** Clio works: all the page shows of a turn until its answer comes, whole, in this same place. */
+function Working() {
+  const t = useT().web;
+  return (
+    <div role="status" className={cn(CLIO, "flex items-center gap-2 leading-relaxed text-ink2")}>
+      {t.thinking}
+      <span className="flex gap-1 pt-1" aria-hidden="true">
+        {["", "[animation-delay:160ms]", "[animation-delay:320ms]"].map((d) => (
+          <i key={d} className={cn("size-[5px] rounded-full bg-current opacity-50 motion-safe:animate-dot", d)} />
+        ))}
+      </span>
+    </div>
+  );
+}
 
 /** Whether the error says the channel is not there. */
 const gone = (e: unknown) => e instanceof ApiError && e.status === 404;
@@ -108,6 +161,7 @@ const EMPTY: Draft = { text: "" };
 function Conversation({ channel }: { channel: string }) {
   const words = useT();
   const t = words.web;
+  const lang = useUi((s) => s.lang);
   // All that is read of the conversation: the newest page (`page`) joins what was there, so nothing
   // drawn goes away when new turns push it out of that page.
   const [known, setKnown] = useState<Page & { page: Page }>();
@@ -120,7 +174,7 @@ function Conversation({ channel }: { channel: string }) {
   }, [known]);
   const [extra, setExtra] = useState<Item[]>([]);
   const [running, setRunning] = useState(false);
-  // Clio's messages of the turn that just ended, for the screen reader.
+  // Clio's messages of the turn that just ended: told to the screen reader, and they come in.
   const [said, setSaid] = useState<Msg[]>([]);
   const draft = useDrafts((s) => s.drafts[channel]) ?? EMPTY;
   const setDraft = useCallback(
@@ -146,6 +200,7 @@ function Conversation({ channel }: { channel: string }) {
   // Sent while it listened: it goes once its last words are written.
   const sendsAfter = useRef(false);
   const box = useRef<HTMLDivElement>(null);
+  const talk = useRef<HTMLDivElement>(null);
   // Whether the conversation follows its end, and where it was scrolled to.
   const stick = useRef(true);
   const top = useRef(0);
@@ -185,23 +240,16 @@ function Conversation({ channel }: { channel: string }) {
       const mine = ++now;
       clearTimeout(timer);
       const l = live.current;
+      let more = false;
       try {
         const r = await events(channel, l.after ?? 0);
         if (mine !== now) return;
-        const first = l.after === null;
-        // A turn ended, or old events were cut: the history has it. With that not read (a passing
-        // error) the turn's lines stay, and the next tick asks for both again.
-        const end = r.events.at(-1);
-        // Ended just before a first read, maybe after the history was read, which left it out while it ran.
-        const late = end?.kind === "turn_end" && Date.now() - (end.at_ms ?? 0) < 10_000;
-        if (r.gap || (first ? late : r.events.some((e) => e.kind === "turn_end"))) {
-          const had = new Set(drawn.current.map((m) => m.id));
-          const page = await mutate(read(), { revalidate: false });
-          const fresh = page?.items.filter((m) => m.role === "clio" && !had.has(m.id)) ?? [];
-          if (fresh.length) setSaid(fresh);
-          if (mine !== now) return;
-        }
-        l.after = lastSeq(r.events, l.after ?? 0);
+        // The history has what ended. With that not read (a passing error) the turn's lines stay, and
+        // the next tick asks for both again.
+        const page = ended(r, l.after) ? await read() : undefined;
+        if (mine !== now) return;
+        const after = l.after;
+        l.after = lastSeq(r.events, after ?? 0);
         for (const e of r.events) e.client_ids?.forEach((id) => l.took.add(id));
         const back = useDrafts.getState().drafts[channel];
         const left = back && settled(back, r.events);
@@ -213,17 +261,25 @@ function Conversation({ channel }: { channel: string }) {
             if (back.idea) ideaSent(back.idea);
           }
         }
-        // Of a first read, or past a cut, only a turn still running is drawn from its events.
-        setExtra((x) =>
-          r.gap || first ? apply(x.filter((m) => m.role === "person"), r.running ? current(r.events) : []) : apply(x, r.events),
-        );
-        l.running = r.running;
-        setRunning(r.running);
+        more = !!r.more;
+        l.running = r.running || more;
+        // All in one frame: the answer comes as the turn's own lines go, and nothing is there twice.
+        flushSync(() => {
+          if (page) {
+            const had = new Set(drawn.current.map((m) => m.id));
+            const fresh = page.items.filter((m) => m.role === "clio" && !had.has(m.id));
+            if (fresh.length) setSaid(fresh);
+            void mutate(page, { revalidate: false });
+          }
+          setExtra((x) => advance(x, r, after));
+          setRunning(l.running);
+        });
       } catch (e) {
         // The next tick tries again. A channel deleted since: its messages say so.
         if (mine === now && gone(e)) void mutate();
       }
-      if (mine === now) timer = window.setTimeout(() => void tick(), l.running || Date.now() - l.sent < 10_000 ? 1000 : 5000);
+      const wait = more ? 0 : l.running || Date.now() - l.sent < 10_000 ? 1000 : 5000;
+      if (mine === now) timer = window.setTimeout(() => void tick(), wait);
     };
     poke.current = () => void tick();
     void tick();
@@ -243,7 +299,8 @@ function Conversation({ channel }: { channel: string }) {
 
   const items: Item[] = [...(known?.items ?? []), ...extra];
   const last = items[items.length - 1];
-  const typing = running && !(last?.role === "clio" && last.id.startsWith("live:"));
+  const days = openDays(items);
+  const cards = running ? [] : items.filter((m) => m.card);
 
   const onScroll = useCallback(() => {
     const b = box.current;
@@ -256,7 +313,25 @@ function Conversation({ channel }: { channel: string }) {
     setFar(gap > 180);
   }, []);
 
-  // At its end it stays there whatever grows: new text, a card that loads late, the room the
+  // What comes at the end while it follows it: the conversation is there at once, and glides up to
+  // its place from where it was, in the compositor alone.
+  const tail = `${last?.id} ${running}`;
+  const open = useRef(false);
+  useLayoutEffect(() => {
+    const [b, el] = [box.current, talk.current];
+    if (!b || !el || !stick.current) return;
+    // Where a glide that has not ended has it now.
+    const at = new DOMMatrix(getComputedStyle(el).transform).m42;
+    const was = top.current;
+    b.scrollTop = b.scrollHeight;
+    top.current = b.scrollTop;
+    const by = top.current - was + at;
+    if (open.current && by && !window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+      el.animate([{ transform: `translateY(${by}px)` }, { transform: "none" }], { duration: 280, easing: "cubic-bezier(.2,.8,.2,1)" });
+    open.current = ready;
+  }, [tail, ready]);
+
+  // At its end it stays there whatever grows: a card that loads late, the room the
   // attached files take.
   const failed = !!error && !known;
   useEffect(() => {
@@ -387,37 +462,37 @@ function Conversation({ channel }: { channel: string }) {
       <div
         ref={box}
         onScroll={onScroll}
-        className={cn(
-          "fade-top h-full overflow-y-auto px-3.5 pt-16 [scrollbar-width:none] md:[scrollbar-width:thin]",
-          files.length ? "pb-[236px] md:pb-[176px]" : "pb-[164px] md:pb-[104px]",
-        )}
+        className="fade-top h-full overflow-y-auto pt-16 [scrollbar-width:none] md:[scrollbar-width:thin]"
       >
-        <div className="mx-auto max-w-2xl text-[15px] md:max-w-3xl">
-          {before && (
-            <div className="mb-4 flex justify-center">
-              <button
-                type="button"
-                className={cn("rounded-2xl border px-3 py-1 text-xs text-ink2", press)}
-                onClick={() => void earlier()}
-              >
-                {t.older}
-              </button>
-            </div>
-          )}
-          {data && items.length === 0 && <p className="py-10 text-center text-sm text-muted-foreground">{t.empty}</p>}
-          {items.map((m) => (
-            <Line key={m.id} m={m} channel={channel} color={color} />
-          ))}
-          {typing && (
-            <div className="mb-5 flex gap-[5px] py-2" role="status" aria-label={t.thinking}>
-              {["", "[animation-delay:150ms]", "[animation-delay:300ms]"].map((d) => (
-                <i key={d} className={cn("size-1.5 animate-pulse rounded-full bg-muted-foreground", d)} />
-              ))}
-            </div>
-          )}
+        {/* It holds the glide in: what is still under the end makes nothing longer. */}
+        <div className={cn("overflow-clip px-3.5", files.length ? "pb-[236px] md:pb-[176px]" : "pb-[164px] md:pb-[104px]")}>
+          <div ref={talk} className="mx-auto max-w-2xl text-[15px] md:max-w-3xl">
+            {before && (
+              <div className="mb-4 flex justify-center">
+                <button
+                  type="button"
+                  className={cn("rounded-2xl border px-3 py-1 text-xs text-ink2", press)}
+                  onClick={() => void earlier()}
+                >
+                  {t.older}
+                </button>
+              </div>
+            )}
+            {data && items.length === 0 && <p className="py-10 text-center text-sm text-muted-foreground">{t.empty}</p>}
+            {items.map((m) => (
+              <Fragment key={m.id}>
+                {days.has(m.id) && !!m.ts && (
+                  <p className="mx-auto mt-1 mb-4 w-fit rounded-full bg-soft px-3 py-1 text-xs text-ink2">{dayOf(m.ts, t, lang)}</p>
+                )}
+                {m === cards[0] && <YesLeft ids={cards.flatMap((c) => c.card?.pending_id ?? [])} />}
+                <Line m={m} channel={channel} color={color} fresh={said.some((s) => s.id === m.id)} />
+              </Fragment>
+            ))}
+            {running && <Working />}
+          </div>
         </div>
       </div>
-      {/* Told once whole: the conversation itself changes at every piece that comes. */}
+      {/* Told once whole: the conversation itself changes when it is read again. */}
       <div aria-live="polite" className="sr-only">
         {said.map((m) => (
           <div key={m.id}>

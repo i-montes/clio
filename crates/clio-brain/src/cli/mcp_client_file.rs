@@ -2,13 +2,14 @@
 //! downloaded (`client_secret_<id>.json`, `mcp_propose`'s `client_file`): read here when the server
 //! is installed, never by the model; its id and secret go to the vault once for the whole family
 //! (`mcp-family-<family>-client`, bound to the token endpoint's host) and the file is removed, so
-//! the secret does not stay in the downloads folder.
+//! the secret does not stay in the downloads folder. The person can also hand its content over on
+//! the page (`parse_text`), under the same rules.
 
 use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-use clio_toolhost::mcp::remote;
+use clio_toolhost::mcp::{Manifest, remote};
 use clio_vault::SecretValue;
 use serde_json::{Value, json};
 
@@ -20,6 +21,7 @@ const TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
 const TOKEN_HOST: &str = "oauth2.googleapis.com";
 /// A client file is a few hundred bytes.
 const MAX_FILE: u64 = 16 * 1024;
+const NOT_ONE: &str = "client_file: not a client file Google's console downloads";
 
 /// A client read from its file: its id (not secret) and the vault's value (`{"id", "secret"}`,
 /// as a sign-in keeps a client).
@@ -35,7 +37,7 @@ pub fn read(path: &Path) -> Result<Client, String> {
         "client_file: there is no file there (it may have been used already)".to_owned()
     })?;
     if !meta.is_file() || meta.len() > MAX_FILE {
-        return Err("client_file: not a client file Google's console downloads".into());
+        return Err(NOT_ONE.into());
     }
     let mut text = String::new();
     fs::File::open(path)
@@ -78,16 +80,61 @@ fn parse(text: &str) -> Result<Client, String> {
 /// Keeps the client at `path` for `family` (replacing one kept before) and removes the file: its id.
 pub fn keep(d: &Dirs, path: &Path, family: &str) -> Res<String> {
     let c = read(path)?;
+    store(d, &c, family)?;
+    fs::remove_file(path).map_err(|e| {
+        format!("the client was kept, but its file could not be removed ({e}): remove it by hand")
+    })?;
+    Ok(c.id)
+}
+
+/// `read`, of the file's content as the person gave it on the page.
+pub fn parse_text(text: &SecretValue) -> Result<Client, String> {
+    if text.expose().len() as u64 > MAX_FILE {
+        return Err(NOT_ONE.into());
+    }
+    parse(text.expose())
+}
+
+/// Keeps client `c` for `family`, replacing one kept before.
+pub fn store(d: &Dirs, c: &Client, family: &str) -> Res<()> {
     super::vault::replace(
         d,
         &remote::family_client_name(family),
         &format!("mcp:{TOKEN_HOST}"),
         &c.value,
-    )?;
-    fs::remove_file(path).map_err(|e| {
-        format!("the client was kept, but its file could not be removed ({e}): remove it by hand")
-    })?;
-    Ok(c.id)
+    )
+}
+
+/// Whether the client of `family` is kept; a vault that does not answer does not say so.
+pub fn kept(d: &Dirs, family: &str) -> bool {
+    let name = remote::family_client_name(family);
+    super::vault::names(d).is_ok_and(|l| l.iter().any(|(s, _, active)| *active && *s == name))
+}
+
+/// Whether installed or proposed server `mf` of `family` has no client to sign in with: none in
+/// its manifest, nor its own or the family's in the vault; one that is not running does not say it
+/// lacks it. By the vault's list, not `vault::lets`: the page asks every 5 s, and each no would be
+/// audited.
+pub fn lacks_of(d: &Dirs, mf: &Manifest, family: &str) -> bool {
+    let kept = [
+        remote::vault_name(&mf.name, "client"),
+        remote::family_client_name(family),
+    ];
+    mf.remote.as_ref().is_some_and(|r| r.client_id.is_none())
+        && super::vault::names(d)
+            .is_ok_and(|l| !l.iter().any(|(s, _, active)| *active && kept.contains(s)))
+}
+
+/// `lacks_of`, of the family `mf` names; a server of none never lacks one.
+pub fn lacks(d: &Dirs, mf: &Manifest) -> bool {
+    let family = mf.remote.as_ref().and_then(|r| r.family.as_ref());
+    family.is_some_and(|f| lacks_of(d, mf, &f.name))
+}
+
+/// `lacks`, of the server installed as `name`.
+pub fn installed_lacks(d: &Dirs, name: &str) -> bool {
+    clio_toolhost::mcp::current_manifest(&super::mcp_servers::root(d), name)
+        .is_some_and(|mf| lacks(d, &mf))
 }
 
 #[cfg(test)]

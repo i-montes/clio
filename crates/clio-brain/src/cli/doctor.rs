@@ -613,11 +613,35 @@ fn judge_line(jev: &super::home::JevCfg, home: &Path) -> Option<(Level, String)>
     local_line(jev, platform, library, installed)
 }
 
+/// That the judge's flag is an opinion (`jev.opinion`), and how many the local one left kept.
+fn opinion_line(o: &mut Report, dirs: &Dirs, jev: &super::home::JevCfg) {
+    if !jev.opinion {
+        return;
+    }
+    let n = clio_brain::opinions::count(&dirs.data);
+    let msg = if jev.local {
+        tr!(
+            "Jev: opina y no retiene nada (`jev.opinion`); {n} casos guardados para Temis",
+            "Jev: it gives its opinion and withholds nothing (`jev.opinion`); {n} cases kept for Temis"
+        )
+    } else {
+        pick(
+            "Jev: opina y no retiene nada (`jev.opinion`)",
+            "Jev: it gives its opinion and withholds nothing (`jev.opinion`)",
+        )
+        .into()
+    };
+    o.say(Level::Pass, msg, None);
+}
+
 /// Jev is optional: off, it is said and nothing else is checked; on, what it needs is: Python for
 /// the adapter and the secret `jev` in the vault, allowed for the API's host and no other.
 fn jev_report(o: &mut Report, dirs: &Dirs, jev: &super::home::JevCfg) {
     if let Some((level, msg)) = judge_line(jev, &dirs.home) {
         o.say(level, msg, None);
+        if jev.enabled && level == Level::Pass {
+            opinion_line(o, dirs, jev);
+        }
         return;
     }
     // The owner's Temis server is retired: the adapter refuses it, so this judge never answers.
@@ -659,14 +683,17 @@ fn jev_report(o: &mut Report, dirs: &Dirs, jev: &super::home::JevCfg) {
             .map_err(|e| e.to_string())
     });
     match ready {
-        Some(Ok(())) => o.say(
-            Level::Pass,
-            tr!(
-                "Jev: encendido; la clave está en el baúl y solo se puede usar hacia {domain}",
-                "Jev: on; the key is in the vault and can only be used toward {domain}"
-            ),
-            None,
-        ),
+        Some(Ok(())) => {
+            o.say(
+                Level::Pass,
+                tr!(
+                    "Jev: encendido; la clave está en el baúl y solo se puede usar hacia {domain}",
+                    "Jev: on; the key is in the vault and can only be used toward {domain}"
+                ),
+                None,
+            );
+            opinion_line(o, dirs, jev);
+        }
         Some(Err(why)) => o.say(
             Level::Warn,
             tr!(
@@ -1545,7 +1572,8 @@ fn host_report(o: &mut Report, found: Result<(clio_node::Launcher, Result<(), St
             None,
         ),
     }
-    if matches!(found, Ok((Launcher::Bwrap, _))) {
+    // The page's server has no `sudo` itself (`NoNewPrivileges`); the turns it starts do.
+    if matches!(found, Ok((Launcher::Bwrap, _))) && !super::outside::no_new_privileges() {
         o.say(
             Level::Warn,
             pick(
@@ -2898,6 +2926,41 @@ mod tests {
         v.as_object_mut().unwrap().remove("jev");
         let c: Config = serde_json::from_value(v).unwrap();
         assert!(!c.jev.enabled && c.jev.memory && c.jev.tool_hints);
+        // While Temis is in training its flag is an opinion, for a config from before it too.
+        assert!(c.jev.opinion && super::super::home::JevCfg::default().opinion);
+        let old: super::super::home::JevCfg = serde_json::from_str("{\"enabled\": true}").unwrap();
+        assert!(old.opinion);
+    }
+
+    // `jev.opinion`, said in one line, with the cases the local judge left; off, not said.
+    #[test]
+    fn the_doctor_says_the_judge_gives_its_opinion_and_how_many_cases_there_are() {
+        let t = tempfile::tempdir().unwrap();
+        let dirs = crate::cli::services::tests::dirs_in(t.path());
+        std::fs::create_dir_all(dirs.data.join("temis")).unwrap();
+        std::fs::write(dirs.data.join("temis/opinions.jsonl"), "{}\n{}\n").unwrap();
+        let said = |local, opinion| {
+            let mut o = Report::default();
+            let cfg = super::super::home::JevCfg {
+                enabled: true,
+                local,
+                opinion,
+                ..Default::default()
+            };
+            opinion_line(&mut o, &dirs, &cfg);
+            o.checks.into_iter().map(|c| c.msg).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            said(true, true),
+            [
+                "Jev: it gives its opinion and withholds nothing (`jev.opinion`); 2 cases kept for Temis"
+            ]
+        );
+        assert_eq!(
+            said(false, true),
+            ["Jev: it gives its opinion and withholds nothing (`jev.opinion`)"]
+        );
+        assert!(said(true, false).is_empty());
     }
 
     #[test]

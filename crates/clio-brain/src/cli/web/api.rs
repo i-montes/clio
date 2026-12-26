@@ -15,8 +15,10 @@ use super::super::home::{Config, Dirs};
 use super::super::setup::text::Lang;
 use super::super::tui::{self, sanitize};
 use super::super::ui::Level;
-use super::super::{connect, now_ms, pending, tasks, vault, vault_seal, words};
-use super::{parts, status};
+use super::super::{
+    Res, channels, connect, mcp_login, now_ms, pending, tasks, vault, vault_seal, words,
+};
+use super::{chat, parts, status};
 
 /// How long the doctor's summary is shown before it is made again: it reads Clio's files and
 /// starts the jail's self-test, far too much for every refresh of the page.
@@ -165,7 +167,8 @@ fn take_secret(v: &mut Value, k: &str) -> Option<SecretValue> {
 }
 
 /// The page's own POSTs that carry what only the person may do (`None`: none of them). The body
-/// may hold a key, a passphrase, a secret's value or the address a sign-in stopped at (its code):
+/// may hold a key, a passphrase, a secret's value, the file of the person's Google client or the
+/// address a sign-in stopped at (its code):
 /// each is taken out of it as a `SecretValue`, the body is zeroed, and no answer, log line or
 /// error ever holds it.
 pub(crate) fn delicate(
@@ -185,8 +188,10 @@ pub(crate) fn delicate(
                 ["pending", ..]
                     | ["bypass"]
                     | ["grant", "off"]
+                    | ["learned", "forget"]
                     | ["keys"]
                     | ["vault", _]
+                    | ["parts", "mcp", "client"]
                     | ["parts", "mcp", _, "login", "address"]
             )
     );
@@ -205,7 +210,9 @@ pub(crate) fn delicate(
                     .collect()
             });
             match (items, v["window"].as_bool()) {
-                (Some(i), Some(window)) if !i.is_empty() => approve(d, &s, &i, window),
+                (Some(i), Some(window)) if !i.is_empty() => {
+                    approve(d, &s, &i, (window, v["always"] == true))
+                }
                 _ => err(
                     400,
                     &crate::tr!(
@@ -216,7 +223,10 @@ pub(crate) fn delicate(
             }
         }
         ("POST", ["pending", id, "approve"]) => match v["window"].as_bool() {
-            Some(window) => approve(d, &s, &[((*id).to_owned(), str_of(&v["digest"]))], window),
+            Some(window) => {
+                let item = ((*id).to_owned(), str_of(&v["digest"]));
+                approve(d, &s, &[item], (window, v["always"] == true))
+            }
             None => err(
                 400,
                 &crate::tr!("window: true o false", "window: true or false"),
@@ -239,6 +249,9 @@ pub(crate) fn delicate(
             None => err(400, &crate::tr!("on: true o false", "on: true or false")),
         },
         ("POST", ["grant", "off"]) => said(&s, pending::grant_off(d).map(str::to_owned)),
+        ("POST", ["learned", "forget"]) => {
+            said(&s, super::super::learned::forget(d, &str_of(&v["id"])))
+        }
         ("GET", ["keys"]) => (200, keys(d)),
         ("POST", ["keys"]) => {
             let key = take_secret(&mut v, "key");
@@ -246,6 +259,10 @@ pub(crate) fn delicate(
         }
         ("GET", ["vault"]) => (200, vault_state(d, &s)),
         ("POST", ["vault", verb]) => vault_act(d, &s, verb, &mut v),
+        ("POST", ["parts", "mcp", "client"]) => match take_secret(&mut v, "file") {
+            Some(file) => parts::keep_client(d, &file),
+            None => err(400, &crate::tr!("file: el archivo", "file: the file")),
+        },
         ("POST", ["parts", "mcp", n, "login", "address"]) => {
             parts::login_address(live, n, take_secret(&mut v, "address"))
         }
@@ -258,10 +275,16 @@ fn str_of(v: &Value) -> String {
 }
 
 /// The yes to `items` (id and the digest of what the page showed of it), in order, through
-/// `approve_as`: what the chat's yes and `clio approve` run. Nothing runs when one of them no
+/// `approve_on_page`: what the chat's yes and `clio approve` run. Nothing runs when one of them no
 /// longer waits or is not what was shown. With `window`, the first that ran opens the permission
 /// window, under the chat's rules (the judge on, no suspect session, bypass off, hours over 0).
-fn approve(d: &Dirs, s: &Scrubber, items: &[(String, String)], window: bool) -> Out {
+/// With `always`, each yes also teaches its kinds at once (S-95): only for items that showed them.
+fn approve(
+    d: &Dirs,
+    s: &Scrubber,
+    items: &[(String, String)],
+    (window, always): (bool, bool),
+) -> Out {
     let shown = status::pending_list(d);
     let list = shown["items"].as_array().cloned().unwrap_or_default();
     let mut suspect = false;
@@ -293,6 +316,15 @@ fn approve(d: &Dirs, s: &Scrubber, items: &[(String, String)], window: bool) -> 
                 ),
             );
         }
+        if always && item["always"].is_null() {
+            return err(
+                400,
+                &crate::tr!(
+                    "por {id} Clio pregunta cada vez: no se aprobó nada",
+                    "Clio asks for {id} each time: nothing was approved"
+                ),
+            );
+        }
         suspect |= item["suspect"] == true;
     }
     let ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
@@ -300,7 +332,10 @@ fn approve(d: &Dirs, s: &Scrubber, items: &[(String, String)], window: bool) -> 
     let mut ran = false;
     let mut done = Vec::new();
     for id in &ids {
-        let r = pending::approve_as(d, id, None);
+        let r = pending::approve_on_page(d, id).inspect(|p| {
+            chat::approved(d, p);
+            chat::taught(d, p, always);
+        });
         // The person's yes, once one ran: the window opens only with its option.
         if !ran
             && r.as_ref()
@@ -327,11 +362,13 @@ fn reject(d: &Dirs, s: &Scrubber, id: &str) -> Out {
         .iter()
         .any(|p| p.id == id && clio_toolhost::pending::secret_of(p).is_some());
     if secret {
-        return said(s, pending::answer_secret(d, id, None).map(|n| n.1));
+        return said(s, give_secret(d, id, None));
     }
     said(
         s,
-        pending::reject(d, id).map(|p| crate::tr!("rechazado {}", "rejected {}", p.id)),
+        pending::reject(d, id)
+            .inspect(|p| chat::answered(d, p, false))
+            .map(|p| crate::tr!("rechazado {}", "rejected {}", p.id)),
     )
 }
 
@@ -368,8 +405,28 @@ fn answer_secret(d: &Dirs, s: &Scrubber, id: &str, digest: &str, value: &SecretV
                 "nothing typed: nothing was stored"
             ),
         ),
-        Some(_) => said(s, pending::answer_secret(d, id, Some(value)).map(|n| n.1)),
+        Some(_) => said(s, give_secret(d, id, Some(value))),
     }
+}
+
+/// `pending::answer_secret`: a remote server's key is its sign-in, so a conversation that waited on
+/// it, the one that asked for this key too, hears how it went (`chat::signed`); of any other, the one
+/// that asked for it (`chat::answered`).
+fn give_secret(d: &Dirs, id: &str, value: Option<&SecretValue>) -> Res<String> {
+    let asked = pending::waiting(d).into_iter().find(|p| p.id == id);
+    let waited = asked.as_ref().and_then(|p| {
+        let name = p.args["server"].as_str()?.to_owned();
+        let mut waited = mcp_login::waits_now(d, &name).then(|| chat::waiting_on(d, &name))?;
+        waited.extend(channels::of_run(d, &p.run).map(|(key, _)| (key, p.run.clone())));
+        Some((waited, name))
+    });
+    let shown = pending::answer_secret(d, id, value)?.1;
+    if let Some((waited, name)) = waited {
+        chat::signed(d, &name, waited);
+    } else if let Some(p) = asked {
+        chat::answered(d, &p, value.is_some());
+    }
+    Ok(shown)
 }
 
 /// `GET /api/keys`: each connector, whether it has its key (never the key), what a key must start

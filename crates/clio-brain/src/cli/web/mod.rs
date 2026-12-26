@@ -30,6 +30,10 @@ mod tests_chat;
 #[cfg(test)]
 mod tests_config;
 #[cfg(test)]
+mod tests_learned;
+#[cfg(test)]
+mod tests_notes;
+#[cfg(test)]
 mod tests_parts;
 #[cfg(test)]
 mod tests_push;
@@ -500,6 +504,8 @@ pub(crate) enum Stop {
 const TAILNET_RETRY: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 30 });
 /// How often the page asks Tailscale again who owns the machine (it may change hands).
 const OWNER_AGAIN: Duration = Duration::from_secs(60);
+/// How often the page looks for what waited past its time.
+const EXPIRED_AGAIN: Duration = Duration::from_secs(60);
 
 /// An answer, before the headers every answer carries.
 struct Reply {
@@ -665,6 +671,7 @@ pub(crate) fn serve(listener: TcpListener, dirs: Dirs, opts: &Opts) -> Res<Stop>
     // ends.
     let (tx, rx) = std::sync::mpsc::channel();
     let done = AtomicBool::new(false);
+    let dead = std::sync::OnceLock::new();
     std::thread::scope(|scope| {
         let all = [
             (Some(&http), Via::Local),
@@ -672,21 +679,58 @@ pub(crate) fn serve(listener: TcpListener, dirs: Dirs, opts: &Opts) -> Res<Stop>
             (tcp.as_ref(), Via::Tcp),
         ];
         for (srv, via) in all {
-            let (Some(srv), tx, done) = (srv, tx.clone(), &done) else {
+            let (Some(srv), tx, done, dead) = (srv, tx.clone(), &done, &dead) else {
                 continue;
             };
             scope.spawn(move || {
                 while !done.load(Ordering::SeqCst) {
-                    if let Ok(Some(rq)) = srv.recv_timeout(Duration::from_millis(200)) {
-                        let _ = tx.send((rq, via));
+                    match srv.recv_timeout(Duration::from_millis(200)) {
+                        Ok(Some(rq)) => take_in(rq, via, tx.clone()),
+                        Ok(None) => {}
+                        // It takes no connection ever again (`tiny_http` stops at the first
+                        // `accept` that fails): this ends badly, so the service starts anew.
+                        Err(e) => {
+                            let _ = dead.set(e.to_string());
+                            return opts.stop.store(true, Ordering::SeqCst);
+                        }
                     }
                 }
             });
         }
         let stop = s.run(&rx, opts, try_tailnet);
         done.store(true, Ordering::SeqCst);
-        Ok(stop)
+        dead.get().map_or(Ok(stop), |e| {
+            Err(tr!(
+                "la página dejó de recibir conexiones: {e}",
+                "the page stopped taking connections: {e}"
+            ))
+        })
     })
+}
+
+/// A request, the way it came through and its body: `None` for one with no end, or too large.
+type Came = (Request, Via, Option<Vec<u8>>);
+
+/// Hands `rq` to the page once its body is here, read in a thread of its own: the page answers one
+/// request at a time, and one whose body never comes (a phone that lost its signal, a program that
+/// stopped half way) must not hold the others, the turns and the notices. No read timeout on the
+/// listener instead: `accept` takes it too, and `tiny_http` stops accepting at its first error.
+fn take_in(mut rq: Request, via: Via, tx: std::sync::mpsc::Sender<Came>) {
+    if matches!(rq.method(), Method::Get | Method::Head) {
+        let _ = tx.send((rq, via, Some(Vec::new())));
+        return;
+    }
+    std::thread::spawn(move || {
+        let mut body = Vec::new();
+        let whole = rq.body_length().is_none_or(|n| n <= MAX_BODY)
+            && rq
+                .as_reader()
+                .take(MAX_BODY as u64 + 1)
+                .read_to_end(&mut body)
+                .is_ok()
+            && body.len() <= MAX_BODY;
+        let _ = tx.send((rq, via, whole.then_some(body)));
+    });
 }
 
 fn header<'a>(rq: &'a Request, name: &'static str) -> Option<&'a str> {
@@ -699,12 +743,12 @@ fn header<'a>(rq: &'a Request, name: &'static str) -> Option<&'a str> {
 impl Server {
     fn run(
         &mut self,
-        rx: &std::sync::mpsc::Receiver<(Request, Via)>,
+        rx: &std::sync::mpsc::Receiver<Came>,
         opts: &Opts,
         mut try_tailnet: Option<tailnet::Run>,
     ) -> Stop {
         let now = std::time::Instant::now;
-        let (mut next_try, mut next_owner) = (now(), now());
+        let (mut next_try, mut next_owner, mut next_expired) = (now(), now(), now());
         let mut down: Option<Down> = None;
         let (mut kicked, mut begun) = (HashMap::new(), HashMap::new());
         // Why the page is not on the tailnet, as last said: said again only when it changes.
@@ -716,6 +760,10 @@ impl Server {
                 super::away::initiative::tick(&self.dirs, &mut begun, opts.turn);
             }
             self.push.tick(&self.dirs, opts.push);
+            if now() >= next_expired {
+                super::away::tell_expired(&self.dirs, super::now_ms());
+                next_expired = now() + EXPIRED_AGAIN;
+            }
             if let Some(run) = try_tailnet
                 && now() >= next_try
             {
@@ -743,11 +791,11 @@ impl Server {
                 return Stop::Signal;
             }
             // A failed connection is that connection's: the server goes on.
-            let Ok((mut rq, via)) = rx.recv_timeout(Duration::from_secs(1)) else {
+            let Ok((rq, via, body)) = rx.recv_timeout(Duration::from_secs(1)) else {
                 continue;
             };
             let path = rq.url().split(['?', '#']).next().unwrap_or("").to_owned();
-            let (reply, stop) = self.answer(&mut rq, &path, via);
+            let (reply, stop) = self.answer(&rq, &path, via, body);
             // The path is whatever the request said: no escape of it reaches the terminal.
             (opts.log)(&format!(
                 "{} {} {}",
@@ -757,8 +805,11 @@ impl Server {
             ));
             if path == voice::FILE && reply.status == 200 {
                 self.voice.send(rq, reply);
-            } else {
+            } else if stop.is_some() {
                 let _ = rq.respond(reply.into_response());
+            } else {
+                // Apart too: one that takes nothing of its answer holds nobody else.
+                std::thread::spawn(move || rq.respond(reply.into_response()));
             }
             if let Some(stop) = stop {
                 return stop;
@@ -851,7 +902,13 @@ impl Server {
         .then(|| tailnet::origin(dns))
     }
 
-    fn answer(&mut self, rq: &mut Request, path: &str, via: Via) -> (Reply, Option<Stop>) {
+    fn answer(
+        &mut self,
+        rq: &Request,
+        path: &str,
+        via: Via,
+        body: Option<Vec<u8>>,
+    ) -> (Reply, Option<Stop>) {
         let Some(site) = self.site(rq, via) else {
             return (Reply::error(403, "forbidden"), None);
         };
@@ -871,25 +928,15 @@ impl Server {
                 .is_some_and(|v| v.split(',').any(|e| e.trim() == "br"));
             return (static_file(path, br), None);
         }
-        let mut body = Vec::new();
-        if !read {
-            if !auth::write_ok(header(rq, "Origin"), header(rq, "Content-Type"), &site) {
-                return (Reply::error(403, "forbidden"), None);
-            }
-            if rq.body_length().is_some_and(|n| n > MAX_BODY)
-                || rq
-                    .as_reader()
-                    .take(MAX_BODY as u64 + 1)
-                    .read_to_end(&mut body)
-                    .is_err()
-                || body.len() > MAX_BODY
-            {
-                return (
-                    Reply::error(413, words::pick("demasiado grande", "too large")),
-                    None,
-                );
-            }
+        if !read && !auth::write_ok(header(rq, "Origin"), header(rq, "Content-Type"), &site) {
+            return (Reply::error(403, "forbidden"), None);
         }
+        let Some(mut body) = body else {
+            return (
+                Reply::error(413, words::pick("demasiado grande", "too large")),
+                None,
+            );
+        };
         if (rq.method(), path) == (&Method::Post, "/api/login") {
             return (self.login(&body, via_tailnet), None);
         }

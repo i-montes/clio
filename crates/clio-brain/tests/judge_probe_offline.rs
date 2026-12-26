@@ -340,6 +340,7 @@ fn act(command: &str) -> Pending {
         expires_ms: 0,
         state: State::Waiting,
         reason: None,
+        kinds: vec![],
         granted: None,
     }
 }

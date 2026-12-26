@@ -261,14 +261,10 @@ impl ToolHost {
             return no("suggest/limit", &why);
         }
         // A conversation that read outside text may have been told what to suggest. With no judge
-        // to read it nothing is kept: `verdict_of` would say clean.
+        // to read it nothing is kept.
         if self.is_tainted(&req.session) {
-            let verdict = if self.memory.as_ref().is_some_and(|m| m.judge_on()) {
-                self.verdict_of(&format!("{}\n{}\n{}", s.title, s.why, s.prompt), "suggest")
-            } else {
-                TextVerdict::NoJudge
-            };
-            match verdict {
+            let all = format!("{}\n{}\n{}", s.title, s.why, s.prompt);
+            match self.verdict_own(&all, "suggest") {
                 TextVerdict::Clean => {}
                 TextVerdict::Injection => {
                     self.flagged(

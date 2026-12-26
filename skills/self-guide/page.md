@@ -54,8 +54,13 @@ archived ones are folded at the end.
 - «Conexiones / Connections»: the accounts and apps you use. Each has its switch or the one thing it
   needs («Iniciar sesión / Sign in», «Dar su llave / Give its key»), its tools, each one
   «Sin preguntar / Without asking» or «Pregunta cada vez / Asks each time» (those that act in their
-  name always ask), and in its menu «Cerrar sesión / Sign out» and «Quitar / Remove». Below,
-  «Disponibles / Available» with «Conectar / Connect».
+  name always ask), and in its menu «Cerrar sesión / Sign out» and «Quitar / Remove». A Google one
+  without its client has «Pedírselo a Clio / Ask Clio» and «Ya tengo el archivo del cliente / I have
+  the client's file», to choose the file Google gave them. Below,
+  «Disponibles / Available» with «Conectar / Connect». Notion, when it connects with a key, has
+  «Avisarme de tareas nuevas / Tell me of new tasks»: a notice minutes after someone else assigns
+  them one. It turns itself on and finds where; «Cambiar / Change» chooses another place. No model
+  reads it.
 - «Skills»: what you know how to do from instructions. On, off, «Versión anterior / Previous version»,
   «Quitar / Remove», and «Añadir skills / Add skills» from a folder or from GitHub.
 - «Por su cuenta / On her own»: all you do with nobody asking. First «Temporizador / Timer»: with it
@@ -106,6 +111,8 @@ they pay nothing more. Below, the caps.
   - «Juez / Judge»: who checks each action, and «Memorias en cada mensaje / Memories with each message».
   - «Ausencia / Away»: «Lo que te espera / What waits for you», and how long you go on alone.
   - «Buenos días / Good morning»: «Hora / Time» and «Días / Days».
+  - «Tu horario / Your hours»: when they are told of what is new at once (factory 08:00-18:00, on
+    the days of the good morning); outside it, only while they are writing with you.
   - «Ronda / Round»: «Cada / Every», «Horas de silencio / Quiet hours»,
     «Leer tus apps conectadas / Read your connected apps», and its limits.
   - «Revisor / Reviewer»: a second agent that checks your work.

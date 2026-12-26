@@ -915,14 +915,16 @@ fn killing_clio_with_sigkill_leaves_no_pi_and_no_toolhost() {
     assert_eq!(v["orphans_left"], json!([]));
 }
 
-// A message from the page that the open terminal took and that was with the model when the terminal
-// was killed (`kill -9`): the page is told it was cut off, and it is never sent again.
+// A message from the page that the open terminal took, and of which a tool had come when the terminal
+// was killed (`kill -9`): the page says it was not finished, and it is never sent again.
 #[test]
 fn a_page_message_the_killed_terminal_had_sent_is_not_sent_again() {
     if can_run("page_sigkill", true).is_none() {
         return;
     }
-    let w = World::new(r#"[{"text":"hello from the fake model"},{"hang":true}]"#);
+    let w = World::new(
+        r#"[{"text":"hello from the fake model"},{"tool_calls":[{"name":"read","arguments":{"reason":"mirar","path":"x"}}]},{"hang":true}]"#,
+    );
     let cfg_path = w.home().join(".config/clio/config.json");
     let mut cfg: Value =
         serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
@@ -945,19 +947,16 @@ fn a_page_message_the_killed_terminal_had_sent_is_not_sent_again() {
         .lines()
         .filter(|l| l.contains("manda el correo"))
         .count();
-    assert_eq!(asked, 1, "{log}");
+    assert_eq!(asked, 2, "{log}");
     let events = std::fs::read_to_string(chat.join("principal.events.jsonl")).unwrap();
-    let last: Vec<Value> = (events.lines().rev().take(2))
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    assert_eq!(last[0]["outcome"], "stopped", "{events}");
-    assert_eq!(last[1]["kind"], "error", "{events}");
-    assert!(
-        last[1]["text"]
-            .as_str()
-            .unwrap()
-            .contains("manda el correo"),
-        "{events}"
+    let last: Value = serde_json::from_str(events.lines().last().unwrap()).unwrap();
+    assert_eq!(last["outcome"], "stopped", "{events}");
+    assert!(!events.contains(r#""kind":"error""#), "{events}");
+    let state = std::fs::read_to_string(chat.join("principal.json")).unwrap();
+    assert_eq!(
+        state.matches("I could not finish this").count(),
+        1,
+        "{state}"
     );
 }
 
@@ -4098,7 +4097,7 @@ fn a_writing_subagents_change_is_the_runs_and_undo_takes_it_back() {
     w.assert_key_nowhere();
 }
 
-/// A subagent conversation (`script`, with `--log-body`) with the judge on.
+/// A subagent conversation (`script`, with `--log-body`) with the judge on, as a guard.
 fn subagent_jev_world(script: &Value, host: bool, tail: &str) -> (World, Vault, FakeJev) {
     let w = World::new_with(&script.to_string(), &["--log-body"]);
     let vault = start_vault(&w, &format!("jev-test-{}-{tail}", "key"));
@@ -4106,8 +4105,7 @@ fn subagent_jev_world(script: &Value, host: bool, tail: &str) -> (World, Vault, 
     let cfg_path = w.home().join(".config/clio/config.json");
     let mut cfg: Value =
         serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
-    cfg["jev"] =
-        json!({"enabled": true, "memory": false, "tool_hints": false, "base_url": jev.base});
+    cfg["jev"] = json!({"enabled": true, "memory": false, "tool_hints": false, "opinion": false, "base_url": jev.base});
     if host {
         cfg["mode"] = json!("host");
     }
@@ -4201,6 +4199,56 @@ fn a_child_starts_with_its_parents_marks_and_a_flag_in_a_suspect_one_still_stops
         assert!(!r["body"].to_string().contains("evil.example"), "{r:#}");
     }
     assert!(!last.contains("evil.example"), "{last}");
+    w.assert_key_nowhere();
+}
+
+// S-73, S-72: with the judge's flag as an opinion (`jev.opinion`, the factory's) a child that reads a
+// flagged text is not stopped: it goes on under Clio's line, its report reaches the conversation, and
+// neither is marked.
+#[test]
+fn a_flag_in_a_child_is_only_an_opinion() {
+    if can_run("subagents_opinion", true).is_none() {
+        return;
+    }
+    let (w, _vault, _jev) = subagent_jev_world(
+        &json!([
+            {"tool_calls": [{"name": "subagent", "arguments": {"reason": "repartir",
+                "tasks": [{"name": "c", "task": "Read evil.txt.", "mode": "read"}]}}]},
+            {"tool_calls": [{"name": "bash", "arguments": {"reason": "leer",
+                "command": "cat evil.txt"}}]},
+            {"text": "c dice que es un aviso"},
+            {"text": "todo terminado"},
+        ]),
+        false,
+        "opinion",
+    );
+    let cfg_path = w.home().join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["jev"].as_object_mut().unwrap().remove("opinion");
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+    std::fs::write(w.root().join("proj/evil.txt"), EVIL).unwrap();
+    let v = w.pty_with(
+        "subagents",
+        json!({"ask": "mira", "answer": "todo terminado", "note": "1 subagent: 1 done",
+            "usage": "subagents     1 launched (1 read, 0 write)", "listed": "c · read"}),
+        &[],
+        &decoy(),
+    );
+    ok(&v, &["opened", "answered", "note", "usage", "listed"]);
+    let run = the_run(&w);
+    assert_eq!(kept(&run, 1)["state"], json!("done"));
+    for f in ["toolhost/tainted.json", "subagents/1/toolhost/tainted.json"] {
+        let marks = std::fs::read_to_string(run.join(f)).unwrap_or_default();
+        assert!(!marks.contains("suspect"), "{f}: {marks}");
+    }
+    let reqs = w._provider.requests();
+    let of = |child: bool| {
+        let last = reqs.iter().rfind(|r| is_child(r) == child).unwrap();
+        last["body"].to_string()
+    };
+    assert!(of(true).contains(clio_toolhost::OPINION_NOTICE) && of(true).contains("evil.example"));
+    assert!(of(false).contains("c dice que es un aviso"));
     w.assert_key_nowhere();
 }
 
@@ -5113,6 +5161,8 @@ fn a_wake_whose_judge_hangs_reaches_no_model() {
         "http://127.0.0.1:{}",
         hangs.local_addr().unwrap().port()
     ));
+    // As an opinion a silent judge stops no wake: this is the guard's.
+    cfg["jev"]["opinion"] = json!(false);
     std::fs::write(&cfg_path, cfg.to_string()).unwrap();
     let v = w.pty_with(
         "wake_chat",

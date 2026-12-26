@@ -54,6 +54,10 @@ pub struct Pending {
     /// Why it waits when its class alone would not say it (a suspect session reaching out).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// What kind of act it is (`learned`, S-95), when it is one whose yes counts and the
+    /// conversation is one where it does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<crate::learned::Kind>,
     /// Approved by the permission window of this id (`grant`), not by the person's own yes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub granted: Option<String>,
@@ -389,6 +393,7 @@ pub fn request_server_secret(
             expires_ms: now + DAY_MS,
             state: State::Waiting,
             reason: None,
+            kinds: vec![],
             granted: None,
         },
     )
@@ -436,6 +441,7 @@ pub fn request_ssh_unlock(
             expires_ms: now + DAY_MS,
             state: State::Waiting,
             reason: None,
+            kinds: vec![],
             granted: None,
         },
     )
@@ -521,6 +527,7 @@ fn set_aside_made(
         expires_ms: now + DAY_MS,
         state: State::Waiting,
         reason: Some(reason.to_owned()),
+        kinds: vec![],
         granted: None,
     };
     let p = set_aside(state, p)?;
@@ -587,6 +594,7 @@ fn approved_rule<'a>(granted: Option<&str>, rule: &'a str) -> &'a str {
         Some(g) if g.starts_with(crate::grant::BYPASS_ID) => "bypass/approved",
         Some(crate::grant::FIRST_DAY_ID) => "first-day/approved",
         Some(crate::grant::INSTALL_ID) => "install/approved",
+        Some(crate::learned::LEARNED_ID) => "learned/approved",
         Some(_) => "grant/approved",
         None => rule,
     }
@@ -736,6 +744,39 @@ pub(crate) fn already_text(p: &Pending) -> String {
     )
 }
 
+/// What the model is told of a line that would wait for the person and that their yes would not
+/// make work: `sudo` where commands get no new privileges.
+pub const NO_SUDO_HERE: &str = "there is no sudo here, and the person's approval would not change that, so they were not asked: do it without sudo, or tell them the exact command to run in their own terminal";
+/// The same for this machine's Docker, its socket hidden from the line.
+pub const NO_DOCKER_HERE: &str = "this command does not reach this machine's Docker, and the person's approval would not change that, so they were not asked: run docker alone on its line (a cd before it is fine; no pipe, `;`, script or sudo), or tell them the exact command to run in their own terminal";
+
+/// Why `command` would not work here even with the person's yes, from how this host runs its
+/// commands now: `sudo` under a launcher that gives no new privileges, or this machine's Docker
+/// with its socket hidden from this very line (`docker_hidden`). `None`: it may work, or it is not
+/// sure that the line runs one of them (it waits, as anything else).
+fn cannot_work_here(
+    launcher: clio_node::Launcher,
+    command: &str,
+    docker_hidden: impl FnOnce() -> bool,
+) -> Option<&'static str> {
+    let runs = crate::ask::surely_runs(command);
+    if launcher != clio_node::Launcher::Systemd && runs.iter().any(|(sudo, _)| *sudo) {
+        return Some(NO_SUDO_HERE);
+    }
+    // Another daemon may be named by a variable or an option (`-H ssh://host`).
+    let own_docker = |w: &[String]| {
+        matches!(
+            w.first().map(String::as_str),
+            Some("docker" | "docker-compose")
+        ) && w.get(1).is_some_and(|a| !a.starts_with('-'))
+            && !w.iter().any(|a| {
+                a.starts_with("-H") || matches!(a.split('=').next(), Some("--host" | "--context"))
+            })
+    };
+    (!command.contains("DOCKER_") && runs.iter().any(|(_, w)| own_docker(w)) && docker_hidden())
+        .then_some(NO_DOCKER_HERE)
+}
+
 /// What follows the words of an MCP call closed as not run (`not_run`), wherever it is told.
 pub const NOT_RUN_CLOSED: &str = "it is closed, and the same call asked again is a new item";
 
@@ -795,12 +836,39 @@ pub fn interrupted(state: &Path, p: &Pending) -> bool {
 /// Takes `id` for one answer: an approval and a rejection racing each other, even from two
 /// processes, cannot both have it.
 fn claim(state: &Path, id: &str) -> std::io::Result<()> {
+    mark(state, id, "ran")
+}
+
+/// Makes `<id>.<what>`, which only one of all who try can.
+fn mark(state: &Path, id: &str, what: &str) -> std::io::Result<()> {
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(dir(state).join(format!("{id}.ran")))
+        .open(dir(state).join(format!("{id}.{what}")))
         .map(drop)
+}
+
+/// The items past their time at `now_ms` nobody has told the person of yet, now `Expired`: each is
+/// given once, to one caller, whoever marked it (`check` and `list` do too) and however many
+/// processes look at a time. One an answer has taken is not touched.
+pub fn take_expired(state: &Path, now_ms: i64) -> Vec<Pending> {
+    list(state)
+        .into_iter()
+        .filter_map(|mut p| {
+            if p.state == State::Waiting && now_ms >= p.expires_ms {
+                claim(state, &p.id).ok()?;
+                p.state = State::Expired;
+                if let Err(e) = save(state, &p) {
+                    // Not left as one an answer took and never finished (`interrupted`).
+                    let _ = fs::remove_file(dir(state).join(format!("{}.ran", p.id)));
+                    eprintln!("clio-toolhost: {e}");
+                    return None;
+                }
+            }
+            (p.state == State::Expired && mark(state, &p.id, "told").is_ok()).then_some(p)
+        })
+        .collect()
 }
 
 fn hash_of(tool: &str, args: &Value) -> String {
@@ -897,7 +965,7 @@ fn load(state: &Path, id: &str) -> Result<Pending, String> {
 }
 
 /// Every pending action of this machine, oldest first (of one millisecond, in the order they
-/// were set aside). One more than 7 days past its time is removed here (with its claim), best
+/// were set aside). One more than 7 days past its time is removed here (with its marks), best
 /// effort.
 pub fn list(state: &Path) -> Vec<Pending> {
     let now = now_ms();
@@ -910,8 +978,9 @@ pub fn list(state: &Path) -> Vec<Pending> {
         .filter(|p: &Pending| {
             // Past its time every item is over, answered or not.
             if now.saturating_sub(p.expires_ms) > KEEP_MS {
-                let _ = fs::remove_file(dir(state).join(format!("{}.json", p.id)));
-                let _ = fs::remove_file(dir(state).join(format!("{}.ran", p.id)));
+                for x in ["json", "ran", "told"] {
+                    let _ = fs::remove_file(dir(state).join(format!("{}.{x}", p.id)));
+                }
                 return false;
             }
             true
@@ -971,6 +1040,8 @@ pub fn reject(state: &Path, id: &str) -> Result<Pending, String> {
     claim(state, id).map_err(|_| format!("{id} was already answered"))?;
     p.state = State::Rejected;
     save(state, &p)?;
+    // S-95: a no takes back what the yeses to its kinds taught.
+    crate::learned::forget(state, &p.kinds)?;
     if matches!(
         p.class,
         Class::Memory | Class::Skill | Class::Service | Class::Mcp
@@ -1161,6 +1232,11 @@ impl ToolHost {
                 self.cannot_ask(),
             );
         }
+        // Nor does a round leave anything waiting (S-71): what it would set aside goes in its notice.
+        if self.unattended {
+            let why = crate::ROUND_ONLY_READS;
+            return self.refuse_in_review(Some((state, run)), req, &args, "round/read-only", why);
+        }
         let now = now_ms();
         let network = args["network"].as_bool() == Some(true);
         // Nobody is at the chat, or the turn is Clio's own (S-81): what `away.keeps` names is the
@@ -1180,9 +1256,15 @@ impl ToolHost {
             expires_ms: now + DAY_MS,
             state: State::Waiting,
             reason: reason.map(str::to_owned),
+            kinds: vec![],
             granted: None,
         };
         draft.what = self.clean(shown(&draft));
+        // One with a reason of its own is asked for that reason, each time (S-95).
+        let teaches = [crate::mcp::ASK_TOOL, crate::ask::DOCKER_DELETES];
+        if reason.is_none_or(|r| teaches.contains(&r)) && self.may_learn(&draft.session) {
+            draft.kinds = self.kinds_of(&draft);
+        }
         // Under bypass the judge answers in the person's place; an act it flags is refused, and
         // one it could not read, or one of a conversation it flagged or did not read, is set
         // aside: not answered now (S-72).
@@ -1209,6 +1291,27 @@ impl ToolHost {
             }
             Err(Held::Aside(text)) => (false, Some(text)),
         };
+        // Nobody is asked for a yes that cannot help (S-81). What bypass or a window answers now
+        // asks nobody, and runs as it did.
+        let asks = held.is_some() || !(judged || crate::grant::answering(state, &draft).is_some());
+        let command = draft.args["command"].as_str().unwrap_or("");
+        if req.tool == "exec"
+            && asks
+            && let Some(h) = &self.host
+            && let Some(jail) = &h.jail
+            && let Some(why) = cannot_work_here(jail.launcher(), command, || {
+                let hidden = self.job_walls(h, command, true).hidden;
+                hidden.iter().any(|p| p.ends_with("run/docker.sock"))
+            })
+        {
+            return self.refuse_in_review(
+                Some((state, run)),
+                req,
+                &draft.args,
+                "host/cannot-work",
+                why,
+            );
+        }
         let (content, rule) = match set_aside_or_found(state, draft) {
             Ok((p, found)) => {
                 if let Err(e) = log_line(
@@ -1227,6 +1330,7 @@ impl ToolHost {
                 // Set aside for the person, or for the judge's later reading: nothing runs now.
                 let ran = match held {
                     Some(_) => Err(None),
+                    None if self.answers_learned(state, &p) => self.learned(req, &p, cancel),
                     None if away => Err(None),
                     None => self.granted(state, req, &p, judged, cancel),
                 };
@@ -1244,7 +1348,9 @@ impl ToolHost {
                         format!(
                             "{} (It could not run under the person's {}: {why}.)",
                             aside_text(&p),
-                            if crate::grant::Kind::Bypass.current(state).is_some() {
+                            if self.answers_learned(state, &p) {
+                                "earlier yeses"
+                            } else if crate::grant::Kind::Bypass.current(state).is_some() {
                                 "bypass"
                             } else {
                                 "permission window"
@@ -1336,7 +1442,7 @@ impl ToolHost {
                     (&req.tool, &draft.what),
                     "bypass/flagged",
                 );
-                Err(Held::Refuse(crate::grant::REFUSED_FLAGGED))
+                Err(Held::Refuse(self.refused_flagged()))
             }
             crate::TextVerdict::NoJudge | crate::TextVerdict::NoAnswer => {
                 Err(Held::Aside(crate::grant::HELD_SILENT))
@@ -1344,10 +1450,20 @@ impl ToolHost {
         }
     }
 
+    /// What the model is told of what the judge refused in the person's place.
+    pub(crate) fn refused_flagged(&self) -> &'static str {
+        if self.opinion() {
+            crate::grant::REFUSED_OPINION
+        } else {
+            crate::grant::REFUSED_FLAGGED
+        }
+    }
+
     /// The judge flagged an act of Clio's own (`(tool, what)` of conversation `(run, session)`):
     /// she acted on orders she read. The conversation is `suspect` and `late` (no text was
     /// withheld, so the person's yes does not end this; only a fresh session), the permission window
-    /// closes for every conversation, and the action log says so under `rule`.
+    /// closes for every conversation, and the action log says so under `rule`. As an opinion
+    /// (`opinion`) only the log says so.
     pub(crate) fn flagged(
         &self,
         state: &Path,
@@ -1355,9 +1471,11 @@ impl ToolHost {
         (tool, what): (&str, &str),
         rule: &str,
     ) {
-        self.mark(session, "suspect");
-        self.mark(session, crate::late::LATE);
-        self.close_window_flagged();
+        if !self.opinion() {
+            self.mark(session, "suspect");
+            self.mark(session, crate::late::LATE);
+            self.close_window_flagged();
+        }
         if let Err(e) = log_line(
             state, run, session, tool, what, false, "flagged", rule, None,
         ) {
@@ -1458,6 +1576,100 @@ impl ToolHost {
                 outcome: "allow".into(),
                 rule: rule.into(),
                 reason,
+            },
+            tainted: self.is_tainted(&req.session),
+            external,
+        })
+    }
+
+    /// S-95: the kinds of `p` as things are now (where a remote goes, what the catalog says of a
+    /// tool): none when it is not one the person's yes teaches.
+    fn kinds_of(&self, p: &Pending) -> Vec<crate::learned::Kind> {
+        let Some(h) = &self.host else {
+            return vec![];
+        };
+        match p.tool.as_str() {
+            // One in the background is asked each time.
+            "exec"
+                if matches!(p.class, Class::Send | Class::Delete)
+                    && p.args["background"] != true =>
+            {
+                crate::learned::kinds(shown(p), &h.cfg.home, &h.cfg.rules).unwrap_or_default()
+            }
+            "mcp_call" => self
+                .mcp
+                .as_ref()
+                .and_then(|m| crate::learned::tool(&m.root(), p))
+                .into_iter()
+                .collect(),
+            _ => vec![],
+        }
+    }
+
+    /// S-95: a yes in `session` teaches, and what was taught answers there: a conversation
+    /// bypass could act for (`acts_unasked`), with the judge on, and no agent service's nor any
+    /// child's.
+    fn may_learn(&self, session: &str) -> bool {
+        self.scope.is_none()
+            && self.child.is_none()
+            && self.memory.as_ref().is_some_and(|m| m.judge_on())
+            && self.acts_unasked(session)
+            && self.clean_here(session)
+    }
+
+    /// S-95: no conversation of this run is flagged and none waits to be read, as its folder says
+    /// too: a host built only to run the person's yes holds no marks of its own.
+    fn clean_here(&self, session: &str) -> bool {
+        !(self.is_unjudged(session) || self.marked("suspect") || self.marked(crate::late::LATE))
+    }
+
+    /// S-95: `p` ran by the person's own yes: it counts for its kinds.
+    fn teach(&self, state: &Path, p: &Pending) {
+        if p.granted.is_none()
+            && !p.kinds.is_empty()
+            && !not_run(p)
+            && let Err(e) = crate::learned::yes(state, p)
+        {
+            eprintln!("clio-toolhost: a yes was not counted: {e}");
+        }
+    }
+
+    /// S-95: every kind of `p`, just set aside, is one the person's yeses taught, and it was asked
+    /// where that answers.
+    fn answers_learned(&self, state: &Path, p: &Pending) -> bool {
+        if !crate::learned::covers(state, &p.kinds) {
+            return false;
+        }
+        // The judge may be reading what it missed at the door: its answer ends the mark.
+        self.wait_reader(&p.session);
+        self.may_learn(&p.session)
+    }
+
+    /// S-95: runs `p` by what the person's yeses taught, through the path of every yes, as the
+    /// result of the call `req` that asked for it.
+    fn learned(
+        &self,
+        req: &Request,
+        p: &Pending,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Response, Option<String>> {
+        let id = crate::learned::LEARNED_ID;
+        let (_, (ok, content, data, external)) = self
+            .approve_as(&p.id, now_ms(), Some(id), Some((req, cancel)))
+            .map_err(Some)?;
+        let rule = approved_rule(Some(id), "");
+        if p.tool == "mcp_call" && external {
+            return Ok(self.mcp_outside(req, ok, rule, &content, &p.what));
+        }
+        Ok(Response {
+            id: req.id.clone(),
+            ok,
+            content,
+            data,
+            decision: DecisionOut {
+                outcome: "allow".into(),
+                rule: rule.into(),
+                reason: "the person said yes to this kind of act before, and asked not to be asked again".into(),
             },
             tainted: self.is_tainted(&req.session),
             external,
@@ -1594,6 +1806,22 @@ impl ToolHost {
                 "{id} changed after it was set aside: it does not run"
             ));
         }
+        // S-95: its kinds are read again now, just before it runs: where a remote goes may have
+        // changed since. A learned kind answers only the same ones; the person's yes counts only
+        // for them, and in a conversation that is still clean.
+        if granted
+            .as_deref()
+            .is_none_or(|g| g == crate::learned::LEARNED_ID)
+        {
+            let same = !p.kinds.is_empty() && self.kinds_of(&p) == p.kinds;
+            if granted.is_none() {
+                if !same || !self.clean_here(&p.session) {
+                    p.kinds.clear();
+                }
+            } else if !same || !crate::learned::covers(state, &p.kinds) {
+                return Err(format!("{id} is not of a kind the person taught"));
+            }
+        }
         // An MCP call: the exact server, tool and arguments shown, through the session's client.
         if p.tool == "mcp_call" {
             claim(state, id).map_err(|_| format!("{id} already ran"))?;
@@ -1626,16 +1854,48 @@ impl ToolHost {
             };
             p.granted = granted;
             save(state, &p)?;
+            self.teach(state, &p);
             return Ok((p, ran));
         }
         if p.tool == "exec" {
             self.exec_available()
                 .map_err(|why| format!("no console: {why}"))?;
+            // What a compose file says may have changed while it waited: looked at again.
+            if matches!(
+                self.docker_look(h, shown(&p)),
+                Some(crate::docker::Look::Refused | crate::docker::Look::Unread)
+            ) {
+                return Err(crate::docker::CHANGED.into());
+            }
         }
         let real = match p.args.get("path").and_then(Value::as_str) {
             Some(raw) => Some(h.path(raw).map_err(|(_, why)| why)?),
             None => None,
         };
+        // Set aside before nobody could get into this machine from the chat (S-96): it does not
+        // run, and it waits no more.
+        let command = p.args.get("command").and_then(Value::as_str);
+        if h.rules()
+            .call_gives_access(&p.tool, command, real.as_deref())
+        {
+            reject(state, id)?;
+            if let Err(e) = log_line(
+                state,
+                &p.run,
+                &p.session,
+                &p.tool,
+                &p.what,
+                p.args["network"].as_bool() == Some(true),
+                "deny",
+                "access/refused",
+                None,
+            ) {
+                eprintln!("clio-toolhost: the action log lost a line: {e}");
+            }
+            return Err(format!(
+                "{id} would let somebody into this machine: nobody gets in from the chat, so it does not run"
+            ));
+        }
         // Claimed before it runs: a second approval, even from another process, finds it.
         claim(state, id).map_err(|_| format!("{id} already ran"))?;
         // Under a window, as the call it answers: its result is judged when the guard filters it.
@@ -1684,6 +1944,7 @@ impl ToolHost {
         };
         p.granted = granted;
         save(state, &p)?;
+        self.teach(state, &p);
         Ok((p, ran))
     }
 
@@ -1756,6 +2017,7 @@ impl ToolHost {
             expires_ms: now + DAY_MS,
             state: State::Waiting,
             reason: None,
+            kinds: vec![],
             granted: None,
         };
         let content = match set_aside(&cfg.state, draft) {
@@ -1803,6 +2065,7 @@ fn tests_item_at(session: &str, n: usize, now: i64) -> Pending {
         expires_ms: now + DAY_MS,
         state: State::Waiting,
         reason: None,
+        kinds: vec![],
         granted: None,
     }
 }
@@ -1810,6 +2073,62 @@ fn tests_item_at(session: &str, n: usize, now: i64) -> Pending {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // What waited past its time is expired and given to be told once, however many look at the same
+    // moment and whoever marked it; one that still waits, or that an answer took, is left as it is.
+    #[test]
+    fn what_expired_is_given_once_to_be_told() {
+        let t = tempfile::tempdir().unwrap();
+        let state = t.path();
+        let now = now_ms();
+        let put = |n: usize, at: i64| set_aside(state, tests_item_at("s", n, at)).unwrap().id;
+        let old: Vec<String> = (0..20).map(|n| put(n, now - DAY_MS - 1)).collect();
+        let (fresh, taken) = (put(20, now), put(21, now - DAY_MS - 1));
+        // Someone tried to answer the first one too late.
+        assert!(
+            check(state, &old[0], now)
+                .unwrap_err()
+                .starts_with("expired")
+        );
+        claim(state, &taken).unwrap();
+        let start = std::sync::Barrier::new(4);
+        let mut told: Vec<String> = std::thread::scope(|s| {
+            let look = || {
+                start.wait();
+                take_expired(state, now)
+            };
+            let all: Vec<_> = (0..4).map(|_| s.spawn(look)).collect();
+            (all.into_iter())
+                .flat_map(|h| h.join().unwrap())
+                .map(|p| p.id)
+                .collect()
+        });
+        told.sort();
+        let mut want = old.clone();
+        want.sort();
+        assert_eq!(told, want, "each once");
+        assert!(take_expired(state, now).is_empty(), "nor later");
+        assert!(
+            old.iter()
+                .all(|id| load(state, id).unwrap().state == State::Expired)
+        );
+        for id in [&fresh, &taken] {
+            assert_eq!(load(state, id).unwrap().state, State::Waiting);
+        }
+        // Gone with its marks a week later.
+        assert_eq!(
+            take_expired(state, now + 8 * DAY_MS).len(),
+            1,
+            "the fresh one"
+        );
+        let mut p = load(state, &old[0]).unwrap();
+        p.expires_ms = now - KEEP_MS - 1;
+        save(state, &p).unwrap();
+        list(state);
+        for x in ["json", "ran", "told"] {
+            assert!(!dir(state).join(format!("{}.{x}", old[0])).exists(), "{x}");
+        }
+    }
 
     /// The source the judge reads with an act under bypass is the old literal, byte for byte.
     #[test]
@@ -1836,6 +2155,7 @@ mod tests {
             expires_ms: 1,
             state: State::Waiting,
             reason: None,
+            kinds: vec![],
             granted: None,
         };
         assert_eq!(run_args(&p)["timeout"], MAX_TIMEOUT_SECS);
@@ -1997,6 +2317,41 @@ mod tests {
                 .1
                 .is_empty()
         );
+    }
+
+    // S-81: what is refused instead of asked follows how the host runs the line now: `sudo` only
+    // where the launcher gives no new privileges, Docker only with its socket hidden from it, and
+    // never a line that may reach another daemon or only names one of them.
+    #[test]
+    fn what_cannot_work_follows_how_the_host_runs_it() {
+        use clio_node::Launcher::{Bwrap, Seatbelt, Systemd};
+        for l in [Bwrap, Seatbelt] {
+            let why = cannot_work_here(l, "sudo -n du /x", || false);
+            assert_eq!(why, Some(NO_SUDO_HERE), "{l:?}");
+        }
+        assert_eq!(cannot_work_here(Systemd, "sudo -n du /x", || true), None);
+        for l in [Bwrap, Systemd] {
+            for c in [
+                "docker logs x",
+                "cd p && docker compose up -d",
+                "docker-compose up",
+            ] {
+                assert_eq!(cannot_work_here(l, c, || true), Some(NO_DOCKER_HERE), "{c}");
+                assert_eq!(cannot_work_here(l, c, || false), None, "{c}");
+            }
+            for c in [
+                "docker -H ssh://otra ps",
+                "docker --context otra ps",
+                "docker compose -H ssh://otra ps",
+                "DOCKER_HOST=ssh://otra docker ps",
+                "export DOCKER_HOST=ssh://otra; docker ps",
+                "bash -c 'sudo docker ps'",
+                "ssh host docker ps",
+                "rm -r docker",
+            ] {
+                assert_eq!(cannot_work_here(l, c, || true), None, "{c}");
+            }
+        }
     }
 
     // Reading the store removes what is more than a week past its time, answered or not, with

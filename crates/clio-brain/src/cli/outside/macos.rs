@@ -18,6 +18,24 @@ pub(crate) fn out_of_service(_exe: &Path) -> Option<clio_core::child::Command> {
     None
 }
 
+/// Nothing to wait for: `out_of_service` starts nothing here.
+pub(crate) fn out_of_ours(_child: &mut std::process::Child) -> Res<()> {
+    Ok(())
+}
+
+/// macOS has no such flag.
+pub(crate) fn no_new_privileges() -> bool {
+    false
+}
+
+/// Never needed: nothing here takes `sudo` from the page's server (`no_new_privileges`).
+pub(crate) fn run_apart(_clio: &Path, _stop_after: u64, _exe: &Path, _args: &[&str]) {}
+
+/// A turn starts as any other run.
+pub(crate) fn start_turn(clio: &Path, stop_after: u64, exe: &Path, args: &[&str]) -> Res<()> {
+    start_detached(clio, Some(stop_after), exe, args)
+}
+
 /// Starts `<exe> <args>` under the guard and does not wait for it: `Ok` once the guard started
 /// (it then leaves this session, so the timer's job may end without stopping it); `stop_after`:
 /// seconds past which the guard kills the run's whole group. `Err`: nothing started.

@@ -518,7 +518,7 @@ fn foreign_text_marks_the_session_and_home_does_not() {
         assert!(x.ok && x.tainted, "{x:?}");
         assert_eq!(actions(&e).last().unwrap()["network"], true);
         // A program that reaches a daemon's socket or another machine marks without asking.
-        let x = call(&e, "s6", "exec", json!({"command": "rsync --version"}));
+        let x = call(&e, "s6", "exec", json!({"command": "ssh -V"}));
         assert!(x.tainted, "{x:?}");
         let x = call(
             &e,
@@ -1414,7 +1414,8 @@ fn stopping_the_service_stops_the_command_it_runs() {
     host.stop(std::time::Duration::from_secs(5));
     let resp = run.join().unwrap();
     assert_eq!(resp.data["stopped"], true, "{resp:?}");
-    assert_eq!(procs_with(&m), 0);
+    // Killed, the kernel may take a moment to clear them; left alone they would last 300 s.
+    wait_for("the command stopped", || procs_with(&m) == 0);
     let log = std::fs::read_to_string(r.join("clio/data/host/actions.jsonl")).unwrap();
     assert!(log.lines().last().unwrap().contains("\"stopped\""), "{log}");
 }

@@ -81,21 +81,37 @@ Signing in and the key are approved by the person, and opened by Clio. When a re
 sign-in or a key, Clio opens it on the person's screen herself: once she has added it, when a call
 of it says it waits, or when you ask with `mcp_manage` (action `sign-in`, with the person's
 permission as for `on`), at most once for each message of the person's and never in a
-conversation marked as having read orders. The person approves it in their browser or types the
-key in Clio's box, and you are told when it is done, in a turn she starts by herself. You never ask for or see a
-token, a code, the address to open, the address the browser stopped at or a key, never pass one
-on, and never tell the person to run a command for it. Never run `clio mcp login`, `clio mcp
-logout`, or `clio vault put` or `revoke` of an `mcp-…` name: Clio keeps these for the person, even
-under their bypass, and `clio mcp login` works only at their own terminal. While a server waits,
-go on with what does not need it. Clio renews an expired sign-in by herself.
+conversation marked as having read orders. On Clio's page it is a button in the chat, which the
+person presses. The person approves it in their browser or types the key in Clio's box, and you are
+told when it is done, in a turn she starts by herself. You never ask for or see a token, a code,
+the address to open, the address the browser stopped at or a key, never pass one on, and never tell
+the person to run a command for it. Never run `clio mcp login`, `clio mcp logout`, or `clio vault put` or `revoke` of an `mcp-…`
+name: Clio keeps these for the person, even under their bypass, and `clio mcp login` works only at
+their own terminal. While a server waits, go on with what does not need it. Clio renews an expired
+sign-in by herself.
 
 ## Google (Gmail, Drive, Calendar, Docs, Sheets, Slides, Chat)
 
 Google's servers are in the catalog as one family: `gmail`, `google-drive`, `google-calendar`,
 `google-docs`, `google-sheets`, `google-slides`, `google-chat`. Google registers no client for
-Clio: each person has their own, in their own Google Cloud project, and you make it for them in
-their browser with Clio Browser, so that all they do is click «Allow» in Google. Do it in this order,
-saying in one line what you are doing in their browser before each step:
+Clio: each person has their own, in their own Google Cloud project. While none is kept, a Google
+sign-in is refused, and so is a proposal without `client_file`: Google would have nothing to sign in
+to. Look first whether you have Clio Browser: only with it do you make the client for them, and then
+all they do is click «Allow» in Google. Never promise that without it.
+
+Without it, the person gets the file and adds it on Clio's page, once. Your first line says what is
+left and that it is only this once, not that it cannot be done; then only these steps, with the link:
+
+- They have a client already (they say so, or your memory does):
+  `https://console.cloud.google.com/auth/clients` (with `?project=<id>` if you know it), its name,
+  «Add secret», and download the JSON then: Google shows a secret only when it is made.
+- They have none: the steps below, done by them, one short line each.
+- The file goes on Clio's page, «Herramientas / Tools» → «Conexiones / Connections», on the Google
+  card («Ya tengo el archivo del cliente / I have the client's file»), and then they ask you again.
+  Never ask them to put a file in a folder, to paste it in the chat or to run a command.
+
+With Clio Browser, make it in this order, saying in one line what you are doing in their browser
+before each step:
 
 1. A project of theirs in console.cloud.google.com (a new one named `clio`, or one they name).
 2. Enable, for each service they want, its API and its MCP service (Gmail: `gmail.googleapis.com`
@@ -132,7 +148,6 @@ The person may need to do one thing you cannot, and you say so in one line and g
 - A Workspace whose admin blocks unverified apps or the API: their admin must allow the client.
 - «Google hasn't verified this app» at sign-in: it is their own client; «Advanced», then «Go to
   clio».
-- No Clio Browser in their Chrome: tell them how to install it, and wait.
 
 ## Choosing the package
 
@@ -202,7 +217,7 @@ allow`, `/mcp ask`). The result comes by itself, later: do not propose it again 
 failed, you hear only at which step; the person reads why with `/mcp logs <name>`.
 
 At most 6 proposals an hour in a session, one npm at a time (if npm is busy, try again in a
-minute), and none from a session that read text Clio's judge flagged.
+minute), and none from a session Clio marked as suspect.
 
 ## Using a server that is on
 
@@ -211,7 +226,7 @@ minute), and none from a session that read text Clio's judge flagged.
 - `mcp_call {server, tool, arguments}`: the arguments are a JSON object that fits the tool's
   schema. A `free` tool runs at once. An `ask` tool waits for the person each time, with these
   exact arguments: say so and go on. A tool that changed since the person confirmed it asks too.
-  In a session that read text Clio's judge flagged, every call asks.
+  In a session Clio marked as suspect, every call asks.
 - A tool that acts in the person's name (Clio's catalog marks it: sending, replying to or forwarding
   mail, a mail filter, a chat message, sharing a file, changing, deleting or answering a calendar
   event) waits for the person every time, whatever the tool's mode: no permission window, bypass or

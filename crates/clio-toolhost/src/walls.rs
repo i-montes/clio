@@ -7,9 +7,10 @@
 //! opens only for a command that names it, with the person's own yes (as S-74 did for
 //! `~/.agents`; bypass's once the judge reads it clean). An agent's client (`claude`, `codex`…)
 //! is no client: its line runs as any command, its login and home closed. What a line that is
-//! nothing but its own client (`cd` alongside is fine) still opens, with no question: the
-//! person's service manager. Clio decides closed whenever it cannot tell that nothing but the
-//! client runs: an interpreter, a script, `sh -c`, `$(…)`, a variable, a pipe into anything else,
+//! nothing but its own client (`cd` alongside is fine) still opens: the person's service manager
+//! and this machine's Docker, whose socket opens for nothing else, not even for a command that
+//! names it (`docker` reads what the line asks of it). Clio decides closed whenever it cannot
+//! tell that nothing but the client runs: an interpreter, a script, `sh -c`, `$(…)`, a variable, a pipe into anything else,
 //! an unknown program, an option that names another program or config, a path that holds an
 //! opened store. A permission window, a review, a subagent, a round or a service never open one.
 
@@ -121,9 +122,9 @@ pub const WALLS: &[Wall] = &[
     w("~/.colima", Hidden, &[]),
     w("~/.orbstack", Hidden, &[]),
     // Daemons a command could ask to act for it outside the jail, and agents holding keys.
-    w("/run/docker.sock", Hidden, &[]),
-    w("/var/run/docker.sock", Hidden, &[]),
-    w("/run/user/{uid}/docker.sock", Hidden, &[]),
+    w("/run/docker.sock", Hidden, &["docker"]),
+    w("/var/run/docker.sock", Hidden, &["docker"]),
+    w("/run/user/{uid}/docker.sock", Hidden, &["docker"]),
     w("/run/podman/podman.sock", Hidden, &[]),
     w("/run/user/{uid}/podman", Hidden, &[]),
     w("/run/user/{uid}/bus", Hidden, &["bus"]),
@@ -178,7 +179,7 @@ pub(crate) fn unmapped(launcher: Option<clio_node::Launcher>, paths: &[&str]) ->
 }
 
 /// The line the model gets when a command that ran with walls closed failed (S-75, S-76).
-pub const HINT: &str = "[clio] Commands do not see the person's credential stores (keys, tokens, logins) or other agents' settings. ssh, scp, sftp, rsync and git over ssh reach the person's keys through Clio's agent, only on a line that is nothing but that program (cd <folder> && before it is fine), with no script, pipe, comment, ;, $(…), variable or option that runs another program. Another client's login (gh, docker, cloud, npm, git over https) opens only for a command that names its store and that the person approves (under bypass, Clio's judge in their place).";
+pub const HINT: &str = "[clio] Commands do not see the person's credential stores (keys, tokens, logins) or other agents' settings. ssh, scp, sftp, rsync and git over ssh reach the person's keys through Clio's agent, and docker this machine's Docker, only on a line that is nothing but that program (cd <folder> && before it is fine), with no script, pipe, comment, ;, $(…), variable or option that runs another program. Another client's login (gh, a Docker registry's, cloud, npm, git over https) opens only for a command that names its store and that the person approves (under bypass, Clio's judge in their place).";
 
 /// The person's git config files, made empty (0644, folders 0755) where missing, before a command
 /// starts: a missing one could not be masked read-only (a bind needs a mount point), and an empty
@@ -268,11 +269,14 @@ const CLIENTS: &[Client] = &[
     c("gh", &["gh"], Kind::Cred, gh_pure, yes),
     c(
         "docker",
-        &["docker", "docker-compose", "podman"],
+        &["docker", "docker-compose"],
         Kind::Cred,
         docker_pure,
-        |w| w.get(1).is_some_and(|s| s == "cp"),
+        no,
     ),
+    c("podman", &["podman"], Kind::Cred, docker_pure, |w| {
+        w.get(1).is_some_and(|s| s == "cp")
+    }),
     c("kubectl", &["kubectl"], Kind::Cred, kubectl_pure, |w| {
         w.get(1).is_some_and(|s| s == "cp")
     }),
@@ -504,45 +508,11 @@ fn gh_pure(w: &[String]) -> bool {
     SUBS.contains(&sub) && !prints && !w.iter().any(|a| a == "--")
 }
 
+/// This machine's daemon, and nothing that opens the machine by its words alone (what it mounts,
+/// a project's file and the containers it goes into: `ToolHost::docker_look`).
 fn docker_pure(w: &[String]) -> bool {
-    // What reaches the host past the daemon: a bind mount, its namespaces, its devices.
-    let host_source = |v: &str| {
-        let src = v.split(':').next().unwrap_or(v);
-        src.starts_with(['/', '.', '~'])
-    };
-    let binds = short_values(w, 'v').iter().any(|v| host_source(v))
-        || w.iter().enumerate().any(|(i, a)| {
-            let v = a
-                .strip_prefix("--volume=")
-                .or_else(|| (a == "--volume").then(|| w.get(i + 1).map_or("", String::as_str)));
-            v.is_some_and(host_source)
-                || (a.starts_with("--mount") && {
-                    let v = a
-                        .strip_prefix("--mount=")
-                        .unwrap_or_else(|| w.get(i + 1).map_or("", String::as_str));
-                    v.contains("type=bind") || v.contains("src=/") || v.contains("source=/")
-                })
-        });
-    let host = has_opt(
-        w,
-        &[
-            "--volumes-from",
-            "--privileged",
-            "--cap-add",
-            "--device",
-            "--security-opt",
-            "-H",
-            "--host",
-            "--config",
-        ],
-    ) || w.iter().enumerate().any(|(i, a)| {
-        ["--pid", "--ipc", "--userns", "--uts", "--cgroupns"]
-            .iter()
-            .any(|o| {
-                a == &format!("{o}=host") || (a == o && w.get(i + 1).is_some_and(|v| v == "host"))
-            })
-    });
-    !binds && !host
+    let a = crate::docker::read(&w.iter().map(String::as_str).collect::<Vec<_>>());
+    !a.elsewhere && !a.opens
 }
 
 fn kubectl_pure(w: &[String]) -> bool {
@@ -633,7 +603,7 @@ fn trusted_in(program: &str, system: &[PathBuf]) -> bool {
 }
 
 /// The command's user, for `/run/user/<uid>`.
-fn uid() -> u32 {
+pub(crate) fn uid() -> u32 {
     clio_core::sys::uid()
 }
 
@@ -832,7 +802,13 @@ fn line_inner(
             "ssh-keygen" => short_values(&w, 'f'),
             _ => vec![],
         };
-        for a in w.iter().skip(1) {
+        // Docker's words are as often a container's paths, and its socket holds nothing to read:
+        // what it may mount is `ToolHost::docker_look`'s to say.
+        let docker = found.iter().any(|c| c.key == "docker");
+        if docker && crate::docker::reshaped(command, &w) {
+            return None;
+        }
+        for a in w.iter().skip(1).filter(|_| !docker) {
             let mut words = vec![a.as_str()];
             if a.starts_with('-') {
                 words = a.split_once('=').map(|(_, v)| v).into_iter().collect();
@@ -949,9 +925,12 @@ fn tree_clear(dir: &Path, opened: &[PathBuf]) -> bool {
 }
 
 /// Whether row `i` stays open for a line whose clients `open` names, or that the person's yes
-/// opened (`named`): never a `StandIn` row.
+/// opened (`named`): never a `StandIn` row, and Docker's socket (root on the machine) only for its
+/// client.
 fn opened(i: usize, wl: &Wall, open: &[&str], named: &[usize]) -> bool {
-    wl.closed != StandIn && (named.contains(&i) || wl.opens.iter().any(|k| open.contains(k)))
+    wl.closed != StandIn
+        && (wl.opens.iter().any(|k| open.contains(k))
+            || (named.contains(&i) && !wl.opens.contains(&"docker")))
 }
 
 /// What a command's jail closes, as the launcher takes it: `(hidden, read_only)`, each path
@@ -1095,7 +1074,8 @@ const SIGNS: [&str; 9] = [
 ];
 
 /// Whether a failed command's result carries `HINT`: it was not a pure line yet names a client
-/// (a script, a pipe or an option kept its store closed), or its output reads like a closed store.
+/// (a script, a pipe or an option kept its store closed) or its script did not find Docker, or its
+/// output reads like a closed store.
 pub fn needs_hint(command: &str, pure: bool, output: &str) -> bool {
     let low = output.to_lowercase();
     let names_client = split(command).iter().flatten().any(|x| {
@@ -1104,7 +1084,8 @@ pub fn needs_hint(command: &str, pure: bool, output: &str) -> bool {
             .iter()
             .any(|c| c.kind == Kind::Cred && c.programs.contains(&p))
     });
-    (!pure && names_client) || SIGNS.iter().any(|s| low.contains(s))
+    let no_docker = low.contains("docker api at unix:") || low.contains("docker daemon at unix:");
+    (!pure && (names_client || no_docker)) || SIGNS.iter().any(|s| low.contains(s))
 }
 
 /// The index of a row by its path.
@@ -1174,6 +1155,11 @@ mod tests {
             ("docker ps", "docker"),
             ("docker compose up -d", "docker"),
             ("docker run --rm -v data:/data alpine ls", "docker"),
+            ("docker run -v ./data:/data alpine sh -c 'a > b'", "docker"),
+            ("docker exec app ls -v / /run", "docker"),
+            ("docker ps --format '{{.Names}},{{.ID}}' 2>&1", "docker"),
+            ("docker exec -i db psql < dump.sql > out.txt", "docker"),
+            ("cd ~/proj && docker compose logs web", "docker"),
             ("kubectl get pods", "kubectl"),
             ("aws s3 ls", "aws"),
             ("gcloud compute instances list", "gcloud"),
@@ -1241,13 +1227,23 @@ mod tests {
             "gh repo fork o/r --clone -- -c a=b",
             "gh repo clone o/r -- --upload-pack=evil",
             "gh pr checkout 12 -- --force",
-            "docker run -v /:/host alpine",
-            "docker run -v ~/.ssh:/x alpine",
-            "docker run --volume=/home/u:/h alpine",
-            "docker run --mount type=bind,src=/,dst=/h alpine",
             "docker run --privileged alpine",
             "docker run --pid=host alpine",
             "docker -H tcp://x ps",
+            "docker --context x ps",
+            "docker --config /tmp/c ps",
+            "docker ps; sh x",
+            "docker ps | cat",
+            "docker ps && docker images",
+            "DOCKER_HOST=tcp://x docker ps",
+            "sudo docker ps",
+            "/usr/bin/docker ps",
+            // Bash makes other words of these before Docker reads them.
+            "docker run -v /{etc,root}:/h alpine",
+            "docker run -v /e*:/h alpine",
+            "docker run > out -v /:/h alpine",
+            "docker run >'out' '-v' '/:/h' 'alpine'",
+            "docker run -d -e>out K -v /:/h alpine",
             "kubectl --kubeconfig /tmp/k get pods",
             "kubectl config view --raw",
             "aws configure get aws_secret_access_key",
@@ -1510,6 +1506,11 @@ mod tests {
         };
         assert!(open("gh").is_empty());
         assert_eq!(open("ssh"), ["~/.ssh"]);
+        assert!(open("podman").is_empty());
+        // Docker's opens for its client, never by being named, even with the person's yes.
+        let i = index("/run/docker.sock");
+        assert!(opened(i, &WALLS[i], &["docker"], &[]));
+        assert!(!opened(i, &WALLS[i], &["ssh", "podman"], &[i]));
         // Rows no line opens: every credential store but `~/.ssh` (no store opens for a line's
         // shape), the git config, and an agent's login and home, even for its own (O-1).
         for row in [
@@ -1519,7 +1520,7 @@ mod tests {
             "~/.netrc",
             "~/.config/git/credentials",
             "~/.docker",
-            "/run/docker.sock",
+            "/run/podman/podman.sock",
             "~/.gitconfig",
             "~/.config/git/config",
             "~/.claude/.credentials.json",

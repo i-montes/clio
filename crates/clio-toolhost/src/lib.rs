@@ -29,11 +29,13 @@ pub mod catalog;
 mod channel_tools;
 pub mod channels;
 pub mod cli;
+pub mod docker;
 pub mod grant;
 pub mod host;
 mod jobs;
 mod judge;
 mod late;
+pub mod learned;
 pub mod locks;
 pub mod manage;
 pub mod mcp;
@@ -42,6 +44,7 @@ pub mod notify;
 mod ops;
 pub use ops::image_mime;
 pub mod pending;
+mod push;
 mod sanitize;
 pub mod scope;
 mod self_check;
@@ -81,8 +84,8 @@ pub use host::HostCfg;
 pub use judge::windows as judge_windows;
 pub use judge::windows_sized as judge_windows_sized;
 pub use judge::{
-    AGENT_CONCEALS, AGENT_NOTICE, JUDGE_TIMEOUT, REFUSING, SUSPECT_REASON, UNJUDGED,
-    UNWATCHED_JUDGE_TIMEOUT, verdict,
+    AGENT_CONCEALS, AGENT_NOTICE, JUDGE_TIMEOUT, OPINION_NOTICE, REFUSING, SUSPECT_REASON,
+    UNJUDGED, UNWATCHED_JUDGE_TIMEOUT, verdict,
 };
 pub use late::{CONCEALS, LATE};
 pub use memory::{
@@ -200,9 +203,10 @@ pub const ROUND_MCP_ARGS: &str = "a round's call takes short arguments";
 pub const ROUND_MCP_MAX_ARGS: usize = 2048;
 /// What a round given no connected apps is told by the MCP tools.
 pub const ROUND_NO_MCP: &str = "this round reads no connected app: leave them out of your report";
-/// Why what a round would send out waits for the person.
+/// Why what a round would send out waited for the person, until a round left nothing waiting:
+/// items set aside before carry it.
 pub const ROUND_REACHES: &str = "a round reaches nothing outside by itself";
-/// Why a round's change to a unit waits for the person.
+/// Why a round's change to a unit waited for the person (`ROUND_REACHES`).
 pub const ROUND_UNITS: &str = "a round changes no service";
 /// The tools a round never uses: each changes something, or needs the person.
 const ROUND_REFUSED: [&str; 29] = [
@@ -291,8 +295,9 @@ pub struct Config {
     pub review: bool,
     /// A round (`--unattended`, S-71): nobody watches and nobody answers. It only reads: its
     /// commands run read-only with no new privileges, what changes something is refused
-    /// (`ROUND_ONLY_READS`), what reaches out waits for the person, no permission window covers
-    /// it, and a judge that does not answer withholds the text and ends it.
+    /// (`ROUND_ONLY_READS`), and so is what reaches out: nothing waits for the person. No
+    /// permission window covers it, and a judge that does not answer withholds the text and ends
+    /// it.
     pub unattended: bool,
     /// A round's (`--mcp-calls`): how many calls to connectors it may run (`round.max_mcp_calls`);
     /// 0 none.
@@ -387,6 +392,8 @@ struct Taint {
     judge_silent: bool,
     /// The brain said this turn is one Clio started by herself (`own_turn`, S-81).
     own_turn: bool,
+    /// … and that it goes on with something of the person's (`ordered`).
+    ordered: bool,
     /// The wakes in a row since the person last wrote: the chain of the wake that started this
     /// own turn. Only the end of an own turn (`own_turn` off) puts it back to 0.
     chain: u8,
@@ -702,6 +709,18 @@ impl ToolHost {
             .is_some_and(|t| t.own_turn)
     }
 
+    /// The person asked for this turn of `session` (S-81): it is theirs (at the chat, on the page),
+    /// or one of Clio's own that goes on with theirs (their turn a restart cut, the one after
+    /// their yes), which only the brain says (`own_turn`, `ordered`). Never a round, a review, a
+    /// child or an agent service, nor a turn that begins by itself (a wake, news, the brief).
+    pub fn ordered(&self, session: &str) -> bool {
+        !(self.review || self.unattended || self.child.is_some() || self.scope.is_some())
+            && match lock(&self.sessions).get(session) {
+                Some(t) if t.own_turn => t.ordered,
+                _ => !self.away,
+            }
+    }
+
     /// Whether bypass acts here now (`bypass_here`): the guard's `ask_person` asks before each
     /// question, since bypass may turn on or off mid-session, and under it asks the person nothing
     /// (plan 2026-12-20, fase 2). It only reads.
@@ -726,10 +745,11 @@ impl ToolHost {
     }
 
     /// The brain says a turn of `session` is Clio's own, or that it ended (`own_turn {token, on,
-    /// chain?}`): only with its token, which the model never has, so the model cannot take the rule
-    /// off. `chain` is how many wakes in a row led to this turn (a wake's own turn says it); an
-    /// own turn without one (a restart's resume, a reviewer's findings) keeps what was there.
-    /// Only the end of an own turn puts the chain and the wakes it set back to 0 (S-82).
+    /// chain?, ordered?}`): only with its token, which the model never has, so the model cannot take
+    /// the rule off. `chain` is how many wakes in a row led to this turn (a wake's own turn says it);
+    /// an own turn without one (a restart's resume, a reviewer's findings) keeps what was there.
+    /// Only the end of an own turn puts the chain and the wakes it set back to 0 (S-82). `ordered`:
+    /// it goes on with something of the person's; not said, it does not.
     fn own_turn_op(&self, req: &Request, args: &Map<String, Value>) -> Response {
         let tainted = self.is_tainted(&req.session);
         let known = self.said_token.as_deref();
@@ -752,6 +772,7 @@ impl ToolHost {
             let mut s = lock(&self.sessions);
             let t = s.entry(req.session.clone()).or_default();
             t.own_turn = on;
+            t.ordered = args.get("ordered").and_then(Value::as_bool) == Some(true);
             if !on {
                 (t.chain, t.set) = (0, 0);
             } else if let Some(c) = chain {
@@ -1502,6 +1523,19 @@ impl ToolHost {
             // With each identity file Clio's ssh agent uses walled as `~/.ssh` (S-75).
             let rules = h.rules();
             let agent_keys = h.cfg.ssh.as_ref().map(ssh::agent_keys).unwrap_or_default();
+            // Nobody gets into this machine from the chat (S-96): refused before its class, so
+            // nothing waits, and neither a yes, bypass, a window nor the judge opens it.
+            let command = map.get("command").and_then(Value::as_str);
+            if rules.call_gives_access(&req.tool, command, real.as_deref()) {
+                let at = (h.cfg.state.as_path(), h.cfg.run.as_str());
+                return self.refuse_in_review(
+                    Some(at),
+                    &req,
+                    &req.args,
+                    "access/refused",
+                    ask::ACCESS_REFUSED,
+                );
+            }
             // Clio's agent, or a socket of this machine, never goes past the first host (S-75).
             if req.tool == "exec"
                 && let Some(command) = map.get("command").and_then(Value::as_str)
@@ -1533,6 +1567,20 @@ impl ToolHost {
                     "host/ssh",
                     ssh::SSH_DIR_REFUSED,
                 );
+            }
+            // What a line asks of this machine's Docker (S-75, S-81): one that would hand it the
+            // machine is refused here, so nothing waits and no yes opens it.
+            let docker = (req.tool == "exec")
+                .then(|| map.get("command").and_then(Value::as_str))
+                .flatten()
+                .and_then(|command| self.docker_look(h, command));
+            if let Some((rule, why)) = match docker {
+                Some(docker::Look::Refused) => Some(("access/refused", ask::ACCESS_REFUSED)),
+                Some(docker::Look::Unread) => Some(("docker/unread", docker::UNREAD)),
+                _ => None,
+            } {
+                let at = (h.cfg.state.as_path(), h.cfg.run.as_str());
+                return self.refuse_in_review(Some(at), &req, &req.args, rule, why);
             }
             // An agent service's commands have no network: it reaches out only by its web tools.
             if self.scope.is_some()
@@ -1599,17 +1647,49 @@ impl ToolHost {
                 }
                 _ => None,
             };
-            // Nobody at the chat, or a turn of Clio's own (S-81): what reaches another machine by
-            // itself, or uses `sudo`, waits as a `send` (`AWAY_KEPT`); asking for the network alone
-            // (a build's downloads) or asking this machine's Docker what it has does not. Before its class: a `delete` that also reaches out
-            // is a send too, not one bypass answers.
-            if req.tool == "exec" && self.kept_here(&req.session, ask::Class::Send) && {
+            // A round (nobody watches it) never reaches out by itself, nor changes a unit through
+            // the service manager its sockets reach: refused, as what has a class is (`aside_at`),
+            // so nothing waits (S-71). Asking this machine's Docker what it has is reading.
+            if self.unattended && req.tool == "exec" && {
                 let command = map.get("command").and_then(Value::as_str).unwrap_or("");
-                rules.sends_by_itself(command) || rules.uses_sudo(command)
+                map.get("network").and_then(Value::as_bool) == Some(true)
+                    || rules.sends_by_itself(command)
+                    || rules.uses_sudo(command)
+                    || rules.changes_units(command)
             } {
+                let at = (h.cfg.state.as_path(), h.cfg.run.as_str());
+                let rule = "round/read-only";
+                return self.refuse_in_review(Some(at), &req, &req.args, rule, ROUND_ONLY_READS);
+            }
+            // What the person asked for on this machine's own Docker stays here: it runs, but for
+            // what has a class (volumes deleted, an image pushed) or Clio cannot tell.
+            let docker_deletes =
+                req.tool == "exec" && what.as_deref().is_some_and(|c| rules.docker_deletes(c));
+            let own_docker = docker == Some(docker::Look::Runs)
+                && (class.is_none() || docker_deletes)
+                && self.ordered(&req.session);
+            // Nobody at the chat, or a turn of Clio's own (S-81): what reaches another machine by
+            // itself, or uses `sudo` for more than looking in a turn the person did not ask for,
+            // waits as a `send` (`AWAY_KEPT`); asking for the network alone
+            // (a build's downloads) or asking this machine's Docker what it has does not. Before its
+            // class: a `delete` that also reaches out is a send too, not one bypass answers.
+            if req.tool == "exec"
+                && !own_docker
+                && self.kept_here(&req.session, ask::Class::Send)
+                && {
+                    let command = map.get("command").and_then(Value::as_str).unwrap_or("");
+                    rules.sends_by_itself(command)
+                        || (rules.uses_sudo(command)
+                            && !self.ordered(&req.session)
+                            && !rules.sudo_reads(command))
+                }
+            {
                 return self.aside(h, &req, ask::Class::Send, None, cancel);
             }
-            if let Some(class) = class {
+            // A delete with `sudo` always waits (S-81), also one the list lets by without it.
+            let sudo_deletes =
+                req.tool == "exec" && what.as_deref().is_some_and(|c| rules.sudo_deletes(c));
+            if let Some(class) = class.or(sudo_deletes.then_some(ask::Class::Delete)) {
                 // Marked now, as it is classified: a `control` on the machine alone, which bypass
                 // may answer; one that touches Clio's own guards carries no mark and always asks.
                 let machine = class == ask::Class::Control
@@ -1625,25 +1705,21 @@ impl ToolHost {
                     what.as_deref()
                         .and_then(|w| rules.reason(class, w, machine))
                 };
+                let reason = match reason {
+                    None | Some(ask::MACHINE) if sudo_deletes => Some(ask::SUDO_DELETES),
+                    None if docker_deletes => Some(ask::DOCKER_DELETES),
+                    other => other,
+                };
                 return self.aside(h, &req, class, reason, cancel);
+            }
+            if docker == Some(docker::Look::Waits) {
+                let why = Some(docker::UNSEEN);
+                return self.aside(h, &req, ask::Class::Control, why, cancel);
             }
             // A session that read text the judge flagged asks before it reaches out, whatever
             // the command: what it read may be what wants out.
             if reaches && self.is_suspect(&req.session) {
                 return self.aside(h, &req, ask::Class::Send, Some(SUSPECT_REASON), cancel);
-            }
-            // A round (nobody watches it) never reaches out by itself, nor changes a unit through
-            // the service manager its sockets reach: it waits for the person.
-            if reaches && self.unattended {
-                return self.aside(h, &req, ask::Class::Send, Some(ROUND_REACHES), cancel);
-            }
-            if self.unattended
-                && req.tool == "exec"
-                && h.cfg
-                    .rules
-                    .changes_units(map.get("command").and_then(Value::as_str).unwrap_or(""))
-            {
-                return self.aside(h, &req, ask::Class::Control, Some(ROUND_UNITS), cancel);
             }
             if req.tool == "exec" && map.get("background").and_then(Value::as_bool) == Some(true) {
                 if self.review || self.writer() {

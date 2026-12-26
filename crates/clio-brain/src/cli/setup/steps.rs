@@ -64,8 +64,8 @@ pub(crate) fn caps_off(dirs: &Dirs) -> Res<Option<&'static str>> {
 /// Once (the file `<data>/round/connectors-read` says it was done; no question, and no answer
 /// is left in `answers.json`): the round reads
 /// the person's connected apps. Every tool the catalog names as reading (`modes`) of each
-/// installed catalog server that also has `rules` (today Google's: what the person did not choose
-/// for Tavily, Playwright or Notion stays), a profile's too, goes `free` unless it changed since the person
+/// installed catalog server that also has `rules` (today Google's; a package installed by hand is
+/// `by_hand_free`'s), a profile's too, goes `free` unless it changed since the person
 /// confirmed it or is for the person; nothing else moves. A stored `round.every_hours` of exactly
 /// 8 (the old factory value) becomes 2. The file says `free` when such a server was found (what a
 /// chat then tells once, `round::take_told`), else `none`.
@@ -83,19 +83,7 @@ pub(crate) fn connectors_free(dirs: &Dirs) -> Res<()> {
         };
         found = true;
         let _l = m::lock_root(&root)?;
-        let Some(mut st) = m::load_state(&root, &name) else {
-            continue;
-        };
-        let mut moved = false;
-        for t in st.tools.iter_mut().filter(|t| {
-            entry.modes.contains(&t.name) && !t.flagged && !t.person && t.mode == m::Mode::Ask
-        }) {
-            t.mode = m::Mode::Free;
-            moved = true;
-        }
-        if moved {
-            m::save_state(&root, &st)?;
-        }
+        free_reads(&root, &name, &entry)?;
     }
     let every = std::fs::read_to_string(dirs.config_file())
         .ok()
@@ -110,15 +98,62 @@ pub(crate) fn connectors_free(dirs: &Dirs) -> Res<()> {
     crate::cli::write_private(&done, if found { b"free" } else { b"none" })
 }
 
-/// The catalog entry installed server `name` exactly is (`catalog::of`), when the round reads it:
-/// one with `modes` and `rules` (Gmail, Calendar) or open to rounds (`round`: Tavily, Notion); the
-/// tool host's round holds the same.
+/// Frees the tools of installed server `name` that `entry` names as reading and that ask, unless
+/// one changed since the person confirmed it or is for the person. The caller holds `lock_root`.
+fn free_reads(root: &Path, name: &str, entry: &clio_toolhost::catalog::Entry) -> Res<()> {
+    use clio_toolhost::mcp as m;
+    let Some(mut st) = m::load_state(root, name) else {
+        return Ok(());
+    };
+    let mut moved = false;
+    for t in st.tools.iter_mut().filter(|t| {
+        entry.modes.contains(&t.name) && !t.flagged && !t.person && t.mode == m::Mode::Ask
+    }) {
+        t.mode = m::Mode::Free;
+        moved = true;
+    }
+    if moved {
+        m::save_state(root, &st)?;
+    }
+    Ok(())
+}
+
+/// In `<data>/round/`: `by_hand_free` ran.
+const BY_HAND: &str = "by-hand-read";
+
+/// Once, as `connectors_free` (its own file, `BY_HAND`): a server installed by hand that is a
+/// catalog package (`catalog::reads_for`) was never given the catalog's list of what reads, so
+/// those tools go `free` (the owner, 2026-12-24: reading a connector does not ask). One installed
+/// exactly as the catalog has it got the list then: an `ask` there is the person's.
+pub(crate) fn by_hand_free(dirs: &Dirs) -> Res<()> {
+    use clio_toolhost::{catalog, mcp as m};
+    let done = crate::cli::round::root(dirs).join(BY_HAND);
+    if done.exists() {
+        return Ok(());
+    }
+    let root = crate::cli::mcp_servers::root(dirs);
+    for name in m::names(&root) {
+        let _l = m::lock_root(&root)?;
+        if let Some(entry) = m::current_manifest(&root, &name)
+            .filter(|mf| catalog::of(mf, &root).is_none())
+            .and_then(|mf| catalog::installed_reads(&mf, &root))
+        {
+            free_reads(&root, &name, &entry)?;
+        }
+    }
+    mkdir_private(&crate::cli::round::root(dirs))?;
+    crate::cli::write_private(&done, b"")
+}
+
+/// The catalog entry that says what reads in installed server `name` (`catalog::installed_reads`),
+/// when the round reads it: one with `modes` and `rules` (Gmail, Calendar) or open to rounds
+/// (`round`: Tavily, Notion); the tool host's round holds the same.
 pub(crate) fn round_reads(
     root: &std::path::Path,
     name: &str,
 ) -> Option<clio_toolhost::catalog::Entry> {
     clio_toolhost::mcp::current_manifest(root, name)
-        .and_then(|mf| clio_toolhost::catalog::of(&mf, root))
+        .and_then(|mf| clio_toolhost::catalog::installed_reads(&mf, root))
         .filter(|e| !e.modes.is_empty() && (!e.rules.is_empty() || e.round))
 }
 
@@ -467,6 +502,7 @@ impl Run<'_> {
                     self.changes.push(line.into());
                 }
                 connectors_free(&self.dirs).map_err(Fail::Other)?;
+                by_hand_free(&self.dirs).map_err(Fail::Other)?;
                 let out = self.doctor();
                 // Nothing is noted while it cannot be read (a generated phrase not yet seen
                 // would be lost): the person is told once, here.
@@ -855,6 +891,7 @@ impl Run<'_> {
             // lines about it (away's, and the round's after its migration) are not said above it.
             let _ = crate::cli::away::take_told(&self.dirs);
             connectors_free(&self.dirs).map_err(Fail::Other)?;
+            by_hand_free(&self.dirs).map_err(Fail::Other)?;
         }
         // The language the person chose, for Clio's first conversation; one chosen before stays.
         if Config::load(&self.dirs).is_ok_and(|c| c.ui.language.is_none()) {

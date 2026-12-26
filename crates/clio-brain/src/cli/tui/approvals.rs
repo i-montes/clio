@@ -1720,6 +1720,7 @@ mod tests {
             expires_ms: 1,
             state: clio_toolhost::pending::State::Waiting,
             reason: Some(crate::cli::agent_service::TRIAL_REASON.into()),
+            kinds: vec![],
             granted: None,
         };
         for bypass in [false, true] {

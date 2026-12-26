@@ -470,6 +470,10 @@ impl MemoryPort for LinkPort {
         self.judge.is_some()
     }
 
+    fn judge_opinion(&self) -> bool {
+        self.judge.as_ref().is_some_and(|j| j.opinion())
+    }
+
     fn judge_text(&self, text: &str, source: &str) -> TextVerdict {
         self.judged(text, source, None)
     }

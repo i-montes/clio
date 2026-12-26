@@ -1002,13 +1002,15 @@ elif scenario == "sigkill":
     out["orphans_left"] = pi_procs()
 elif scenario == "page_sigkill":
     # The page leaves a message (its state file, as its server writes it) for the channel this chat
-    # has open: the chat takes it, and is killed once the model has it (the fake provider's log).
+    # has open: the chat takes it, and is killed once a tool came of it and the model has the answer
+    # (the fake provider's log has a line for each request).
+    asked = lambda: sum(cfg["page"] in l for l in open(cfg["log"]))
     out["opened"] = open_new_chat(fd) and ask(fd, "hola", cfg["answer"]) and idle(fd)
     page_state({"queue": [{"client_id": "c1", "text": cfg["page"], "at_ms": 1}]})
     end = time.time() + 30
-    while time.time() < end and cfg["page"] not in open(cfg["log"]).read():
+    while time.time() < end and asked() < 2:
         pump(fd)
-    out["asked"] = cfg["page"] in open(cfg["log"]).read()
+    out["asked"] = asked() == 2
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
     out["gone"] = gone(30)

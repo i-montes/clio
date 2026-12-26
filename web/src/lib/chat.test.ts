@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { ChannelsSchema, type ChatEvent, EventsSchema, MessagesSchema, SentSchema } from "../api/contract.ts";
+import { ChannelsSchema, type ChatEvent, type Events, EventsSchema, MessagesSchema, type Msg, SentSchema } from "../api/contract.ts";
 import { mockFetch } from "../api/mock.ts";
 import {
   ActionsSchema,
@@ -21,8 +21,10 @@ import {
   TasksSchema,
   VaultSchema,
   WakesSchema,
+  WatchOptionsSchema,
 } from "../api/schemas.ts";
-import { apply, current, type Draft, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, type Page, retried, settled, typed, withIdea } from "./chat.ts";
+import { advance, apply, current, type Draft, ended, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, openDays, type Page, retried, settled, typed, withIdea } from "./chat.ts";
+import { dayOf } from "./format.ts";
 
 // The browser's storage, before the store reads it.
 const disk = new Map<string, string>();
@@ -43,7 +45,7 @@ const mine = (client_id: string, text = "hola"): Item => ({ id: `local:${client_
 const failure = (status: number) => Object.assign(new Error(`${status}`), { status });
 const shown = (items: Item[]) => items.map((m) => [m.role, m.text, m.turn ?? null, m.failed ?? false]);
 
-test("a turn's deltas join its last Clio line; tools, cards and notes are lines of their own", () => {
+test("a turn draws none of its text nor its tools; its cards and notes are lines of their own", () => {
   const out = apply(
     [mine("a")],
     [
@@ -59,13 +61,152 @@ test("a turn's deltas join its last Clio line; tools, cards and notes are lines 
   );
   assert.deepEqual(shown(out), [
     ["person", "hola", 3, false],
-    ["clio", "Hola.", null, false],
-    ["tool", "bash", null, true],
-    ["clio", "Listo", null, false],
     ["card", undefined, null, false],
     ["note", "la terminal tomó el canal", null, false],
   ]);
-  assert.equal(out[4]?.card?.pending_id, "p1");
+  assert.equal(out[1]?.card?.pending_id, "p1");
+});
+
+/** A channel as the server has it, moment by moment: what is written in each, and what waits then.
+ * The person writes twice; the first turn works in steps and leaves a card. */
+const now = Date.now();
+const said = (id: string, role: Msg["role"], text: string): Msg => ({ id, role, text, ts: now });
+const MOMENTS: { events?: Omit<ChatEvent, "seq" | "at_ms">[]; waiting?: string[]; history?: Msg[] }[] = [
+  { history: [said("h1", "person", "antes"), said("h2", "clio", "vale")] },
+  { waiting: ["uno"] },
+  { events: [{ kind: "turn_start", turn: 1, client_ids: ["uno"], text: "uno" }, { kind: "text_delta", text: "Voy." }] },
+  { events: [{ kind: "tool", name: "bash", state: "start" }, { kind: "card", pending_id: "p1" }], waiting: ["dos"] },
+  { events: [{ kind: "tool", name: "bash", state: "end" }, { kind: "text_delta", text: "Hecho." }], waiting: ["dos"] },
+  {
+    events: [{ kind: "turn_end", turn: 1, outcome: "done" }],
+    waiting: ["dos"],
+    history: [said("u1", "person", "uno"), said("a1", "clio", "Hecho.")],
+  },
+  { events: [{ kind: "turn_start", turn: 2, client_ids: ["dos"], text: "dos" }, { kind: "text_delta", text: "Tam" }] },
+  { events: [{ kind: "turn_end", turn: 2, outcome: "stopped" }], history: [said("u2", "person", "dos"), said("a2", "clio", "Tam")] },
+];
+const EVENTS = MOMENTS.flatMap((m, at) => (m.events ?? []).map((e) => ({ ...e, at })));
+
+/** What the server answers at moment `at`; `cut`: only the events since the last turn began are kept. */
+function serverAt(at: number, cut: boolean) {
+  const all: ChatEvent[] = EVENTS.map((e, n) => ({ ...e, seq: n + 1, at_ms: now })).filter((_, n) => (EVENTS[n]?.at ?? 0) <= at);
+  const kept = cut ? all.slice(all.findLastIndex((e) => e.kind === "turn_start")) : all;
+  const open = all.findLastIndex((e) => e.kind === "turn_start") > all.findLastIndex((e) => e.kind === "turn_end");
+  const waiting = (MOMENTS[at]?.waiting ?? []).map((t) => ({ client_id: t, text: t, at_ms: now }));
+  const items = MOMENTS.slice(0, at + 1).flatMap((m) => m.history ?? []);
+  if (at >= 5) items.push({ id: "card:p1", role: "card", card: { pending_id: "p1" } });
+  return {
+    read: () => Promise.resolve({ items, before: null }),
+    events: (after: number | null): Events => ({
+      events: after || !open ? kept.filter((e) => e.seq > (after ?? 0)) : current(all),
+      gap: !!after && after + 1 < (kept[0]?.seq ?? 1),
+      running: open || waiting.length > 0,
+      queued: waiting.length,
+      waiting,
+    }),
+  };
+}
+
+/** What a page shows at the last of the moments it reads (`Conversation`'s tick); `sent`: it is the
+ * one the person writes in. */
+async function page(moments: number[], { sent = false, cut = false } = {}) {
+  let [known, extra, after, running]: [Page | undefined, Item[], number | null, boolean] = [undefined, [], null, false];
+  for (const at of moments) {
+    const server = serverAt(at, cut);
+    known ??= await server.read();
+    for (const w of sent ? (MOMENTS[at]?.waiting ?? []) : [])
+      if (!extra.some((m) => m.client_id === w)) extra = [...extra, mine(w, w)];
+    const r = server.events(after);
+    if (ended(r, after)) known = joined(known, await newest(server.read, known.items));
+    extra = advance(extra, r, after);
+    after = lastSeq(r.events, after ?? 0);
+    running = r.running;
+  }
+  const mark = (m: Item) => (m.turn !== undefined ? " 👍" : m.client_id ? " waits" : "");
+  const lines = [...(known?.items ?? []), ...extra].map((m) => `${m.role} ${m.text ?? m.card?.pending_id}${mark(m)}`);
+  return [...lines, ...(running ? ["working"] : [])];
+}
+
+const upTo = (at: number, from = 0) => Array.from({ length: at - from + 1 }, (_, n) => from + n);
+
+test("a turn is a thumb on its message and «working», then one answer", async () => {
+  const live = await Promise.all(MOMENTS.map((_, at) => page(upTo(at), { sent: true })));
+  const [before, one] = [["person antes", "clio vale"], ["person uno", "clio Hecho.", "card p1"]];
+  assert.deepEqual(live, [
+    before,
+    [...before, "person uno waits", "working"],
+    [...before, "person uno 👍", "working"],
+    [...before, "person uno 👍", "card p1", "person dos waits", "working"],
+    [...before, "person uno 👍", "card p1", "person dos waits", "working"],
+    [...before, ...one, "person dos waits", "working"],
+    [...before, ...one, "person dos 👍", "working"],
+    // Its card goes at the end, as the server gives it.
+    [...before, "person uno", "clio Hecho.", "person dos", "clio Tam", "card p1"],
+  ]);
+});
+
+test("a page opened at any moment, another tab, or one back from a cut shows what the live one does", async () => {
+  for (const at of upTo(MOMENTS.length - 1)) {
+    const live = await page(upTo(at), { sent: true });
+    for (const from of upTo(at)) {
+      assert.deepEqual(await page(upTo(at, from)), live, `opened at ${from}, watched to ${at}`);
+      // It slept from the moment it opened, or the network was gone.
+      assert.deepEqual(await page([from, at]), live, `opened at ${from}, back at ${at}`);
+      assert.deepEqual(await page([...upTo(from), at], { sent: true }), live, `wrote, gone at ${from}, back at ${at}`);
+      assert.deepEqual(await page([from, at], { cut: true }), live, `opened at ${from}, back at ${at} past a cut`);
+    }
+  }
+});
+
+test("a turn that ended as the page opened has its answer read; one long over is in the history already", () => {
+  const r = (at_ms: number): Events => ({ events: [{ seq: 4, kind: "turn_end", turn: 1, outcome: "done", at_ms }], running: false, queued: 0 });
+  assert.ok(ended(r(50_000), null, 55_000));
+  assert.ok(!ended(r(50_000), null, 65_000));
+});
+
+test("a message stopped in another tab leaves the line; one still on its way to the server stays", () => {
+  const none: Events = { events: [], gap: false, running: false, queued: 0, waiting: [] };
+  const waits = [{ client_id: "a", text: "hola", at_ms: 1 }];
+  const drawn = advance([mine("a"), mine("b", "otra")], { ...none, waiting: waits }, 1);
+  assert.equal(drawn[0]?.id, "local:a", "the same line, not another");
+  assert.deepEqual(shown(advance(drawn, none, 1)), [["person", "otra", null, false]]);
+});
+
+test("each day opens once, with the first message of the person or Clio in it", () => {
+  const d = (day: number, h: number) => new Date(2026, 11, day, h).getTime();
+  const m = (id: string, role: Item["role"], ts?: number): Item => ({ id, role, ts });
+  const items = [
+    m("card0", "card", d(1, 9)),
+    m("a", "person", d(22, 23)),
+    m("b", "clio", d(23, 0)),
+    m("c", "person", d(23, 8)),
+    m("note", "note", d(24, 7)),
+    m("e", "clio", d(24, 8)),
+    // A card left the day before, at the end, and a clock behind, open no day again.
+    m("card1", "card", d(23, 9)),
+    m("f", "person", d(23, 9)),
+    m("g", "person"),
+  ];
+  assert.deepEqual([...openDays(items)], ["a", "b", "e"]);
+  const words = { today: "Hoy", yesterday: "Ayer" };
+  const day = (at: number, now = d(24, 1)) => dayOf(at, words, "es", new Date(now));
+  assert.deepEqual([d(24, 23), d(23, 23), d(22, 23)].map((at) => day(at)), ["Hoy", "Ayer", "22 de diciembre"]);
+  assert.equal(day(d(31, 9), new Date(2027, 0, 1).getTime()), "Ayer");
+  assert.equal(day(d(22, 9), new Date(2027, 0, 1).getTime()), "22 de diciembre de 2026");
+});
+
+test("a sign-in due is a card of its own, and the history's once its turn ends", () => {
+  const due: ChatEvent[] = [
+    { seq: 1, kind: "turn_start", turn: 1, client_ids: ["a"] },
+    { seq: 2, kind: "card", sign_in: "gmail-trabajo" },
+    { seq: 3, kind: "card", sign_in: "gmail-trabajo" },
+  ];
+  const out = apply([mine("a")], due);
+  assert.equal(out.length, 2);
+  assert.equal(out[1]?.role, "card");
+  assert.equal(out[1]?.sign_in, "gmail-trabajo");
+  assert.equal(out[1]?.card, undefined);
+  assert.deepEqual(apply(out, [{ seq: 4, kind: "turn_end", turn: 1, outcome: "done" }]), []);
 });
 
 test("turn_end drops the turn's lines and messages (the history has them) but keeps what still waits", () => {
@@ -129,12 +270,6 @@ test("a turn the terminal (or another device) started shows its words, and its e
   assert.deepEqual(shown(live), [["person", "desde la terminal", 2, false]]);
 });
 
-test("a delta never joins a Clio line already in the messages", () => {
-  const out = apply([{ id: "c1", role: "clio", text: "vieja", ts: 0 }], [{ seq: 9, kind: "text_delta", text: "nueva" }]);
-  assert.equal(out.length, 2);
-  assert.equal(out[0]?.text, "vieja");
-});
-
 test("the running turn is what follows the last turn_end", () => {
   const evs: ChatEvent[] = [
     { seq: 1, kind: "text_delta", text: "a" },
@@ -196,7 +331,36 @@ test("the mock connects a server: its proposal, the yes to it, and its sign-in",
   }
 });
 
-test("a message sent through the mock streams its turn and ends in the messages", async () => {
+test("the mock tells of new tasks: what there is to choose, then what it looks at", async () => {
+  const at = "/api/parts/mcp/notion/watch";
+  const watch = async () =>
+    McpListSchema.parse(await get("/api/parts/mcp")).servers.find((s) => s.name === "notion")?.watch;
+  assert.equal((await watch())?.on, false);
+  // Turned on, Clio finds it by herself; the person can change it.
+  await post(at, { on: true });
+  assert.deepEqual((await watch())?.places.map((p) => p.yours), [23, 0]);
+  await post(at, {});
+  assert.equal(JobSchema.parse(await get(at)).running, true);
+  const { people, places } = WatchOptionsSchema.parse(JSON.parse(JobSchema.parse(await get(at)).said ?? ""));
+  await post(at, { on: true, person: people[0]?.id, places });
+  assert.deepEqual((await watch())?.places.map((p) => p.yours), [23, 0, 0]);
+  await post(at, { on: false });
+  assert.equal((await watch())?.on, false);
+});
+
+test("the mock takes the file of the Google client: then its connections only need their sign-in", async () => {
+  const google = async () => {
+    const { servers, catalog } = McpListSchema.parse(await get("/api/parts/mcp"));
+    return [servers, catalog].map((l) => l.find((x) => x.name === "gmail")?.needs);
+  };
+  const path = "/api/parts/mcp/client";
+  assert.equal((await post(path, { file: "" })).kind, "client-file");
+  assert.deepEqual(await google(), ["chat", "chat"]);
+  await post(path, { file: "{}" });
+  assert.deepEqual(await google(), ["sign_in", "sign_in"]);
+});
+
+test("a message sent through the mock works out of sight and ends in the messages", async () => {
   const base = "/api/channels/lecturas";
   const start = EventsSchema.parse(await get(`${base}/events?after=0`));
   const sent = SentSchema.parse(await post(`${base}/send`, { text: "¿qué hay?", client_id: "c-1" }));
@@ -204,25 +368,25 @@ test("a message sent through the mock streams its turn and ends in the messages"
   await post(`${base}/send`, { text: "¿qué hay?", client_id: "c-1" });
   let after = lastSeq(start.events, 0);
   let items = [mine("c-1", "¿qué hay?")];
-  let streamed = "";
+  let steps = 0;
   for (let n = 0; n < 50; n++) {
     const r = EventsSchema.parse(await get(`${base}/events?after=${after}`));
     after = lastSeq(r.events, after);
     items = apply(items, r.events);
-    streamed = items.find((m) => m.role === "clio")?.text ?? streamed;
     if (!r.running) break;
+    steps++;
+    assert.deepEqual(shown(items), [["person", "¿qué hay?", 1, false]]);
   }
   assert.equal(sent.turn, 1);
   assert.deepEqual(items, []);
-  assert.match(streamed, /^Entendido\. /);
+  assert.ok(steps > 3);
   const msgs = MessagesSchema.parse(await get(`${base}/messages`)).items;
   assert.deepEqual(
-    msgs.slice(-3).map((m) => m.role),
-    ["person", "tool", "clio"],
+    msgs.slice(-2).map((m) => m.role),
+    ["person", "clio"],
   );
   assert.equal(msgs.filter((m) => m.text === "¿qué hay?").length, 1);
   assert.match(msgs[msgs.length - 1]?.text ?? "", /^Entendido\. .*de verdad$/s);
-  assert.ok(msgs[msgs.length - 1]?.text?.startsWith(streamed));
 });
 
 test("a new conversation leaves a line under what was there, and keeps what waits", async () => {
@@ -243,8 +407,8 @@ test("older pages come by cursor, and the first page ends the history", async ()
   const base = "/api/channels/principal/messages";
   const last = MessagesSchema.parse(await get(`${base}?limit=2`));
   assert.ok(last.before);
-  const before = MessagesSchema.parse(await get(`${base}?limit=2&before=${last.before}`));
-  assert.equal(before.items.length, 2);
+  const before = MessagesSchema.parse(await get(`${base}?limit=20&before=${last.before}`));
+  assert.ok(before.items.length > 2);
   assert.equal(before.before, null);
   assert.notDeepEqual(
     before.items.map((m) => m.id),

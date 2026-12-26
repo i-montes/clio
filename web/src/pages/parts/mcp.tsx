@@ -13,9 +13,10 @@ import {
   type ReactNode,
   useEffect,
   useEffectEvent,
+  useRef,
   useState,
 } from "react";
-import { useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import useSWR, { useSWRConfig } from "swr";
 
 import { send } from "../../api/channels";
@@ -49,6 +50,7 @@ import { PendingBody, RowList } from "../approvals";
 import { SecretInput } from "../keys";
 import { Failed, Loading } from "../state/tabs";
 import { Confirm, Empty, Lines, PartsPage, ShowDialog, useAct } from "./common";
+import { Watch } from "./watch";
 
 const LIST = "/api/parts/mcp";
 const PENDING = "/api/pending";
@@ -60,6 +62,10 @@ const AWAY = !["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
 /** Its tools were never confirmed, or one changed since. */
 const toReview = (s: McpServer) =>
   !s.confirmed || s.tools.some((x) => x.flagged);
+
+/** The kind the server gives of a refusal, when the page has words of its own for it. */
+const kindOf = (e: unknown) =>
+  ((e instanceof ApiError && (e.data as { kind?: string } | null)) || {}).kind ?? "";
 
 /** What to do about an action that failed: with the vault closed, no key or sign-in moves. */
 function useAgain() {
@@ -347,6 +353,53 @@ function Face({
   );
 }
 
+/**
+ * For who has the file of their own Google client already: it goes from the picker to Clio, who
+ * checks it and keeps it for every Google connection. The page keeps nothing of it.
+ */
+function ClientFile() {
+  const t = useT().piezas;
+  const again = useAgain();
+  const { mutate } = useSWRConfig();
+  const [busy, setBusy] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  const give = async (file: File) => {
+    setBusy(true);
+    try {
+      // The server checks it all; a film chosen by mistake is not even read.
+      const text = file.size > 16 * 1024 ? "" : await file.text();
+      await api(`${LIST}/client`, SaidSchema, { method: "POST", body: { file: text } });
+      toast({ kind: "ok", title: t.done, body: t.mcp.clientKept });
+    } catch (e) {
+      const bad = kindOf(e) === "client-file";
+      toast({ kind: "error", title: t.failed, body: bad ? t.mcp.clientBad : again });
+    } finally {
+      setBusy(false);
+      void mutate(LIST);
+    }
+  };
+  return (
+    <>
+      <input
+        ref={picker}
+        type="file"
+        accept=".json,application/json"
+        hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void give(file);
+          // The same file can be chosen again.
+          e.target.value = "";
+        }}
+      />
+      <Button variant="ghost" size="sm" disabled={busy} onClick={() => picker.current?.click()}>
+        {busy && <LoaderCircle className="animate-spin" />}
+        {t.mcp.haveClient}
+      </Button>
+    </>
+  );
+}
+
 /** A connected server: its one next step (`onNext`), or its switch; the rest in its menu. */
 function Server({
   s,
@@ -431,18 +484,17 @@ function Server({
       <div className="mt-auto flex flex-col gap-3 empty:hidden">
         {s.needs === "chat" && <p className="text-sm">{w.askClioWhy}</p>}
         {todo && (
-          <Button
-            size="sm"
-            className="self-start"
-            disabled={going !== null}
-            onClick={onNext}
-          >
-            {Icon && (
-              <Icon className={going === s.name ? "animate-spin" : undefined} />
-            )}
-            {todo.does}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" disabled={going !== null} onClick={onNext}>
+              {Icon && (
+                <Icon className={going === s.name ? "animate-spin" : undefined} />
+              )}
+              {todo.does}
+            </Button>
+            {s.needs === "chat" && <ClientFile />}
+          </div>
         )}
+        {s.watch && s.on && !todo && <Watch s={s} watch={s.watch} list={LIST} />}
         {s.tools.length > 0 && (
           <details className="group">
             <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground">
@@ -529,7 +581,7 @@ function Available({
         }
       />
       {chat && <p className="text-sm">{w.askClioWhy}</p>}
-      <div className="mt-auto flex gap-2">
+      <div className="mt-auto flex flex-wrap gap-2">
         <Button
           variant={c.waiting ? "default" : "outline"}
           size="sm"
@@ -542,6 +594,7 @@ function Available({
         <Button variant="ghost" size="sm" onClick={() => setOpen(true)}>
           {t.details}
         </Button>
+        {chat && <ClientFile />}
       </div>
       <Dialog
         open={open}
@@ -592,11 +645,10 @@ export function McpPage() {
     } catch (e) {
       setStep(null);
       // The one refusal with a kind: another sign-in is open.
-      const { kind } = ((e instanceof ApiError && e.data) || {}) as { kind?: string };
       toast({
         kind: "error",
         title: t.failed,
-        body: w.signInErrors[kind ?? ""] ?? again,
+        body: w.signInErrors[kindOf(e)] ?? again,
       });
     } finally {
       setGoing(null);
@@ -637,6 +689,21 @@ export function McpPage() {
       }
       return s && toReview(s) ? { kind: "review", name } : null;
     });
+
+  // Come from the chat's button (`SignInCard`): what that connection waits for opens by itself,
+  // once (a reload opens nothing). By the router's state, not the address: no link from outside
+  // can start a sign-in.
+  const wanted = (useLocation().state as { open?: string } | null)?.open;
+  const opened = useRef(false);
+  const arrive = useEffectEvent((name: string) => {
+    void navigate(".", { replace: true });
+    next(name);
+  });
+  useEffect(() => {
+    if (!wanted || opened.current) return;
+    opened.current = true;
+    arrive(wanted);
+  }, [wanted]);
 
   /** Asks Clio in the main chat, as the person's own message, and opens it. */
   const chat = async () => {

@@ -539,6 +539,22 @@ pub(super) fn family_members(d: &Dirs, mf: &Manifest) -> Vec<Manifest> {
     v
 }
 
+/// Remote server `name` and the others its sign-in turns on with it (`family_members`), by name.
+pub fn profile_of(d: &Dirs, name: &str) -> Vec<String> {
+    m::current_manifest(&root(d), name).map_or_else(
+        || vec![name.to_owned()],
+        |mf| family_members(d, &mf).into_iter().map(|m| m.name).collect(),
+    )
+}
+
+/// `profile_of`, those that are on now, and `name` first whatever it is: what a sign-in of `name`
+/// that ended is told of (`SignIns::ended`), once for all of them.
+pub fn on_with(d: &Dirs, name: &str) -> Vec<String> {
+    let mut all = profile_of(d, name);
+    all.retain(|n| n == name || is_on(d, n));
+    all
+}
+
 /// The hosts of remote server `mf`'s sign-in, for the action log: its own, and its authorization
 /// server's (none for a fixed key).
 fn hosts(mf: &Manifest) -> String {
@@ -1034,6 +1050,12 @@ pub fn waits_now(d: &Dirs, name: &str) -> bool {
             .is_some_and(|off| remote::waits(&off).is_some())
 }
 
+/// Remote server `name` waits (`waits_now`) and its sign-in can start: one whose family has no
+/// client kept (`mcp_client_file::lacks`) could only fail.
+pub fn can_start(d: &Dirs, name: &str) -> bool {
+    waits_now(d, name) && !super::mcp_client_file::installed_lacks(d, name)
+}
+
 /// Server `name` is on.
 pub fn is_on(d: &Dirs, name: &str) -> bool {
     super::skills::record(&root(d), name).is_some_and(|r| r.enabled)
@@ -1047,10 +1069,17 @@ pub fn key_box_open(d: &Dirs, name: &str) -> bool {
     })
 }
 
-/// What the model is told when a sign-in of `name` that it waited for ended with the server on.
-pub fn signed_words(name: &str) -> String {
+/// What the model is told when a sign-in that it waited for ended with these servers on (`on_with`).
+pub fn signed_words(names: &[impl AsRef<str>]) -> String {
+    let all: Vec<_> = names.iter().map(|n| format!("«{}»", n.as_ref())).collect();
+    let (who, are, its) = match all.as_slice() {
+        [first @ .., last] if !first.is_empty() => {
+            (format!("{} and {last}", first.join(", ")), "are", "their")
+        }
+        one => (one.concat(), "is", "its"),
+    };
     format!(
-        "«{name}» is signed in and on: the person approved it, and mcp_tools lists its tools. Go on with the person's request."
+        "{who} {are} signed in and on: the person approved it, and mcp_tools lists {its} tools. Go on with the person's request."
     )
 }
 
@@ -3026,7 +3055,7 @@ mod tests {
             Err(clio_brain::pi::PiError::Protocol("no".into()))
         }
         fn signed_in(&self, name: &str, on: bool, clio: bool) -> bool {
-            let words = self.waits.lock().unwrap().ended(name, on, clio);
+            let words = (self.waits.lock().unwrap()).ended(&[name.to_owned()], on, clio);
             words.map(|w| self.told.lock().unwrap().push(w)).is_some()
         }
         fn shutdown(&self) {}
@@ -3185,7 +3214,7 @@ mod tests {
         };
         assert_eq!(chat, std::slice::from_ref(&said));
         let told = conv.told();
-        assert_eq!(told, [signed_words("notes")]);
+        assert_eq!(told, [signed_words(&["notes"])]);
         // The action log: the model had Clio open it; the person signed in.
         let lines = sign_in_lines(&e);
         let who: Vec<(&str, &str, &str)> = lines
@@ -3330,7 +3359,7 @@ mod tests {
             panic!("a turn Clio starts by herself");
         };
         let told = conv.told();
-        assert_eq!(told, [signed_words("notes")]);
+        assert_eq!(told, [signed_words(&["notes"])]);
         let address = shown[0].lines().last().unwrap().to_owned();
         let to = pasted.lock().unwrap().clone().unwrap();
         let (state, code) = state_and_code(&to);
@@ -3521,7 +3550,7 @@ mod tests {
             panic!("a turn Clio starts by herself");
         };
         let told = conv.told();
-        assert_eq!(told, [signed_words("hdr")]);
+        assert_eq!(told, [signed_words(&["hdr"])]);
         nowhere(&e, &[&told[0], &said], &[&key]);
     }
 
@@ -3649,7 +3678,7 @@ mod tests {
             "the conversation goes on: {sent:?}"
         );
         assert!(is_on(e.d(), "notes"));
-        assert!(chat.told().contains(&signed_words("notes")));
+        assert!(chat.told().contains(&signed_words(&["notes"])));
         assert!(chat.sign_ins_due().is_empty(), "once");
     }
 
@@ -3902,6 +3931,12 @@ mod tests {
             );
             assert_eq!(off(&e, name).is_none(), on, "{name}");
         }
+        // Said once, for those it turned on.
+        assert_eq!(
+            on_with(e.d(), "mail-trabajo"),
+            ["mail-trabajo", "drive-trabajo"]
+        );
+        assert_eq!(on_with(e.d(), "mail-personal"), ["mail-personal"]);
         // A server of the profile added after its sign-in takes the profile's: nothing is shown.
         let mut mf = base.clone();
         mf.name = "cal-trabajo".into();

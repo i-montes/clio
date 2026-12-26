@@ -136,7 +136,10 @@ pub(super) struct Running {
 }
 
 fn start_with(d: &Dirs, ttl: Duration) -> Running {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    start_on(TcpListener::bind("127.0.0.1:0").unwrap(), d, ttl)
+}
+
+fn start_on(l: TcpListener, d: &Dirs, ttl: Duration) -> Running {
     let port = l.local_addr().unwrap().port();
     let secret = auth::mint(d, ttl).unwrap();
     let opts = Opts {
@@ -565,4 +568,53 @@ fn a_page_route_is_the_index_and_an_unknown_api_is_not_found() {
     h.extend([("Cookie", cookie.as_str()), (auth::HEADER, csrf.as_str())]);
     let big = format!("{{\"x\":\"{}\"}}", "a".repeat(MAX_BODY));
     assert_eq!(call(r.port, "POST", "/api/shutdown", &h, &big).status, 413);
+}
+
+// One request whose body stops half way (a phone that lost its signal, a program that ended) holds
+// nobody else: the page answers the others meanwhile, and that one once the rest of it comes.
+#[test]
+fn a_request_that_stops_half_way_does_not_hold_the_page() {
+    use std::io::{Read, Write};
+    let t = tempfile::tempdir().unwrap();
+    let r = start(&dirs_in(t.path()));
+    // Past what the HTTP library reads by itself before it hands a request over.
+    let body = json!({"code": r.code, "pad": "x".repeat(5_000)}).to_string();
+    let at = format!("127.0.0.1:{}", r.port);
+    let half = || {
+        let mut s = std::net::TcpStream::connect(&at).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        write!(
+            s,
+            "POST /api/login HTTP/1.1\r\nHost: {at}\r\nOrigin: http://{at}\r\nConnection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            &body[..100]
+        )
+        .unwrap();
+        s
+    };
+    let mut slow = half();
+    let _gone = half();
+    std::thread::sleep(Duration::from_millis(500));
+    let began = std::time::Instant::now();
+    assert_eq!(call(r.port, "GET", "/", &[], "").status, 200);
+    assert!(began.elapsed() < Duration::from_secs(5));
+    slow.write_all(&body.as_bytes()[100..]).unwrap();
+    let mut got = String::new();
+    slow.read_to_string(&mut got).unwrap();
+    assert!(got.starts_with("HTTP/1.1 200"), "{got}");
+}
+
+// A page that can take no more connections ends, and badly, so the service starts it anew: it does
+// not stay up answering nobody.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_page_that_takes_no_more_connections_ends() {
+    let t = tempfile::tempdir().unwrap();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let same = l.try_clone().unwrap();
+    let r = start_on(l, &dirs_in(t.path()), Duration::from_secs(60));
+    assert_eq!(call(r.port, "GET", "/", &[], "").status, 200);
+    rustix::net::shutdown(&same, rustix::net::Shutdown::Both).unwrap();
+    assert!(r.done.join().unwrap().is_err());
 }

@@ -942,7 +942,7 @@ fn the_model_asks_clio_to_open_a_sign_in_and_never_sees_it() {
         assert_eq!(
             res.content,
             format!(
-                "set aside {id}: once the person says yes in Clio's box, Clio opens the sign-in of «{name}» on their screen (or its key's box); they approve it in their browser (or type the key there), and you are told when it is done, in a turn she starts by herself. Never ask them for an address, a code, a token or a key, nor tell them to run a command for it; go on without it meanwhile."
+                "set aside {id}: once the person says yes in Clio's box, Clio opens the sign-in of «{name}» on their screen (or its key's box; on the page, a button in this chat); they approve it in their browser (or type the key there), and you are told when it is done, in a turn she starts by herself. Never ask them for an address, a code, a token or a key, nor tell them to run a command for it; go on without it meanwhile."
             )
         );
         clean(&res.content);
@@ -978,7 +978,7 @@ fn the_model_asks_clio_to_open_a_sign_in_and_never_sees_it() {
     assert_eq!(
         res.content,
         format!(
-            "set aside {}: Clio opens the sign-in of «notes» on the person's screen (or its key's box) by herself when this turn ends, under their bypass; they approve it in their browser (or type the key there), and you are told when it is done, in a turn she starts by herself. Never ask them for an address, a code, a token or a key, nor tell them to run a command for it; go on without it meanwhile.",
+            "set aside {}: Clio opens the sign-in of «notes» on the person's screen (or its key's box; on the page, a button in this chat) by herself when this turn ends, under their bypass; they approve it in their browser (or type the key there), and you are told when it is done, in a turn she starts by herself. Never ask them for an address, a code, a token or a key, nor tell them to run a command for it; go on without it meanwhile.",
             id_in(&res.content, 2)
         )
     );

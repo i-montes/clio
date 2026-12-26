@@ -189,7 +189,7 @@ fn argv(program: &Path, text: &str) -> Vec<String> {
 /// What the vault's cleaner left of a text, as a notification: one line, links (a bare domain
 /// with a path too) replaced by `[link]`, `&`, `<` and `>` escaped, and no more than `MAX_NOTIFY` characters, never cut inside
 /// an escape.
-fn shape(clean: &str) -> String {
+pub fn shape(clean: &str) -> String {
     static MARK: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\[secret(?:o)?:[^\]]*\]").expect("a fixed pattern"));
     static LINK: LazyLock<Regex> = LazyLock::new(|| {
@@ -261,13 +261,8 @@ impl ToolHost {
         // A conversation that read outside text may have been told what to write.
         let mut why_fixed = None;
         if self.is_tainted(&req.session) {
-            // With no judge to read it the text cannot be let through: `verdict_of` would say clean.
-            let verdict = if self.memory.as_ref().is_some_and(|m| m.judge_on()) {
-                self.verdict_of(&text, "notify")
-            } else {
-                TextVerdict::NoJudge
-            };
-            match verdict {
+            // With no judge to read it the text cannot be let through.
+            match self.verdict_own(&text, "notify") {
                 TextVerdict::Clean => {}
                 TextVerdict::Injection => {
                     self.flagged(

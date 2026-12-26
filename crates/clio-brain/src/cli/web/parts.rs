@@ -18,9 +18,10 @@ use super::super::skills::{self, Kind};
 use super::super::tui::ask::Part;
 use super::super::tui::sanitize;
 use super::super::{
-    Res, away, mcp_login, mcp_servers, now_ms, pending, round, services, suggestions, tasks, vault,
-    wakes,
+    Res, away, mcp_client_file, mcp_login, mcp_servers, now_ms, pending, round, services,
+    suggestions, tasks, vault, wakes, watch::notion,
 };
+use super::chat;
 
 /// What runs on a worker while the page asks how it goes: a sign-in, a round, a service's run.
 #[derive(Default)]
@@ -137,6 +138,7 @@ pub(crate) fn route(live: &Live, d: &Dirs, method: &str, path: &str, body: &Valu
         (["mcp", "add"], _, true) => mcp_add(d, body),
         (["mcp", n], true, _) if name_ok(n) => mcp_show(d, n),
         (["mcp", n, "login"], true, _) if name_ok(n) => (200, login_state(live, n)),
+        (["mcp", n, "watch"], true, _) if name_ok(n) => (200, live.job(&format!("watch:{n}"))),
         (["mcp", n, verb], _, true) if name_ok(n) => mcp_act(live, d, n, verb, body),
         (["skills"], true, _) => (200, skills_list(d)),
         (["skills", "show"], _, true) => skills_show(d, body),
@@ -210,27 +212,18 @@ fn google(e: &Entry) -> bool {
         .is_some_and(|f| f.name == "google")
 }
 
-/// Whether installed Google server `n` has no client to sign in with: none in its manifest, nor
-/// its own or the family's in the vault; one that is not running does not say it lacks it. By the
-/// vault's list, not `vault::lets`: the page asks every 5 s, and each no would be audited.
-fn lacks_client(d: &Dirs, n: &str) -> bool {
-    let kept = [
-        remote::vault_name(n, "client"),
-        remote::family_client_name("google"),
-    ];
-    m::current_manifest(&mcp_servers::root(d), n)
-        .and_then(|mf| mf.remote?.client_id)
-        .is_none()
-        && vault::names(d)
-            .is_ok_and(|l| !l.iter().any(|(s, _, active)| *active && kept.contains(s)))
-}
-
 /// What installed server `n` (of entry `e`) waits for from the person: `sign_in`, `key`, or `chat`
 /// (no sign-in can start until Clio makes their client there).
 fn needs(d: &Dirs, n: &str, e: Option<&Entry>) -> Option<&'static str> {
     let off = skills::record(&mcp_servers::root(d), n).and_then(|r| r.off);
     match off.as_deref().and_then(remote::waits) {
-        Some(remote::NEEDS_SIGN_IN) if e.is_some_and(google) && lacks_client(d, n) => Some("chat"),
+        Some(remote::NEEDS_SIGN_IN)
+            if e.is_some_and(google)
+                && m::current_manifest(&mcp_servers::root(d), n)
+                    .is_some_and(|mf| mcp_client_file::lacks_of(d, &mf, "google")) =>
+        {
+            Some("chat")
+        }
         Some(remote::NEEDS_SIGN_IN) => Some("sign_in"),
         Some(_) => Some("key"),
         None => e.and_then(|e| missing(d, e)).map(|_| "key"),
@@ -306,10 +299,13 @@ fn mcp_list(d: &Dirs) -> Value {
                 ),
                 "tools": tools,
                 "last_error": l.last_error.as_deref().map(sanitize::line),
+                "watch": notion::view(d, &l.name),
             })
         })
         .collect();
     let waiting = proposed(d);
+    // Their client is there: a Google server connects as any that signs in.
+    let client = mcp_client_file::kept(d, "google");
     let catalog: Vec<Value> = entries
         .iter()
         .map(|e| {
@@ -325,7 +321,7 @@ fn mcp_list(d: &Dirs) -> Value {
                 "description": sanitize::line(mcp_servers::said(&e.description)),
                 "needs": match key {
                     Some(_) => Some("key"),
-                    None if google(e) => Some("chat"),
+                    None if google(e) && !client => Some("chat"),
                     None => e.remote.as_ref().map(|_| "sign_in"),
                 },
                 "where": key.map(|w| sanitize::line(mcp_servers::said(w))),
@@ -398,9 +394,38 @@ fn mcp_act(live: &Live, d: &Dirs, n: &str, verb: &str, body: &Value) -> Out {
             said(mcp_servers::remove(d, n))
         }
         "logout" => said(mcp_login::logout(d, n)),
+        "watch" => watch_act(live, d, n, body),
         "login" => ask_key(d, n).unwrap_or_else(|| login_start(live, d, n, body["pasted"] == true)),
         _ => not_found(),
     }
+}
+
+/// The switch of what connection `n` tells the person of (S-93). `on: false` turns it off; `on:
+/// true` turns it on, with who they are and where to look when they chose it (else Clio finds it, or
+/// says what there is to choose); with no `on`, what there is to choose is looked up. The last two
+/// ask the connection on a worker: `GET` here says how that went.
+fn watch_act(live: &Live, d: &Dirs, n: &str, body: &Value) -> Out {
+    if notion::view(d, n).is_null() {
+        return not_found();
+    }
+    if body["on"] == false {
+        return said(notion::turn_off(d));
+    }
+    let (d, n, body, key) = (d.clone(), n.to_owned(), body.clone(), format!("watch:{n}"));
+    let started = live.start(&key, move || {
+        if body["on"] != true {
+            return notion::options(&d, &n);
+        }
+        let places = body["places"].as_array().map_or(&[][..], Vec::as_slice);
+        notion::turn_on(&d, &n, body["person"].as_str().map(|p| (p, places)))
+    });
+    if !started {
+        return said(Err(crate::tr!(
+            "todavía estoy en eso: espera un momento",
+            "I am still at it: wait a moment"
+        )));
+    }
+    (200, json!({ "said": crate::tr!("arrancó", "started") }))
 }
 
 /// Leaves the request for the key or token installed server `n` waits for, as its install in a
@@ -481,6 +506,21 @@ fn mcp_add(d: &Dirs, body: &Value) -> Out {
     }
 }
 
+/// The file of the person's own Google client, as they gave it on the page: kept in the vault for
+/// every Google server, as `mcp_propose`'s `client_file` is. A refusal has a `kind` when the file
+/// is why; nothing of what it holds is ever said.
+pub(crate) fn keep_client(d: &Dirs, file: &SecretValue) -> Out {
+    match mcp_client_file::parse_text(file) {
+        Err(e) => (422, json!({ "error": e, "kind": "client-file" })),
+        Ok(c) => said(mcp_client_file::store(d, &c, "google").map(|()| {
+            crate::tr!(
+                "guardado: ya puedes iniciar sesión en Google",
+                "kept: you can sign in to Google now"
+            )
+        })),
+    }
+}
+
 /// A sign-in starts on a worker; the page asks `GET .../login` for the address to open and how
 /// it ended. `pasted`: the person's browser is on another device, so it cannot come back to Clio;
 /// the address it stopped at comes through `login_address`.
@@ -513,7 +553,9 @@ fn login_start(live: &Live, d: &Dirs, n: &str, pasted: bool) -> Out {
                 l.url = Some(url.to_owned());
             });
         };
+        let waited = chat::waiting_on(&d, &n);
         let done = mcp_login::from_page(&d, &n, &mut show, pasted.then_some(&answer));
+        chat::signed(&d, &n, waited);
         set(&|l| l.done = Some(done.clone()));
     });
     (200, json!({ "said": crate::tr!("arrancó", "started") }))

@@ -19,6 +19,9 @@ use super::super::{Res, lock_now, tasks};
 use super::tests::{Got, Running, call, get, login};
 use super::*;
 
+#[path = "tests_answers.rs"]
+mod answers;
+
 /// The turns the tests' server started, by data folder and channel.
 static STARTED: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
 
@@ -86,7 +89,7 @@ fn json_of(g: &Got) -> Value {
 
 /// A host-mode run `id` of `channel` (`None`: principal) going on from the session `previous`,
 /// and its Pi file with `messages` (role, text), each entry the child of the one before.
-fn session(
+pub(super) fn session(
     d: &Dirs,
     id: &str,
     channel: Option<&str>,
@@ -677,7 +680,7 @@ fn a_turns_events_come_after_their_seq() {
     let last = events("after=4");
     assert_eq!(last["events"][1]["outcome"], "done", "{last}");
     assert_eq!(last["running"], false);
-    // A turn whose model failed: an error the page shows, short, and the turn stopped.
+    // A turn whose model failed: the turn stopped, and why is not the page's to say.
     chat::queue(&d, "principal", "tres", "c3").unwrap();
     let failed = chat::take(&d, "principal").unwrap().unwrap();
     let why = format!("prompt-capture: no capture {}", "x".repeat(400));
@@ -689,14 +692,12 @@ fn a_turns_events_come_after_their_seq() {
     );
     let last = events("after=6");
     let ev = last["events"].as_array().unwrap();
-    assert_eq!(ev[1]["kind"], "error", "{last}");
-    assert_eq!(ev[1]["turn"], 3);
-    let text = ev[1]["text"].as_str().unwrap();
-    assert!(
-        text.contains("prompt-capture") && text.chars().count() < 200,
-        "{text}"
+    assert_eq!(
+        (ev.len(), &ev[1]["outcome"]),
+        (2, &json!("stopped")),
+        "{last}"
     );
-    assert_eq!(ev[2]["outcome"], "stopped", "{last}");
+    assert!(!last.to_string().contains("prompt-capture"), "{last}");
 }
 
 // A page that opens the channel starts at the last events, not at the oldest ones (drawn as if they
@@ -734,7 +735,10 @@ fn a_first_read_starts_at_the_latest() {
     assert_eq!(first["running"], false);
     assert_eq!(seqs(&first), (103..=1102).collect::<Vec<_>>());
     assert_eq!(first["events"][999]["kind"], "turn_end");
-    assert_eq!(first["gap"], false);
+    assert_eq!(
+        (&first["gap"], &first["more"]),
+        (&json!(false), &json!(false))
+    );
     // The turn running now, whole from its start.
     let _now = long("nueva");
     let first = events(0);
@@ -748,7 +752,10 @@ fn a_first_read_starts_at_the_latest() {
         first["events"][0]
     );
     assert_eq!(seqs(&first), (1103..=2102).collect::<Vec<_>>());
-    assert_eq!(seqs(&events(2102)), (2103..=2203).collect::<Vec<_>>());
+    assert_eq!(first["more"], true);
+    let rest = events(2102);
+    assert_eq!(seqs(&rest), (2103..=2203).collect::<Vec<_>>());
+    assert_eq!(rest["more"], false);
 }
 
 // A turn of the terminal's own in a channel's conversation (the person typed, or Clio goes on)
@@ -1042,27 +1049,78 @@ fn append(file: &str, id: &str, message: Value) {
     std::fs::write(file, format!("{text}{e}\n")).unwrap();
 }
 
-/// What the newest page of principal's messages shows: each line's role and text, a tool that
-/// failed with a mark.
-fn newest(d: &Dirs) -> Vec<String> {
+/// What a page of principal's messages shows, each line's role and text, and the cursor before it.
+fn shown(d: &Dirs, query: &str) -> (Vec<String>, Option<String>) {
     let path = "/api/channels/principal/messages";
-    let p = chat::route(d, "GET", path, "", &Value::Null).unwrap().1;
-    let mark = |m: &Value| if m["failed"] == true { " failed" } else { "" };
-    p["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|m| {
-            let (role, text) = (m["role"].as_str().unwrap(), m["text"].as_str().unwrap());
-            format!("{role} {text}{}", mark(m))
-        })
-        .collect()
+    let p = chat::route(d, "GET", path, query, &Value::Null).unwrap().1;
+    let line = |m: &Value| {
+        format!(
+            "{} {}",
+            m["role"].as_str().unwrap(),
+            m["text"].as_str().unwrap_or("")
+        )
+    };
+    let lines = p["items"].as_array().unwrap().iter().map(line).collect();
+    (lines, p["before"].as_str().map(str::to_owned))
 }
 
-// The history keeps the tools Clio used, as the terminal does: each by its name and whether it
-// failed, never its arguments nor what it gave (S-88).
+/// What the newest page of principal's messages shows.
+fn newest(d: &Dirs) -> Vec<String> {
+    shown(d, "").0
+}
+
+/// A message Clio writes herself, with her request `ask`, as Pi keeps it.
+fn asked(ask: &str) -> String {
+    let data = "<<<UNTRUSTED-DATA tool-result 1: x>>>\nlista\n<<<END-UNTRUSTED-DATA 1>>>";
+    format!("<clio-context>\ntime: t\nClio's request: {ask}\n</clio-context>\n\n{data}")
+}
+
+// B7 (design 2026-12-24): a turn Clio started by herself that ended with `nothing` is not in the
+// history, whatever she did or wrote in it before; one of the person's is, and so are her turns
+// with something to say.
 #[test]
-fn the_history_has_the_tools_by_name_alone() {
+fn a_turn_of_hers_with_nothing_for_the_person_is_not_in_the_history() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    let own = "<clio-context>\ntime: t\n</clio-context>\n\n<<<UNTRUSTED-DATA x>>>\na wake";
+    let said = [
+        ("user", own),
+        ("assistant", "Miro tu correo."),
+        ("assistant", "nothing"),
+        ("user", "di nothing"),
+        ("assistant", "nothing"),
+        ("user", own),
+        ("assistant", "Llegó el contrato."),
+        ("user", own),
+        ("assistant", "Nothing."),
+        ("assistant", ""),
+        ("user", own),
+        ("assistant", "nothing new, but the build failed"),
+        ("user", own),
+        ("assistant", "`nothing`"),
+    ];
+    session(&d, "20261201-aaaa", None, None, &said);
+    assert_eq!(
+        newest(&d),
+        [
+            "person di nothing",
+            "clio nothing",
+            "clio Llegó el contrato.",
+            "clio nothing new, but the build failed",
+        ]
+    );
+    // However many there are since the person's last words, the page opens on something.
+    let quiet = [("user", own), ("assistant", "nothing")].repeat(50);
+    let long = [&said[3..5], &quiet].concat();
+    session(&d, "20261201-aaaa", None, None, &long);
+    assert_eq!(newest(&d), ["person di nothing", "clio nothing"]);
+}
+
+// S-88: the history has one message of Clio's a turn, the last she wrote in it, and none of the
+// tools: neither their names, nor what they were asked, nor what they gave.
+#[test]
+fn the_history_has_no_tools() {
     let t = tempfile::tempdir().unwrap();
     let d = dirs_in(t.path());
     person_channels::all(&d);
@@ -1080,39 +1138,89 @@ fn the_history_has_the_tools_by_name_alone() {
     append(&file, "e1", json!({"role": "assistant", "content": calls}));
     append(&file, "e2", result("t1", "bash", true));
     append(&file, "e3", result("t2", "fs_read", false));
+    // Cut here, the turn shows the last she got to write.
+    assert_eq!(newest(&d), ["person mira", "clio Voy."]);
     append(
         &file,
         "e4",
         json!({"role": "assistant", "content": [call("t3", "bash")]}),
     );
     append(&file, "e5", result("t3", "bash", false));
+    assert_eq!(newest(&d), ["person mira", "clio Voy."]);
     append(
         &file,
         "e6",
         json!({"role": "assistant", "content": "Listo."}),
     );
-    assert_eq!(
-        newest(&d),
-        [
-            "person mira",
-            "clio Voy.",
-            "tool bash failed",
-            "tool fs_read",
-            "tool bash",
-            "clio Listo."
-        ]
-    );
+    assert_eq!(newest(&d), ["person mira", "clio Listo."]);
     let path = "/api/channels/principal/messages";
-    let p = chat::route(&d, "GET", path, "", &Value::Null).unwrap().1;
-    let all = p.to_string();
-    assert!(!all.contains("SECRETO") && !all.contains("SALIDA"), "{all}");
-    let ids: std::collections::HashSet<&str> = p["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|m| m["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids.len(), 6, "each line its own id: {all}");
+    let all = chat::route(&d, "GET", path, "", &Value::Null).unwrap().1;
+    let all = all.to_string();
+    for no in ["SECRETO", "SALIDA", "bash", "fs_read"] {
+        assert!(!all.contains(no), "{no}: {all}");
+    }
+}
+
+// What Clio starts to go on with a turn is that turn's: one message, the last. A line about the
+// board does not take the answer's place. Two turns of her own are two messages, also when the
+// second carries the compaction's request.
+#[test]
+fn a_turn_clio_goes_on_with_is_one_message() {
+    use clio_brain::pi::preprompt::{
+        COMPACTED_ASK, NEWS_ASK, ONWARD_ASK, ONWARD_REPEATS_ASK, TASK_MISSING_ASK, WAKE_ASK,
+    };
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    let [onward, repeats, board, compacted] = [
+        ONWARD_ASK,
+        ONWARD_REPEATS_ASK,
+        TASK_MISSING_ASK,
+        COMPACTED_ASK,
+    ]
+    .map(asked);
+    let wake = asked(WAKE_ASK);
+    let news = asked(&format!("{COMPACTED_ASK} {NEWS_ASK}"));
+    session(
+        &d,
+        "20261201-aaaa",
+        None,
+        None,
+        &[
+            ("user", "ordena esto"),
+            ("assistant", "Empiezo."),
+            ("user", &onward),
+            ("assistant", "Sigo."),
+            ("user", &repeats),
+            ("assistant", "Por otro lado."),
+            ("user", &compacted),
+            ("assistant", "Ordenado."),
+            ("user", &board),
+            ("assistant", "Lo puse en tu tablero."),
+            ("user", &wake),
+            ("assistant", "Despertar."),
+            ("user", &news),
+            ("assistant", "Novedad."),
+        ],
+    );
+    let all = [
+        "person ordena esto",
+        "clio Ordenado.",
+        "clio Despertar.",
+        "clio Novedad.",
+    ];
+    assert_eq!(newest(&d), all);
+    // A page holds whole turns: none is cut in two messages by where it starts.
+    let (last, before) = shown(&d, "limit=2");
+    assert_eq!(last, all[2..]);
+    let (first, before) = shown(&d, &format!("limit=1&before={}", before.unwrap()));
+    assert_eq!(
+        (&first[..], before),
+        (
+            &all[..2].iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()[..],
+            None
+        )
+    );
 }
 
 // While a turn runs, the newest page leaves all of it to the live turn, which draws it from its
@@ -1141,7 +1249,8 @@ fn the_running_turn_is_drawn_once() {
     assert_eq!(newest(&d), before);
     let call = json!({"type": "toolCall", "id": "t1", "name": "bash", "arguments": {}});
     append(&file, "e2", json!({"role": "assistant", "content": [call]}));
-    assert_eq!(newest(&d), before);
+    set_aside(&d, "ab01", "20261201-aaaa");
+    assert_eq!(newest(&d), before, "its card too");
     // Nor in an earlier page, when it is long enough to reach there.
     let path = "/api/channels/principal/messages";
     let query = "before=20261201-aaaa:99";
@@ -1154,10 +1263,28 @@ fn the_running_turn_is_drawn_once() {
         .collect();
     assert_eq!(texts, ["sigue", "ok"]);
     chat::ended(&d, "principal", turn, &super::super::away::Outcome::Done);
-    assert_eq!(
-        newest(&d),
-        ["person sigue", "clio ok", "person sigue", "tool bash"]
+    append(&file, "e3", json!({"role": "assistant", "content": "ya"}));
+    let mut all = [
+        "person sigue",
+        "clio ok",
+        "person sigue",
+        "clio ya",
+        "card ",
+    ];
+    assert_eq!(newest(&d), all);
+    // The terminal goes on with it by herself: what she had said stays until that turn ends.
+    let turn = chat::begin(&d, "principal", "").unwrap();
+    let ask = asked(clio_brain::pi::preprompt::ONWARD_ASK);
+    append(&file, "e4", json!({"role": "user", "content": ask}));
+    append(
+        &file,
+        "e5",
+        json!({"role": "assistant", "content": "y más"}),
     );
+    assert_eq!(newest(&d), all);
+    chat::ended(&d, "principal", turn, &super::super::away::Outcome::Done);
+    all[3] = "clio y más";
+    assert_eq!(newest(&d), all);
 }
 
 // The history crosses the channel's sessions (`meta.previous`), the person's words without
@@ -1288,6 +1415,286 @@ fn the_history_crosses_the_channels_sessions_and_ends_with_its_cards() {
         (by_id("ab01"), by_id("ab02")),
         (json!("principal"), json!("casa"))
     );
+}
+
+// S-70: a sign-in due in a page's conversation is a button there: said by an event while its turn
+// runs, then at the end of the channel's messages until the server waits no more, signed in or
+// turned off, or the person begins a new conversation. One the person approved on the page is too,
+// but for a conversation with a marked text and one a terminal has open, which opens it itself; one
+// that can only fail (Google's with no client) never is.
+#[test]
+fn a_sign_in_due_is_a_button_in_the_pages_chat() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    let run = "20261201-aaaa";
+    let said = [("user", "uno"), ("assistant", "dos")];
+    session(&d, run, None, None, &said);
+    for name in ["notion", "linear", "gmail"] {
+        tests_parts::waits_for_sign_in(&d, name);
+    }
+    let buttons = || -> Vec<String> {
+        let path = "/api/channels/principal/messages";
+        let page = chat::route(&d, "GET", path, "", &Value::Null).unwrap().1;
+        let items = page["items"].as_array().unwrap().clone();
+        let named = |m: &Value| m["sign_in"].as_str().map(str::to_owned);
+        items.iter().filter_map(named).collect()
+    };
+    let events = |after: u64| {
+        let query = format!("after={after}");
+        let path = "/api/channels/principal/events";
+        chat::route(&d, "GET", path, &query, &Value::Null)
+            .unwrap()
+            .1["events"]
+            .clone()
+    };
+    let turn = chat::begin(&d, "principal", "conecta mi Notion").unwrap();
+    let lock = std::fs::File::create(d.runs.join(run).join("session.lock")).unwrap();
+    assert!(lock_now(&lock));
+    chat::sign_ins(&d, "principal", &["notion".into()]);
+    let said = events(0);
+    assert_eq!(said[1]["kind"], "card", "{said}");
+    assert_eq!(said[1]["sign_in"], "notion", "{said}");
+    assert!(buttons().is_empty(), "the running turn's is in its events");
+    let of = |name: &str| -> clio_toolhost::pending::Pending {
+        serde_json::from_value(json!({"id": "a1", "class": "mcp", "tool": "mcp_manage",
+            "args": {"name": name, "action": "sign-in"}, "hash": "h", "what": name, "run": run,
+            "session": "s1", "created_ms": 0, "expires_ms": 0, "state": "waiting"}))
+        .unwrap()
+    };
+    chat::approved(&d, &of("linear"));
+    assert_eq!(events(2), json!([]), "a terminal has it open");
+    drop(lock);
+    chat::ended(&d, "principal", turn, &super::super::away::Outcome::Done);
+    assert_eq!(buttons(), ["notion"]);
+
+    let taint = d.runs.join(run).join("toolhost");
+    std::fs::create_dir_all(&taint).unwrap();
+    std::fs::write(taint.join("tainted.json"), r#"{"s1":"suspect"}"#).unwrap();
+    chat::approved(&d, &of("linear"));
+    assert_eq!(buttons(), ["notion"], "a marked conversation");
+    std::fs::remove_file(taint.join("tainted.json")).unwrap();
+    chat::approved(&d, &of("linear"));
+    let said = events(3);
+    assert_eq!(said[0]["kind"], "turn_end", "every page reads it again");
+    assert_eq!(buttons(), ["linear", "notion"]);
+
+    let keep = |name: &str, off: &str| {
+        super::super::mcp_servers::set_on_by(&d, name, false, off).unwrap();
+    };
+    keep("notion", super::super::skills::OFF_BY_PERSON);
+    assert_eq!(buttons(), ["linear"]);
+    keep("notion", clio_toolhost::mcp::remote::NEEDS_SIGN_IN);
+    assert_eq!(buttons(), ["linear"], "gone for good");
+    super::super::mcp_servers::tests::vault_in(&d);
+    chat::approved(&d, &of("gmail"));
+    assert_eq!(buttons(), ["linear"], "it could only fail");
+    // The page's own turn holds the conversation too, and opens nothing by itself.
+    let lock = std::fs::File::create(d.runs.join(run).join("session.lock")).unwrap();
+    assert!(lock_now(&lock));
+    let works = Works::new(&d, run, "web");
+    chat::approved(&d, &of("notion"));
+    assert_eq!(buttons(), ["linear", "notion"]);
+    drop((works, lock));
+    assert_eq!(chat::new_session(&d, "principal", &|_| ()).0, 200);
+    assert!(buttons().is_empty());
+}
+
+/// Marks conversation `run` as the judge does (`what`: `suspect` or `unjudged`), or no more.
+fn mark(d: &Dirs, run: &str, what: Option<&str>) {
+    let f = d.runs.join(run).join("toolhost/tainted.json");
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    match what {
+        Some(w) => std::fs::write(f, json!({"sources": [w]}).to_string()).unwrap(),
+        None => std::fs::remove_file(f).unwrap(),
+    }
+}
+
+/// Away's record of this process at work in `run`, as `why`: gone when dropped.
+struct Works(PathBuf);
+
+impl Works {
+    fn new(d: &Dirs, run: &str, why: &str) -> Self {
+        let (f, pid) = (d.data.join("away/running.json"), std::process::id());
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        let r = json!({"run": run, "why": why, "pid": pid,
+            "pid_start": super::super::turn_mark::pid_start(pid).unwrap(), "started_ms": 1});
+        std::fs::write(&f, r.to_string()).unwrap();
+        Self(f)
+    }
+}
+
+impl Drop for Works {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+// S-70: a sign-in that ended on the page is told to the conversation whose chat had its button, in
+// a turn Clio starts by herself: never to one that waited on nothing, that a mark holds or that the
+// person left. It waits for the turn that runs there, which it neither cuts nor makes way for; it is
+// taken once, for all its profile, the last end first told; and the page never shows it as a message
+// of the person's. It counts as their word: they are there.
+#[test]
+fn a_sign_in_that_ended_on_the_page_is_told_where_it_waited() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    person_channels::act(&d, &["new", "casa"]).unwrap();
+    let (run, home) = ("20261201-aaaa", "20261201-bbbb");
+    let said = [("user", "uno"), ("assistant", "dos")];
+    session(&d, run, None, None, &said);
+    session(&d, home, Some("casa"), None, &said);
+    for name in ["google-calendar", "google-drive", "gmail", "notion"] {
+        tests_parts::waits_for_sign_in(&d, name);
+    }
+    let turn_on = |name: &str| super::super::mcp_servers::set_on_by(&d, name, true, "").unwrap();
+    let ends = |name: &str| chat::signed(&d, name, vec![]);
+    let took = |key: &str| {
+        let t = chat::take(&d, key).unwrap()?;
+        assert!(t.no_words() && t.text().is_empty(), "{t:?}");
+        let names: Vec<String> = t.sign_ins().map(str::to_owned).collect();
+        chat::ended(&d, key, t, &super::super::away::Outcome::Done);
+        Some(names)
+    };
+    let one = |n: &str| Some(vec![n.to_owned()]);
+    let buttons = || {
+        let path = "/api/channels/principal/messages";
+        let page = chat::route(&d, "GET", path, "", &Value::Null).unwrap().1;
+        let all = page["items"].as_array().unwrap().clone();
+        let named = |m: &Value| m["sign_in"].as_str().map(str::to_owned);
+        all.iter().filter_map(named).collect::<Vec<_>>()
+    };
+
+    ends("notion");
+    assert_eq!((took("principal"), took("casa")), (None, None), "no button");
+
+    // Not finished: told, and its button stays. Their last words were long ago.
+    chat::sign_ins(&d, "principal", &["google-calendar".into()]);
+    assert_eq!(chat::said_in(&d, "principal"), (false, 0));
+    ends("google-calendar");
+    let (waits, word_ms) = chat::said_in(&d, "principal");
+    assert!(waits && super::super::now_ms() - word_ms < 60_000);
+    assert_eq!(buttons(), ["google-calendar"]);
+
+    // Again before that is told, by another server of its profile: one end, the last, for all.
+    turn_on("google-calendar");
+    turn_on("gmail");
+    ends("gmail");
+    assert!(buttons().is_empty());
+    let (_, ev) = page_events(&d);
+    assert_eq!((&ev["queued"], &ev["running"]), (&json!(0), &json!(false)));
+    let mut kicked = HashMap::new();
+    {
+        // Clio works in a turn of her own there: it goes on, and this waits.
+        let _works = Works::new(&d, run, "further");
+        chat::tick(&d, &mut kicked, record);
+        assert!(started(&d).is_empty());
+        assert!(!d.runs.join(run).join("person.wants").exists());
+        chat::queue(&d, "casa", "hola", "c1").unwrap();
+        chat::tick(&d, &mut kicked, record);
+        assert!(d.runs.join(run).join("person.wants").exists(), "a message");
+        drop(chat::take(&d, "casa").unwrap());
+    }
+    // A limit cut a turn there: none starts for this alone, and nothing else is kept from it.
+    let cut = d.runs.join(run).join("stopped.json");
+    std::fs::write(&cut, "{}").unwrap();
+    assert!(chat::tick(&d, &mut kicked, record) && started(&d).is_empty());
+    assert!(!chat::any_waits(&d));
+    std::fs::remove_file(cut).unwrap();
+    chat::tick(&d, &mut kicked, record);
+    assert_eq!(started(&d), ["principal"]);
+    assert_eq!(took("principal"), one("gmail"));
+    assert_eq!(took("principal"), None, "once");
+    let (_, ev) = page_events(&d);
+    assert!(!ev.to_string().contains("error"), "{ev}");
+
+    // Its button was taken away meanwhile by a page that saw it on: it had waited when it began.
+    chat::sign_ins(&d, "principal", &["notion".into()]);
+    let before = chat::waiting_on(&d, "notion");
+    assert_eq!(before, [("principal".to_owned(), run.to_owned())]);
+    turn_on("notion");
+    assert!(buttons().is_empty() && chat::waiting_on(&d, "notion").is_empty());
+    chat::signed(&d, "notion", before.clone());
+    assert_eq!(took("principal"), one("notion"));
+
+    // With the person's words it goes in their turn, whose text is theirs alone. One whose turn did
+    // not run is no message to send again.
+    chat::signed(&d, "notion", before.clone());
+    chat::queue(&d, "principal", "sigue", "c2").unwrap();
+    let t = chat::take(&d, "principal").unwrap().unwrap();
+    assert_eq!((t.text().as_str(), t.no_words()), ("sigue", false));
+    assert_eq!(t.sign_ins().collect::<Vec<_>>(), ["notion"]);
+    chat::ended(&d, "principal", t, &super::super::away::Outcome::Done);
+    chat::signed(&d, "notion", before.clone());
+    let t = chat::take(&d, "principal").unwrap().unwrap();
+    let not_run = super::super::away::Outcome::NotRun("no key".into());
+    chat::ended(&d, "principal", t, &not_run);
+    let (_, ev) = page_events(&d);
+    assert!(!ev.to_string().contains("no key"), "{ev}");
+
+    for what in ["suspect", clio_toolhost::UNJUDGED] {
+        mark(&d, run, Some(what));
+        chat::signed(&d, "notion", before.clone());
+        assert_eq!(took("principal"), None, "{what}");
+        mark(&d, run, None);
+    }
+    chat::signed(&d, "notion", before.clone());
+    assert_eq!(chat::new_session(&d, "principal", &|_| ()).0, 200);
+    chat::signed(&d, "notion", before);
+    assert_eq!(took("principal"), None, "they left that conversation");
+}
+
+// S-70: the terminal holds the conversation when a sign-in ends on the page: it hears of it as of
+// one it opened itself, with a note for the person, and never as a message of theirs.
+#[test]
+fn a_terminal_hears_a_sign_in_that_ended_on_the_page() {
+    use super::super::tui::app::{Bg, Input};
+    use super::super::tui::signed_on_page;
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    session(
+        &d,
+        "r1",
+        None,
+        None,
+        &[("user", "uno"), ("assistant", "dos")],
+    );
+    let s = super::super::chat::local::TestChat::new(d.clone(), "s1");
+    let hears = |marked: Option<&str>| {
+        chat::sign_ins(&d, "principal", &["notion".into()]);
+        chat::signed(&d, "notion", vec![]);
+        if marked.is_some() {
+            mark(&d, "r1", marked);
+        }
+        chat::queue(&d, "principal", "hola", "c1").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        signed_on_page(&d, &*s, "r1", &tx);
+        let (_, t) = chat::taken_by(&d, "r1").unwrap().unwrap();
+        assert_eq!((t.text().as_str(), t.sign_ins().count()), ("hola", 0));
+        chat::put_back(&d, "principal", t);
+        rx.try_iter()
+            .map(|i| match i {
+                Input::Bg(Bg::Acted(id, notes)) => (id, notes.concat()),
+                _ => panic!("a turn Clio starts by herself"),
+            })
+            .collect::<Vec<_>>()
+    };
+    tests_parts::waits_for_sign_in(&d, "notion");
+    let heard = hears(None);
+    assert_eq!(heard[0].0, "r1");
+    assert!(
+        heard[0].1.contains("«notion» was not finished"),
+        "{heard:?}"
+    );
+    super::super::mcp_servers::set_on_by(&d, "notion", true, "").unwrap();
+    let heard = hears(None);
+    assert!(
+        heard.len() == 1 && heard[0].1.contains("«notion»"),
+        "{heard:?}"
+    );
+    assert_eq!(hears(Some("suspect")), []);
 }
 
 // The page's Approvals read a channel's tasks, and the closed ones when asked; the person
@@ -1453,6 +1860,26 @@ fn page_events(d: &Dirs) -> (u16, Value) {
     .unwrap()
 }
 
+// A message no turn has taken is in no event and in no history: a page opened again, or another
+// one, has it from what waits, with its words and since when, until a turn takes it.
+#[test]
+fn a_page_opened_again_sees_what_waits() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    chat::queue(&d, "principal", "hola", "c1").unwrap();
+    chat::queue(&d, "principal", "otra", "c2").unwrap();
+    let ev = page_events(&d).1;
+    let of = |k: &str| [&ev["waiting"][0][k], &ev["waiting"][1][k]];
+    assert_eq!(of("client_id"), ["c1", "c2"], "{ev}");
+    assert_eq!(of("text"), ["hola", "otra"]);
+    assert!(ev["waiting"][0]["at_ms"].is_i64(), "{ev}");
+    let taken = chat::take(&d, "principal").unwrap().unwrap();
+    assert_eq!(page_events(&d).1["waiting"], json!([]));
+    chat::put_back(&d, "principal", taken);
+    assert_eq!(page_events(&d).1["waiting"].as_array().unwrap().len(), 2);
+}
+
 // With the disk full nothing can be written, and what waits is still there: the page sees it, its
 // turn starts, and what could not be kept or dropped says so instead of seeming done.
 #[test]
@@ -1538,6 +1965,18 @@ fn all_die(d: &Dirs) {
     std::fs::write(&p, s.to_string()).unwrap();
 }
 
+// The very first thing a page asks for is the main channel: it is there, with nothing made before.
+#[test]
+fn the_main_channel_is_there_from_the_first_request() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    let get = |key: &str| {
+        let path = format!("/api/channels/{key}/messages");
+        chat::route(&d, "GET", &path, "", &Value::Null).unwrap().0
+    };
+    assert_eq!((get("principal"), get("other")), (200, 404));
+}
+
 // A turn that took messages and died before they went to the model gives them back, first and once
 // (the page's retry with the same id finds them waiting), and they are taken again; one that lives
 // keeps them. The state is one that Clio 0.21.0 wrote.
@@ -1577,8 +2016,108 @@ fn a_dead_turns_messages_wait_again_once() {
     assert!(chat::take(&d, "principal").unwrap().is_none(), "it ended");
 }
 
-// A turn that died once its words were with the model ends with an error that shows them, and they
-// are never sent again, not even when the page sends them again with the same id.
+// What a newer Clio left in the queue, of a kind this one does not know (no words, a field it
+// ignores), is dropped unsaid, also when a turn that died gives it back: no message of the person's,
+// none that failed, no place of theirs taken, no turn started, on the page or at the terminal.
+#[test]
+fn an_item_of_a_kind_this_clio_does_not_know_is_dropped() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    session(
+        &d,
+        "r1",
+        None,
+        None,
+        &[("user", "uno"), ("assistant", "dos")],
+    );
+    let p = d.data.join("web/chat/principal.json");
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    let new = json!({"client_id": "new:1", "text": "", "at_ms": 1, "later": "x"});
+    let newer = |taken: &Value| {
+        let s = json!({"next_turn": 3, "queue": vec![new.clone(); chat::MAX_QUEUED],
+            "taken": taken, "seen": [{"client_id": "new:1", "turn": 2}]});
+        std::fs::write(&p, s.to_string()).unwrap();
+    };
+    let dead = |sent: bool| {
+        json!([{"of": {"turn": 2, "queued": [new.clone()]}, "sent": sent,
+            "by": {"pid": std::process::id(), "pid_start": 0}}])
+    };
+    for taken in [json!([]), dead(false), dead(true)] {
+        newer(&taken);
+        let (_, ev) = page_events(&d);
+        assert_eq!(ev["queued"], 0, "{ev}");
+        assert!(!chat::any_waits(&d));
+        newer(&taken);
+        assert!(chat::tick(&d, &mut HashMap::new(), record) && started(&d).is_empty());
+        newer(&taken);
+        assert_eq!(chat::take(&d, "principal").unwrap(), None);
+        newer(&taken);
+        assert_eq!(chat::taken_by(&d, "r1").unwrap(), None);
+        // The person's own goes, alone.
+        newer(&taken);
+        chat::queue(&d, "principal", "hola", "c1").unwrap();
+        let (_, t) = chat::taken_by(&d, "r1").unwrap().unwrap();
+        assert_eq!((t.text().as_str(), t.queued.len()), ("hola", 1));
+        let (_, ev) = page_events(&d);
+        assert!(!ev.to_string().contains(r#""kind":"error""#), "{ev}");
+    }
+}
+
+// A turn that died before anything came of its words, sent or not, gives them back: a new
+// conversation is not on disk before the first answer, and they would be lost. Not for ever.
+#[test]
+fn a_dead_turn_nothing_came_of_gives_its_messages_back() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    chat::queue(&d, "principal", "hola", "c1").unwrap();
+    for turn in 1..=3 {
+        let taken = chat::take(&d, "principal").unwrap().unwrap();
+        assert_eq!((taken.turn, taken.text().as_str()), (turn, "hola"));
+        chat::sent(&d, "principal", &taken).unwrap();
+        // What Clio's own code says there is not an answer.
+        chat::push(&d, "principal", json!({"kind": "note", "text": "bypass"}));
+        all_die(&d);
+    }
+    assert!(chat::take(&d, "principal").unwrap().is_none());
+    let (_, ev) = page_events(&d);
+    let all = ev["events"].as_array().unwrap();
+    assert_eq!(all[all.len() - 1]["outcome"], "not_run", "{ev}");
+}
+
+// The host's log has an action before it runs, the page's event may come after: with one there since
+// the turn began, its words are not sent again.
+#[test]
+fn a_dead_turn_the_host_acted_in_never_sends_its_messages_again() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    let host = crate::cli::pending::state(&d);
+    std::fs::create_dir_all(&host).unwrap();
+    let acted =
+        || clio_toolhost::host::log_line(&host, "r", "s", "exec", "x", false, "run", "r", None);
+    // One of before says nothing of it.
+    acted().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    chat::queue(&d, "principal", "manda el correo", "c1").unwrap();
+    for act in [false, true] {
+        let taken = chat::take(&d, "principal").unwrap().unwrap();
+        chat::sent(&d, "principal", &taken).unwrap();
+        if act {
+            acted().unwrap();
+        }
+        all_die(&d);
+    }
+    assert!(chat::take(&d, "principal").unwrap().is_none());
+    let (_, ev) = page_events(&d);
+    let all = ev["events"].as_array().unwrap();
+    assert_eq!(all[all.len() - 1]["outcome"], "stopped", "{ev}");
+}
+
+// A turn that died once something came of its words ends as one that did not finish, which the chat
+// and the person's devices say, and its words are never sent again, not even when the page sends them
+// again with the same id.
 #[test]
 fn a_dead_turn_that_had_sent_its_messages_never_sends_them_again() {
     let t = tempfile::tempdir().unwrap();
@@ -1587,16 +2126,22 @@ fn a_dead_turn_that_had_sent_its_messages_never_sends_them_again() {
     chat::queue(&d, "principal", "manda el correo", "c1").unwrap();
     let taken = chat::take(&d, "principal").unwrap().unwrap();
     chat::sent(&d, "principal", &taken).unwrap();
+    let tool = json!({"kind": "tool", "name": "bash", "state": "start"});
+    chat::push(&d, "principal", tool);
     all_die(&d);
     chat::tick(&d, &mut HashMap::new(), record);
     assert!(started(&d).is_empty());
     let (_, ev) = page_events(&d);
     let last = ev["events"].as_array().unwrap();
-    assert_eq!((&last[1]["kind"], last.len()), (&json!("error"), 3), "{ev}");
-    let text = last[1]["text"].as_str().unwrap();
-    assert!(text.contains("«manda el correo»"), "{text}");
-    assert!(last[1].get("client_ids").is_none(), "it was sent: {ev}");
-    assert_eq!(last[2]["outcome"], "stopped", "{ev}");
+    assert_eq!(
+        (last.len(), &last[2]["outcome"]),
+        (3, &json!("stopped")),
+        "{ev}"
+    );
+    let state = std::fs::read_to_string(d.data.join("web/chat/principal.json")).unwrap();
+    assert_eq!(state.matches(chat::cut_note()).count(), 1, "{state}");
+    let told = d.data.join("web/push/new");
+    assert_eq!(std::fs::read_dir(&told).unwrap().count(), 1, "told once");
     assert_eq!(
         chat::queue(&d, "principal", "manda el correo", "c1").unwrap(),
         (1, 3)
@@ -1630,6 +2175,32 @@ fn messages_not_sent_go_when_they_are_sent_again() {
     assert!(chat::take(&d, "principal").unwrap().is_some());
 }
 
+// A turn whose session did not start: when it is Pi's failure the person reads that they may send
+// it again, never how Clio starts; what they can settle is said.
+#[test]
+fn a_turn_that_did_not_open_says_only_what_is_the_persons_to_settle() {
+    use super::super::away::{NOT_OPEN, Outcome};
+    let slow = clio_brain::pi::PiError::Timeout {
+        what: "comando get_state".into(),
+        secs: 120,
+    };
+    let locked = "the vault is locked: clio vault start";
+    for (e, told) in [(slow.to_string(), false), (locked.to_owned(), true)] {
+        let t = tempfile::tempdir().unwrap();
+        let d = dirs_in(t.path());
+        person_channels::all(&d);
+        chat::queue(&d, "principal", "hola", "c1").unwrap();
+        let taken = chat::take(&d, "principal").unwrap().unwrap();
+        let why = Outcome::NotRun(format!("{NOT_OPEN}: {e}"));
+        chat::ended(&d, "principal", taken, &why);
+        let (_, ev) = page_events(&d);
+        let all = ev["events"].as_array().unwrap();
+        let said = all.iter().find(|e| e["kind"] == "error").unwrap();
+        assert_eq!(said["client_ids"], json!(["c1"]), "{ev}");
+        assert_eq!(said["text"].as_str().unwrap().contains(&e), told, "{ev}");
+    }
+}
+
 // A Clio 0.21.0 still open (the page's service before its restart) writes the state again without
 // what it does not know, `taken`: what a live turn took still goes, or waits again, once.
 #[test]
@@ -1652,6 +2223,11 @@ fn an_older_clio_beside_a_turn_loses_no_message() {
     assert_eq!((again.turn, again.text().as_str()), (2, "hola"));
     older();
     chat::sent(&d, "principal", &again).unwrap();
+    chat::push(
+        &d,
+        "principal",
+        json!({"kind": "text_delta", "text": "Hola"}),
+    );
     all_die(&d);
     assert!(chat::take(&d, "principal").unwrap().is_none());
     let (_, ev) = page_events(&d);
