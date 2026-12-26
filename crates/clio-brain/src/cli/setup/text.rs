@@ -77,6 +77,7 @@ table! {
     KeysChoose: "↑↓ elegir · Enter aceptar · Esc salir", "↑↓ choose · Enter accept · Esc quit";
     KeysGo: "Esc salir", "Esc quit";
     KeysField: "Enter aceptar · Esc omitir", "Enter accept · Esc skip";
+    KeysLink: "Esc más tarde", "Esc later";
     KeysChecks: "↑↓ elegir · Espacio marcar · Enter aceptar · Esc salir", "↑↓ choose · Space tick · Enter accept · Esc quit";
     KeysWait: "trabajando…", "working…";
 
@@ -89,6 +90,7 @@ table! {
     No: "no", "no";
     Update: "Actualizar (conserva todo)", "Update (keeps everything)";
     Repair: "Reparar", "Repair";
+    Phone: "Usar Clio desde mi celular", "Use Clio from my phone";
     RemoveKeep: "Quitar Clio pero conservar mis datos", "Remove Clio but keep my data";
     RemoveAll: "Quitar todo", "Remove everything";
 
@@ -199,10 +201,24 @@ table! {
 
     WhereTitle: "¿Dónde seguimos?", "Where do we continue?";
     WhereHint: "Instalo todo aquí. Falta conectar un modelo y conocernos: eso puede ser en mi página.", "I install everything here. Then come a model and getting to know each other: that can be on my page.";
-    WherePage: "En mi página web (también desde el celular)", "On my web page (from your phone too)";
+    WherePage: "En mi página web", "On my web page";
     WhereHere: "Aquí, en la terminal", "Here, in the terminal";
     NoteOnPage: "en la página", "on the page";
     PageFailed: "Para seguir aquí, ejecuta «clio setup».", "To go on here, run `clio setup`.";
+
+    PhoneTitle: "¿Quieres abrir mi página también desde tu celular?", "Do you want to open my page from your phone too?";
+    PhoneHint: "Uso Tailscale: una red privada y gratuita entre tus dispositivos. Tu celular podrá abrir la página, y nadie más. Si no tienes cuenta, la creas en un momento.", "I use Tailscale: a free private network between your devices. Your phone will be able to open the page, and nobody else. If you have no account, you make one in a moment.";
+    PhoneYes: "Sí, también desde el celular", "Yes, from my phone too";
+    PhoneNo: "Ahora no: solo en esta máquina", "Not now: on this machine only";
+    TailscaleTitle: "Entra en Tailscale", "Sign in to Tailscale";
+    TailscaleHint: "Abre esta dirección, o escanea el código con tu celular, e inicia sesión o crea tu cuenta. Sigo sola en cuanto termines.", "Open this address, or scan the code with your phone, and sign in or create your account. I go on by myself as soon as you finish.";
+    TailscaleMacTitle: "Instala Tailscale en este Mac", "Install Tailscale on this Mac";
+    TailscaleMacHint: "Descarga la app, ábrela e inicia sesión o crea tu cuenta. Luego, en sus ajustes (Settings → CLI integration), instala el comando «tailscale». Sigo sola en cuanto esté conectada.", "Download the app, open it and sign in or create your account. Then, in its Settings → CLI integration, install the `tailscale` command. I go on by myself as soon as it is connected.";
+    AllowTitle: "Falta un permiso en Tailscale", "Tailscale needs one more yes";
+    AllowHint: "Abre esta dirección, o escanea el código con tu celular, y actívalo: es una sola vez. Sigo sola, en un minuto como mucho.", "Open this address, or scan the code with your phone, and turn it on: only once. I go on by myself, within a minute.";
+    NoteConnected: "conectado", "connected";
+    NoteNoSudoTailscale: "no tienes sudo: pide a un administrador que instale y conecte Tailscale", "no sudo: ask an administrator to install and connect Tailscale";
+    KeptTailscale: "Tailscale sigue instalado: otros programas pueden usarlo.", "Tailscale stays installed: other programs may use it.";
 
     ModelTitle: "¿Qué modelo usará Clio?", "Which model will Clio use?";
     ModelHint: "Su clave va directamente al baúl.", "Its key goes straight into the vault.";
@@ -224,6 +240,8 @@ table! {
     SudoBwrap: "Instalar bubblewrap ({}): la jaula donde se ejecutan los comandos.", "Install bubblewrap ({}): the jail the commands run in.";
     SudoLinger: "Mantener los servicios activos aunque cierres la sesión.", "Keep the services running after you log out.";
     SudoBrowser: "Instalar lo que Chromium necesita para Playwright.", "Install what Chromium needs for Playwright.";
+    SudoTailscale: "Instalar Tailscale con su instalador oficial (tailscale.com/install.sh).", "Install Tailscale with its official installer (tailscale.com/install.sh).";
+    SudoOperator: "Dejar que tu usuario maneje Tailscale sin sudo.", "Let your user run Tailscale without sudo.";
     SudoProfile: "Si la jaula aún no arranca: un perfil de AppArmor que deja a bubblewrap crearla.", "If the jail still does not start: an AppArmor profile that lets bubblewrap make it.";
     SudoRuns: "Ejecutaré:", "I will run:";
     SudoHow: "sudo la pide en la terminal; Clio nunca la ve.", "sudo asks for it in the terminal; Clio never sees it.";

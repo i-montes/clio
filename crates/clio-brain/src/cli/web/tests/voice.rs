@@ -45,6 +45,7 @@ fn voice(device: Option<ModelPin>, here: Option<ModelPin>) -> Voice {
         voice: device,
         voice_here: here,
         browser: None,
+        tailscale: None,
     })
 }
 

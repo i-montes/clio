@@ -963,6 +963,46 @@ fn a_refusal_is_said_once_with_tailscales_words() {
     assert!(file.contains(HTTPS_OFF), "{file}");
 }
 
+// A new tailnet serves nothing until its owner allows it, once: the real CLI (1.104) says where on
+// its standard output and then waits there, or ends well having served nothing. Both are a refusal
+// with that address, at once; the address is taken alone, with nothing a terminal would act on.
+#[test]
+fn a_tailnet_that_must_be_allowed_first_says_where() {
+    const AT: &str = "https://login.tailscale.com/f/serve?node=nAbC123CNTRL";
+    let t = tempfile::tempdir().unwrap();
+    for then in ["exec sleep 30", "exit 0"] {
+        let p = t.path().join("tailscale");
+        let body = format!(
+            "#!/bin/sh\nprintf '\\nServe is not enabled on your tailnet.\\nTo enable, visit:\\n\\n         {AT}\\n\\n'\n{then}\n"
+        );
+        std::fs::write(&p, body).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let t0 = std::time::Instant::now();
+        let why = tailnet::run_at(&p, &["serve", "--bg"]).unwrap_err();
+        assert!(t0.elapsed() < Duration::from_secs(4), "{then}");
+        assert!(why.starts_with("Serve is not enabled"), "{why}");
+        assert_eq!(tailnet::to_allow(&why), Some(AT));
+    }
+    assert_eq!(tailnet::to_allow(&format!("({AT})\u{1b}[2J")), Some(AT));
+    assert_eq!(tailnet::to_allow(HTTPS_OFF), None);
+}
+
+// Where to sign in, from Tailscale's own status: an https address and nothing else.
+#[test]
+fn the_sign_in_address_is_tailscales_own() {
+    let at = |url: &str| {
+        tailnet::sign_in_at(&format!(
+            r#"{{"BackendState":"NeedsLogin","AuthURL":{url:?}}}"#
+        ))
+    };
+    let url = "https://login.tailscale.com/a/1a2b3c";
+    assert_eq!(at(url).as_deref(), Some(url));
+    for no in ["", "http://login.tailscale.com/a/1", "https://x/\t"] {
+        assert_eq!(at(no), None, "{no:?}");
+    }
+    assert_eq!(tailnet::sign_in_at(&status()), None);
+}
+
 // `/web` with the page on the tailnet: its tailnet address alone, with no code and no ssh tunnel.
 #[test]
 fn web_shows_the_tailnet_address_with_no_code() {
@@ -972,9 +1012,30 @@ fn web_shows_the_tailnet_address_with_no_code() {
     let (sc, _log) = super::open::fake_systemctl(&d);
     super::open::with_web(&d, r.port, true);
     let exe = std::path::Path::new("/usr/local/bin/clio");
-    let said = open(&d, exe, Some(&sc), None, false, Duration::from_secs(2)).unwrap();
+    let said = open(
+        &d,
+        exe,
+        Some(&sc),
+        None,
+        false,
+        true,
+        Duration::from_secs(2),
+    )
+    .unwrap();
     assert!(said.contains(&format!("  {ORIGIN}\n")), "{said}");
     assert!(said.contains("Tailscale account"), "{said}");
+    // On a terminal, what the phone needs; the chat's notes keep to the address.
+    assert!(said.contains("needs the Tailscale app"), "{said}");
+    let chat = open(
+        &d,
+        exe,
+        Some(&sc),
+        None,
+        false,
+        false,
+        Duration::from_secs(2),
+    );
+    assert!(!chat.unwrap().contains("the Tailscale app"));
     for not in ["login#", "ssh -L", "127.0.0.1", "2 minutes"] {
         assert!(!said.contains(not), "{not}: {said}");
     }

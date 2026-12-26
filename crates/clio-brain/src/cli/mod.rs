@@ -29,6 +29,7 @@ pub mod memory;
 pub mod outside;
 pub mod pending;
 pub mod pi;
+pub mod qr;
 pub mod round;
 pub mod runs;
 pub mod services;

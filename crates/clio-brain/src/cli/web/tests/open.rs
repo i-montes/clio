@@ -52,6 +52,7 @@ fn web(d: &Dirs, sc: &Path) -> Result<String, String> {
         Some(sc),
         None,
         false,
+        true,
         Duration::from_secs(1),
     )
 }
@@ -98,6 +99,8 @@ fn web_shows_a_code_only_for_clios_own_page() {
     let tunnel = format!("ssh -L {0}:127.0.0.1:{0}", r.port);
     assert!(said.contains(&tunnel), "{said}");
     assert!(!restarted(&log), "it runs as Clio's own: left as it is");
+    // The person keeps the page off the tailnet: nothing offers their phone.
+    assert!(!said.contains("phone"), "{said}");
     assert_eq!(login_with(&r, code).status, 200);
     if cfg!(target_os = "linux") {
         let unit = d.home.join(".config/systemd/user/clio-web.service");
@@ -131,9 +134,40 @@ fn web_shows_a_code_only_for_clios_own_page() {
     // Without a service manager that answers, nothing is set up and no code is made.
     let none = Path::new("/nonexistent/systemctl");
     let before = fs::read(d.data.join("web/code.json")).unwrap();
-    let err = open(&d, Path::new(EXE), Some(none), None, false, Duration::ZERO).unwrap_err();
+    let err = open(
+        &d,
+        Path::new(EXE),
+        Some(none),
+        None,
+        false,
+        true,
+        Duration::ZERO,
+    )
+    .unwrap_err();
     assert!(err.contains("service manager"), "{err}");
     assert_eq!(fs::read(d.data.join("web/code.json")).unwrap(), before);
+}
+
+// A page on this machine only says how the phone gets it: the setup's option, the address where the
+// tailnet's owner allows it, or Tailscale's own words for anything else.
+#[test]
+fn a_page_on_this_machine_only_says_how_to_open_it_on_the_phone() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    let said = super::super::for_a_phone(&d);
+    assert!(said.contains("Use Clio from my phone"), "{said}");
+    fs::create_dir_all(d.data.join("web")).unwrap();
+    let why = |s: &str| {
+        fs::write(super::super::tailnet_off(&d), s).unwrap();
+        super::super::for_a_phone(&d)
+    };
+    let said = why("Serve is not enabled: https://login.tailscale.com/f/serve?node=n1 .");
+    assert!(
+        said.contains("at https://login.tailscale.com/f/serve?node=n1 and")
+            && said.contains("`clio web`"),
+        "{said}"
+    );
+    assert_eq!(why("port 8443 is taken\n"), "port 8443 is taken");
 }
 
 fn keep_off(d: &Dirs, why: &str) {

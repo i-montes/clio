@@ -8,18 +8,19 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
+use ratatui::style::Color;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use super::fetch::Pins;
 use super::steps::Action;
 use super::text::{Lang, M};
-use super::{Answer, Ask, Found, Opts, St, Sys, Ui};
-use crate::cli::Res;
+use super::{Answer, Ask, Found, Link, Opts, St, Sys, Ui};
 use crate::cli::home::Dirs;
 use crate::cli::tui::text::{fit, width};
 use crate::cli::tui::theme::Theme;
 use crate::cli::tui::{self, Guard};
+use crate::cli::{Res, qr};
 
 /// What one screen shows.
 pub enum Page {
@@ -36,6 +37,8 @@ pub enum Page {
         title: String,
         lines: Vec<String>,
     },
+    /// An address to open, with its QR code: it goes away by itself.
+    Link(Link),
     /// A checklist: `checked` one per option, `sel` the one under the cursor.
     Checks {
         title: String,
@@ -253,6 +256,36 @@ pub fn lines(v: &View, t: Theme, w: usize) -> Vec<Line<'static>> {
             out.push(Line::default());
             text(&mut out, lines, t.plain());
         }
+        Page::Link(l) => {
+            // No blank lines, and the words beside the code, to fit 24 rows; a code that still
+            // would not (a very long address) is left out.
+            out.pop();
+            out.push(title(&l.title, t.bold()));
+            text(&mut out, std::slice::from_ref(&l.url), t.accent());
+            let code = if t.unicode {
+                qr::rows(&l.url)
+            } else {
+                Vec::new()
+            };
+            let left = inner.saturating_sub(code.first().map_or(0, |r| r.chars().count()) + 2);
+            if !(1..=19).contains(&code.len()) || left < 24 {
+                out.push(Line::default());
+                text(&mut out, std::slice::from_ref(&l.hint), t.plain());
+            } else {
+                let mut hint = wrap(&l.hint, left).into_iter();
+                let fixed = ratatui::style::Style::new()
+                    .fg(Color::Indexed(qr::BLACK))
+                    .bg(Color::Indexed(qr::WHITE));
+                for (i, r) in code.into_iter().enumerate() {
+                    let beside = if i > 0 { hint.next() } else { None };
+                    out.push(Line::from(vec![
+                        Span::raw("  "),
+                        Span::styled(r, fixed),
+                        Span::raw(format!("  {}", beside.unwrap_or_default())),
+                    ]));
+                }
+            }
+        }
         Page::Checks {
             title: tt,
             lines,
@@ -338,6 +371,7 @@ pub fn keys(v: &View) -> &'static str {
         Page::Language { .. } => "↑↓ · Enter · Esc",
         Page::Choice { .. } => v.t(M::KeysChoose),
         Page::Info { .. } => v.t(M::KeysGo),
+        Page::Link(_) => v.t(M::KeysLink),
         Page::Checks { .. } => v.t(M::KeysChecks),
         Page::Doing => v.t(M::KeysWait),
         Page::Secret { .. } => v.t(M::KeysField),
@@ -671,6 +705,13 @@ impl Ui for Tui {
             }
         });
     }
+
+    fn link(&mut self, link: Link, done: &mut dyn FnMut() -> bool) -> bool {
+        let on = self.wait(Page::Link(link), done);
+        self.view.page = Page::Doing;
+        self.draw();
+        on
+    }
 }
 
 // ---- the wizard --------------------------------------------------------------------------------
@@ -718,9 +759,12 @@ pub fn wizard(
     ui.view.rows = steps.iter().map(|s| (t(s.label()), St::Waiting)).collect();
     ui.view.page = Page::Doing;
     opts.update = action == Action::Update;
+    let keeps_tailscale =
+        action == Action::RemoveAll && super::questions::installed_tailscale(dirs);
     // Every question first; after the last answer nothing stops until the end.
     let (failed, replaced, left, blocked, page, said) = {
         let mut r = super::run_with(dirs, lang, sys, pins, opts.clone(), &mut ui);
+        r.page = action == Action::Phone;
         r.ask_all(&steps);
         r.all(&steps);
         r.sign_in(&steps);
@@ -741,7 +785,7 @@ pub fn wizard(
         );
     }
     // Not when the jail cannot start: the next run offers Repair, which tries it again.
-    if !failed && blocked.is_none() && action != Action::RemoveAll {
+    if !failed && blocked.is_none() && !matches!(action, Action::RemoveAll | Action::Phone) {
         super::mark_version(dirs);
     }
     let removed = matches!(action, Action::RemoveKeep | Action::RemoveAll);
@@ -757,6 +801,9 @@ pub fn wizard(
     let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     // A person who goes on in the page is done here: the pieces' questions wait for `clio update`.
     pieces_at_end(dirs, lang, action, terminal && !page, &mut ui);
+    if page && !failed && blocked.is_none() {
+        start_page(dirs, lang, &mut ui);
+    }
     ui.view.page = done_page(dirs, lang, action, &end);
     ui.close();
     ui.print();
@@ -764,11 +811,14 @@ pub fn wizard(
     for l in &said {
         println!("clio-memory: {l}");
     }
+    if keeps_tailscale {
+        println!("  {}", super::text::say(&t(M::KeptTailscale)));
+    }
     if failed || blocked.is_some() {
         return Ok(1);
     }
-    if opens_chat(opts.new_install, &end) && page {
-        return match crate::cli::web::from_chat(dirs) {
+    if page {
+        return match crate::cli::web::from_setup(dirs) {
             Ok(said) => {
                 println!("\n{said}");
                 Ok(0)
@@ -792,8 +842,8 @@ pub fn wizard(
 }
 
 /// What the person chose before any work (`None`: they left). Nothing installed: install, with no
-/// page. Installed: what to do with it, then Remove-all's confirmation; anything but an install
-/// waits for every chat to close (its run folder's lock tells), by itself.
+/// page. Installed: what to do with it, then Remove-all's confirmation; whatever changes what a
+/// chat runs waits for every chat to close (its run folder's lock tells), by itself.
 pub(super) fn choose(ui: &mut dyn Pages, dirs: &Dirs, lang: Lang, resume: bool) -> Option<Action> {
     let t = |m: M| m.get(lang).to_owned();
     let action = if resume {
@@ -807,9 +857,10 @@ pub(super) fn choose(ui: &mut dyn Pages, dirs: &Dirs, lang: Lang, resume: bool) 
         [
             Action::Update,
             Action::Repair,
+            Action::Phone,
             Action::RemoveKeep,
             Action::RemoveAll,
-        ][sel.min(3)]
+        ][sel.min(4)]
     };
     if action == Action::RemoveAll {
         let sure = ui.show(Page::Choice {
@@ -823,7 +874,7 @@ pub(super) fn choose(ui: &mut dyn Pages, dirs: &Dirs, lang: Lang, resume: bool) 
         }
     }
     let open = || crate::cli::pending::any_open(dirs);
-    if action != Action::Install && open() {
+    if !matches!(action, Action::Install | Action::Phone) && open() {
         let p = Page::Info {
             title: t(M::ChatOpenTitle),
             lines: vec![t(M::ChatOpenHint)],
@@ -846,6 +897,21 @@ pub(super) fn pieces_at_end(
 ) {
     if terminal && !matches!(action, Action::RemoveKeep | Action::RemoveAll) {
         super::questions::ask_pieces(dirs, lang, ui);
+    }
+}
+
+/// Starts the page while the screens are up. A new tailnet serves nothing until the person allows
+/// it, once: the address where they do, until the page is there or they leave it for later.
+fn start_page(dirs: &Dirs, lang: Lang, ui: &mut dyn Ui) {
+    let mut to_allow = None;
+    ui.busy(&mut || to_allow = crate::cli::web::start_anew(dirs));
+    if let Some(url) = to_allow {
+        let link = Link {
+            title: M::AllowTitle.get(lang).into(),
+            url,
+            hint: M::AllowHint.get(lang).into(),
+        };
+        ui.link(link, &mut || crate::cli::web::to_allow(dirs).is_none());
     }
 }
 
@@ -880,6 +946,7 @@ pub fn found_page(dirs: &Dirs, lang: Lang) -> Page {
         options: vec![
             t(M::Update),
             t(M::Repair),
+            t(M::Phone),
             t(M::RemoveKeep),
             t(M::RemoveAll),
         ],

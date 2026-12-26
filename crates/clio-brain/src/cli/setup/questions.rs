@@ -135,6 +135,13 @@ pub fn phrase_unseen(dirs: &Dirs) -> bool {
     is("vault.phrase", "generated") && !is("vault.recovery", "seen")
 }
 
+/// Tailscale is here because the setup installed it for the page (`Run::ask_phone`).
+pub fn installed_tailscale(dirs: &Dirs) -> bool {
+    load(dirs)
+        .get("tailscale")
+        .is_some_and(|r| r.answer == "installed")
+}
+
 /// `answers.json` exists but cannot be read: what it says (a generated passphrase not yet seen)
 /// is unknown, so whoever guards the only copy must not take that for "nothing generated".
 pub fn answers_unreadable(dirs: &Dirs) -> bool {

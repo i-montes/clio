@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use clio_brain::connector::{Connector, by_name, by_provider};
 use clio_memory::setup::TEMIS_BEFORE_DIR;
@@ -12,9 +13,10 @@ use clio_vault::SecretValue;
 use super::fetch::{self, FRes, Fail, Pins, Release};
 use super::questions;
 use super::text::{Lang, M};
-use super::{Answer, Ask, Opts, St, Sys, Ui};
+use super::{Answer, Ask, Link, Opts, St, Sys, Ui};
 use crate::cli::home::{Config, Dirs};
 use crate::cli::tui::sanitize;
+use crate::cli::web::tailnet;
 use crate::cli::{Res, mkdir_private, vault, vault_seal};
 
 /// What `clio update` says when it turns the old factory caps off.
@@ -157,6 +159,9 @@ pub(crate) fn round_reads(
         .filter(|e| !e.modes.is_empty() && (!e.rules.is_empty() || e.round))
 }
 
+/// Tailscale's installer, in Clio's private runtime folder until the sudo moment ran it.
+const TAILSCALE_INSTALLER: &str = "tailscale-install.sh";
+
 /// The catalog servers the setup's checklist ticks when they are not installed (the owner,
 /// 2026-11-22: web search comes ticked; the others stay the person's to tick).
 const TICKED: &[&str] = &["tavily"];
@@ -224,6 +229,8 @@ pub enum Action {
     Install,
     Update,
     Repair,
+    /// Tailscale and the page, on an installation that is there: no step, only `Run::ask_phone`.
+    Phone,
     RemoveKeep,
     RemoveAll,
 }
@@ -247,6 +254,7 @@ impl Action {
                 Folders, System, Node, Pi, Memory, Vault, Model, Judge, Timer, Skills, Mcp, Bridge,
                 Doctor,
             ],
+            Self::Phone => Vec::new(),
             Self::RemoveKeep => vec![
                 StopVault,
                 RemoveTimer,
@@ -297,6 +305,14 @@ enum Out {
     Skip(String),
 }
 
+/// The person's yes to Tailscale.
+pub(super) struct Phone {
+    /// It was not here before.
+    missing: bool,
+    /// What the sudo moment runs for it, or why it goes no further.
+    root: Result<Vec<Vec<String>>, String>,
+}
+
 /// What the person answered before the work started, for the steps to use.
 #[derive(Default)]
 pub struct Answers {
@@ -324,6 +340,8 @@ pub struct Answers {
     pub(super) mcp_left: Option<String>,
     /// System packages a ticked server needs (Chromium's libraries, `unzip`): the sudo moment's.
     pub(super) packages: Vec<String>,
+    /// The page opens on the person's phone too (`Run::ask_phone`).
+    phone: Option<Phone>,
     /// What the person answered at the screen, by question id: noted when the steps end.
     pub(super) said: Vec<(&'static str, questions::Record)>,
     /// `clio update`'s questions (`Run::ask_pending`): the catalog's servers start unticked there.
@@ -349,7 +367,7 @@ pub struct Run<'a> {
     /// The binaries were replaced: the rest must run under the new ones.
     pub replaced: bool,
     /// A new install goes on in Clio's page (`Run::ask_where`): there its passphrase, when this
-    /// machine cannot seal one, and its model are asked.
+    /// machine cannot seal one, and its model are asked. `Action::Phone` ends there too.
     pub page: bool,
     /// What clio-memory's uninstall printed, line by line: said on the terminal once the screens
     /// close (a row has room for one line).
@@ -407,6 +425,9 @@ impl Run<'_> {
                 .said
                 .push(("first_day", questions::Record::new("pending")));
         }
+        if self.page {
+            self.ask_phone();
+        }
         // The registry's order: the vault, the model, the catalog. An update the
         // person started (`clio setup`) offers the catalog too; `--yes` asks none of them.
         for q in &questions::QUESTIONS {
@@ -419,7 +440,10 @@ impl Run<'_> {
         if steps.contains(&Step::System) {
             let out = self.sudo_moment();
             self.answers.system = Some(out);
+        } else if self.answers.phone.is_some() {
+            let _ = self.moment((false, false), false, None, [&[], &[], &[]]);
         }
+        self.join_tailnet();
     }
 
     /// Where a new install goes on once everything is in place: Clio's page or this terminal. Not
@@ -437,6 +461,163 @@ impl Run<'_> {
             default: usize::from(far && self.sys.find("tailscale").is_none()),
         };
         matches!(self.ui.ask(q), Some(Answer::Choice(0)))
+    }
+
+    /// Whether the page opens on the person's phone too, over Tailscale: asked only when it is not
+    /// here or not connected, and this machine can set it up. A yes brings its installer, which
+    /// the sudo moment runs; then `join_tailnet` signs in.
+    pub(super) fn ask_phone(&mut self) {
+        if self.sys.on_tailnet() {
+            return;
+        }
+        if self.sys.linux && !self.sys.root && self.sys.find("sudo").is_none() {
+            let st = St::Warn(self.t(M::NoteNoSudoTailscale));
+            return self.ui.add("Tailscale".into(), st);
+        }
+        let q = Ask::Choice {
+            title: self.t(M::PhoneTitle),
+            lines: vec![self.t(M::PhoneHint)],
+            options: vec![self.t(M::PhoneYes), self.t(M::PhoneNo)],
+            default: 0,
+        };
+        match self.ui.ask(q) {
+            Some(Answer::Choice(0)) => {}
+            Some(_) => return self.note_tailscale("later"),
+            None => return,
+        }
+        let missing = self.sys.tailscale().is_none();
+        let root = if self.sys.linux {
+            self.tailscale_as_root(missing)
+        } else {
+            Ok(Vec::new())
+        };
+        self.answers.phone = Some(Phone { missing, root });
+    }
+
+    /// One that Clio installed stays noted so: `RemoveAll` says that it stays.
+    fn note_tailscale(&mut self, answer: &str) {
+        let answer = if questions::installed_tailscale(&self.dirs) {
+            "installed"
+        } else {
+            answer
+        };
+        self.answers
+            .said
+            .push(("tailscale", questions::Record::new(answer)));
+    }
+
+    /// What Tailscale needs root for: its own installer when it is `missing`, brought here to
+    /// Clio's private folder, and the person as its operator, so that their page is served
+    /// without root.
+    fn tailscale_as_root(&mut self, missing: bool) -> Result<Vec<Vec<String>>, String> {
+        let mut cmds = Vec::new();
+        if missing {
+            let (Some(sh), Some(src)) = (self.sys.find("sh"), self.pins.tailscale.clone()) else {
+                return Err(self.t(M::NoteNoTarget));
+            };
+            let to = self.dirs.need_runtime()?.join(TAILSCALE_INSTALLER);
+            let mut got = Ok(());
+            self.ui.busy(&mut || {
+                got = mkdir_private(to.parent().unwrap_or(&to))
+                    .map_err(Fail::Other)
+                    .and_then(|()| fetch::get(&src, &to, &mut |_| {}));
+            });
+            got.map_err(|e| self.said(&e).0)?;
+            cmds.push(vec![sh.display().to_string(), to.display().to_string()]);
+        }
+        if let Some(u) = self.sys.user.as_ref().filter(|_| !self.sys.root) {
+            // Not here yet: where every distribution's package puts it.
+            let ts = self.sys.tailscale().or_else(|| {
+                let usr = self.sys.dirs.iter().find(|d| d.ends_with("usr/bin"));
+                Some(usr.or(self.sys.dirs.first())?.join("tailscale"))
+            });
+            cmds.extend(ts.map(|t| {
+                vec![
+                    t.display().to_string(),
+                    "set".into(),
+                    format!("--operator={u}"),
+                ]
+            }));
+        }
+        Ok(cmds)
+    }
+
+    /// After the sudo moment, while the person is still here: signs in to Tailscale. Its row says
+    /// how it went; the install goes on.
+    fn join_tailnet(&mut self) {
+        let Some(p) = self.answers.phone.take() else {
+            return;
+        };
+        if let Some(r) = &self.dirs.runtime {
+            let _ = std::fs::remove_file(r.join(TAILSCALE_INSTALLER));
+        }
+        let ours = p.missing && self.sys.linux && self.sys.tailscale().is_some();
+        self.note_tailscale(if ours { "installed" } else { "yes" });
+        let st = match p.root.and_then(|_| self.sign_in_to_tailscale()) {
+            Ok(()) => St::Done(self.t(M::NoteConnected)),
+            Err(why) => St::Warn(why),
+        };
+        self.ui.add("Tailscale".into(), st);
+    }
+
+    /// The address where the person signs in or makes their account, and its QR code, until this
+    /// machine is connected or they leave it for later. On a Mac Tailscale's app does it: the
+    /// address is where to get it.
+    fn sign_in_to_tailscale(&mut self) -> Result<(), String> {
+        let sys = self.sys.clone();
+        let link = |title: M, url: String, hint: M| Link {
+            title: title.get(self.lang).into(),
+            url,
+            hint: hint.get(self.lang).into(),
+        };
+        let later = self.t(M::NoteLater);
+        if !sys.linux {
+            let url = "https://tailscale.com/download".into();
+            let app = link(M::TailscaleMacTitle, url, M::TailscaleMacHint);
+            let on = self.ui.link(app, &mut || sys.on_tailnet());
+            return on.then_some(()).ok_or(later);
+        }
+        let failed = |why: &str| M::NoteSysFailed.fill(self.lang, &[why]);
+        let ts = sys.tailscale().ok_or_else(|| failed("tailscale"))?;
+        // With no flags it changes nothing the person set before; it waits until they are in.
+        let mut up = clio_core::child::command(&ts)
+            .arg("up")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map(fetch::Reap)
+            .map_err(|e| failed(&e.to_string()))?;
+        let mut url = None;
+        self.ui.busy(&mut || {
+            let end = Instant::now() + Duration::from_secs(60);
+            while Instant::now() < end {
+                let st = tailnet::status_at(&ts);
+                if tailnet::dns(&st).is_some() {
+                    break;
+                }
+                url = tailnet::sign_in_at(&st);
+                let gave_up = matches!(up.0.try_wait(), Ok(Some(s)) if !s.success());
+                if url.is_some() || gave_up {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        });
+        if let Some(url) = url {
+            let sign_in = link(M::TailscaleTitle, url, M::TailscaleHint);
+            let on = self.ui.link(sign_in, &mut || sys.on_tailnet());
+            return on.then_some(()).ok_or(later);
+        }
+        if sys.on_tailnet() {
+            return Ok(());
+        }
+        let _ = up.0.kill();
+        let mut said = String::new();
+        if let Some(mut e) = up.0.stderr.take() {
+            let _ = std::io::Read::read_to_string(&mut e, &mut said);
+        }
+        let why = said.lines().find(|l| !l.trim().is_empty());
+        Err(failed(&sanitize::line(why.unwrap_or("tailscale up"))))
     }
 
     /// `clio update`'s questions: only the pending ones, each judged just before it is asked.
@@ -1019,7 +1200,8 @@ impl Run<'_> {
         Out::Done(self.t(M::NoteMac))
     }
 
-    /// `(bwrap, browser)`: bubblewrap, and what Chromium needs, are to be installed.
+    /// `(bwrap, browser)`: bubblewrap, and what Chromium needs, are to be installed. What
+    /// Tailscale needs (`Run::ask_phone`) goes in the same moment.
     fn moment(
         &mut self,
         (bwrap, browser): (bool, bool),
@@ -1027,10 +1209,21 @@ impl Run<'_> {
         pm: Option<&(String, Vec<Vec<String>>)>,
         [cmds, profile_cmds, browser_cmds]: [&[Vec<String>]; 3],
     ) -> Out {
-        if !bwrap && !browser && !linger && profile_cmds.is_empty() {
+        let (phone_cmds, missing) = match &self.answers.phone {
+            Some(Phone {
+                root: Ok(c),
+                missing,
+            }) => (c.clone(), *missing),
+            _ => (Vec::new(), false),
+        };
+        let system = bwrap || browser || linger || !profile_cmds.is_empty();
+        if !system && phone_cmds.is_empty() {
             return Out::Done(self.t(M::NoteThere));
         }
-        if cmds.is_empty() && profile_cmds.is_empty() && browser_cmds.is_empty() {
+        if [cmds, profile_cmds, browser_cmds, &phone_cmds]
+            .iter()
+            .all(|c| c.is_empty())
+        {
             return Out::Warn(self.t(M::NoteNoPkg));
         }
         let sudo = if self.sys.root {
@@ -1062,12 +1255,19 @@ impl Run<'_> {
             if linger {
                 lines.push(self.t(M::SudoLinger));
             }
+            if missing {
+                lines.push(self.t(M::SudoTailscale));
+            }
+            if !phone_cmds.is_empty() {
+                lines.push(self.t(M::SudoOperator));
+            }
             lines.push(self.t(M::SudoRuns));
             lines.extend(cmds.iter().map(|c| format!("  {}", shown(c))));
             if !profile_cmds.is_empty() {
                 lines.push(self.t(M::SudoProfile));
                 lines.extend(profile_cmds.iter().map(|c| format!("  {}", shown(c))));
             }
+            lines.extend(phone_cmds.iter().map(|c| format!("  {}", shown(c))));
             lines.extend(browser_cmds.iter().map(|c| format!("  {}", shown(c))));
             lines.push(self.t(M::SudoHow));
             let q = Ask::Choice {
@@ -1077,7 +1277,15 @@ impl Run<'_> {
                 default: 0,
             };
             if !matches!(self.ui.ask(q), Some(Answer::Choice(0))) {
-                return Out::Warn(self.t(M::NoteSysSkipped));
+                let skipped = self.t(M::NoteSkipped);
+                if let Some(p) = &mut self.answers.phone {
+                    p.root = Err(skipped);
+                }
+                return if system {
+                    Out::Warn(self.t(M::NoteSysSkipped))
+                } else {
+                    Out::Done(self.t(M::NoteThere))
+                };
             }
         }
         // The terminal is the person's while these run: `sudo` asks there, once (its own
@@ -1085,6 +1293,7 @@ impl Run<'_> {
         // printed before it runs.
         let mut failed = None;
         let mut browser_failed = false;
+        let mut phone_failed = None;
         let sys = &self.sys;
         self.ui.outside(&mut || {
             for c in cmds {
@@ -1105,6 +1314,14 @@ impl Run<'_> {
                     }
                 }
             }
+            for c in &phone_cmds {
+                println!("$ {}", shown(c));
+                if !as_root(sudo.as_deref(), c, None) {
+                    let names: Vec<String> = c.iter().map(|a| fetch::name_of(a)).collect();
+                    phone_failed = Some(names.join(" "));
+                    break;
+                }
+            }
             for c in browser_cmds {
                 println!("$ {}", shown(c));
                 if !as_root(sudo.as_deref(), c, None) && !c.iter().any(|a| a == "update") {
@@ -1113,6 +1330,9 @@ impl Run<'_> {
                 }
             }
         });
+        if let (Some(what), Some(p)) = (phone_failed, &mut self.answers.phone) {
+            p.root = Err(M::NoteSysFailed.fill(self.lang, &[&what]));
+        }
         // Playwright's row says it; the rest of the install goes on.
         if browser_failed {
             self.answers.mcp.retain(|(n, _)| {
