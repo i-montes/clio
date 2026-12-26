@@ -384,11 +384,19 @@ fn a_written_key_never_comes_back() {
         "/api/keys",
         &json!({"connector": "anthropic-api", "model": model, "key": key}),
     );
-    assert_eq!(r.status, 200, "{}", r.body);
+    // Refused by the service, it is not kept; with no network to ask it, it is.
+    let kept = r.status == 200;
+    assert_eq!(super::super::super::vault::has_model_key(&d, c), kept);
     let v: Value = serde_json::from_str(&r.body).unwrap();
-    assert_eq!(v["answered"], false, "{v}");
+    if kept {
+        assert_eq!(v["answered"], false, "{v}");
+    } else {
+        assert_eq!(r.status, 422, "{v}");
+        let connect = super::super::super::connect::store_key;
+        connect(&d, c, &clio_vault::SecretValue::new(key.clone())).unwrap();
+        super::super::super::connect::switch_config(&d, c, model).unwrap();
+    }
     said.push(r);
-    assert!(super::super::super::vault::has_model_key(&d, c));
     assert_eq!(
         Config::load(&d).unwrap().model.provider,
         c.provider,
@@ -413,7 +421,7 @@ fn a_written_key_never_comes_back() {
         );
     }
     let log = LOG.lock().unwrap().join("\n");
-    assert!(log.contains("POST /api/keys 200"), "{log}");
+    assert!(log.contains("POST /api/keys 422"), "{log}");
     assert!(!log.contains("ZkZk"), "{log}");
     drop(dir);
 }

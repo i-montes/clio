@@ -107,6 +107,9 @@ fn key_from(env: Option<String>, dirs: &Dirs, c: &Connector) -> Res<Secret> {
     if let Some(v) = env.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()) {
         return Ok(Secret::new(v));
     }
+    if own_session(dirs, c) {
+        return super::own_claude::key(dirs);
+    }
     let not_running = || {
         tr!(
             "el baúl no está en marcha: clio vault start (y luego clio connect {} si aún no guardaste la llave)",
@@ -1058,9 +1061,18 @@ fn locked(p: &Paths) -> Option<bool> {
     Some(status.data.and_then(|d| d["locked"].as_bool()) != Some(false))
 }
 
+/// Connector `c` thinks with the session of the person's own Claude Code (S-97): no key of it is in
+/// the vault.
+fn own_session(dirs: &Dirs, c: &Connector) -> bool {
+    c.name == "claude" && super::own_claude::session_on(dirs)
+}
+
 /// Whether the vault already lets `model` send connector `c`'s secret to its domain. The
 /// connector's variable does not count: this is about the vault.
 pub fn has_model_key(dirs: &Dirs, c: &Connector) -> bool {
+    if own_session(dirs, c) {
+        return super::own_claude::signed_in(&dirs.home);
+    }
     allows(dirs, c.secret, "model", c.domain)
 }
 

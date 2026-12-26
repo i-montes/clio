@@ -437,6 +437,8 @@ export const McpLoginSchema = z.object({ said: z.string(), id: z.string().option
 
 export const LoginStateSchema = z.object({
   running: z.boolean(),
+  /** For what the person brings back from their browser. */
+  waits: z.boolean(),
   note: z.string().nullable(),
   url: z.string().nullable(),
   said: z.string().nullable(),
@@ -640,6 +642,9 @@ export const KeysSchema = z.object({
   provider: z.string().nullable(),
   model: z.string().nullable(),
   vault: z.boolean(),
+  /** The person's own Claude Code: what it has (none here: `null`), and whether Clio uses it. */
+  own: z.object({ session: z.boolean(), skills: z.number().int() }).nullable(),
+  own_on: z.boolean(),
   connectors: z.array(
     z.object({
       name: z.string(),

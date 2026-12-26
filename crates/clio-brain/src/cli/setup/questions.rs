@@ -41,7 +41,7 @@ pub struct Question {
     pub ask: fn(&mut Run<'_>) -> Option<Record>,
 }
 
-pub const QUESTIONS: [Question; 4] = [
+pub const QUESTIONS: [Question; 5] = [
     Question {
         id: "vault",
         step: Step::Vault,
@@ -62,6 +62,14 @@ pub const QUESTIONS: [Question; 4] = [
                 && !vault_seal::sealed(d)
         },
         ask: |r| r.ask_sealed().map(Record::new),
+    },
+    Question {
+        id: "claude.own",
+        step: Step::Model,
+        pending: |d| {
+            unanswered(d, "claude.own") && crate::cli::own_claude::found(&d.home).is_some()
+        },
+        ask: |r| r.ask_own_claude().map(Record::new),
     },
     Question {
         id: "model",

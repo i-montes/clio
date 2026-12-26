@@ -1692,6 +1692,8 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
             }
             // A round next: it needs no service jail, and it is started, never waited for.
             print(super::round::run_due(d, now_ms()))?;
+            // What the person's own Claude Code has that Clio does not yet (S-97).
+            print(super::own_claude::run_due(d, now_ms()))?;
             // And what is watched for the person, by code alone (S-93).
             print(super::watch::run_due(d, now_ms()))?;
             let jail = service_jail()?;

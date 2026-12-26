@@ -66,6 +66,23 @@ fn run_due_starts_a_due_round_once_and_skips_while_one_runs() {
     assert_eq!(starts.get(), 2);
 }
 
+// A new Clio's first day: she may have no vault nor model yet, so no round comes, and nobody is told
+// of what she lacks.
+#[test]
+fn no_round_and_no_notice_on_a_new_clios_first_day() {
+    use crate::cli::setup::questions::{Record, note};
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let now = 1_800_000_000_000;
+    let none = |_: &Config| Err("the vault is not running".to_owned());
+    let start = |_: &Config| panic!("it started");
+    note(&d, vec![("first_day", Record::new("pending"))]);
+    assert!(run_due_with(&d, now, &none, &start).is_empty());
+    assert!(take_notices(&d).is_empty() && next_ms(&d, now).is_none());
+    note(&d, vec![("first_day", Record::new("done"))]);
+    assert_eq!(run_due_with(&d, now, &none, &start).len(), 1);
+}
+
 // No round without the judge, the vault or the key: nothing starts, and ONE notice says why, not
 // one per minute; a new reason is told again, and a round that runs clears it.
 #[test]

@@ -21,6 +21,7 @@ one text file each, in the folder `commands` of Clio's configuration.
 - **The rest**: `/web` (opens the page), `/doctor` (is all well), `/mouse`, `/help`, `/quit`.
 
 Outside the chat, typed by them in a terminal, never by you: `clio update` (a new version of Clio),
-`clio web` (the page, and its address), `clio connect claude` (a Claude subscription),
+`clio web` (the page, and its address), `clio connect claude` (a Claude subscription; `--own` uses the Claude Code they already have,
+its session and its skills),
 `clio sessions restore` (a deleted conversation, for 30 days), `clio vault recovery` (the vault's phrase,
 to keep somewhere safe), `clio away off` (you do not go on without them), `clio setup`.

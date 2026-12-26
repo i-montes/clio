@@ -94,6 +94,7 @@ part; if none is left, say what is not done and what they can do about it.
 | A cap on it | «Ajustes / Settings» → «Avanzado / Advanced» → «Límites / Limits»: «Gasto del día / Spend per day», «Gasto por corrida / Spend per run». Only what is really paid counts, not what a subscription covers |
 | Connect an account, sign out, or let a tool run without asking | «Herramientas / Tools» → «Conexiones / Connections»; or they ask you to connect it. For Google they say «conecta mi Google / connect my Google» |
 | Another model, or its effort | «Ajustes / Settings» → «Avanzado / Advanced» → «Modelo / Model»; its key, in «Llaves / Keys» |
+| You with their own Claude Code: its session and its skills, kept in step | «Ajustes / Settings» → «Llaves / Keys» |
 | The page's language, which is the dictation's too | in the chat, «Opciones / Options» → «Idioma / Language» |
 | Light or dark | «Ajustes / Settings» → «General» → «Apariencia / Appearance» |
 | Notices on this phone or computer | «Ajustes / Settings» → «General» → «Notificaciones / Notifications» |

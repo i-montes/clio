@@ -328,6 +328,8 @@ pub struct Answers {
     pub(super) seal: Option<SecretValue>,
     /// The connector chosen, and its key (`None`: later).
     model: Option<(&'static Connector, Option<SecretValue>)>,
+    /// The person's own Claude Code is Clio's too (`true`: its session as well).
+    own_claude: Option<bool>,
     /// How the sudo moment ended: the system step's row.
     system: Option<Out>,
     /// The person chose to sign in to Claude when the install finishes (`Run::sign_in`).
@@ -1724,7 +1726,40 @@ impl Run<'_> {
     }
 
     /// Says the connector chosen at the screen (also with its key or sign-in left), or `later`.
+    /// The one question about the person's own Claude Code (S-97): with a yes there is no key to ask.
+    pub(super) fn ask_own_claude(&mut self) -> Option<String> {
+        use crate::cli::own_claude;
+        if self.opts.no_model || self.opts.yes || self.page || own_claude::on(&self.dirs) {
+            return None;
+        }
+        let found = own_claude::found(&self.dirs.home)?;
+        // A person who chose another model keeps it: only the skills are offered.
+        let session = found.session && self.connected().is_none_or(|c| c.name == "claude");
+        let q = Ask::Choice {
+            title: match found.skills {
+                0 => self.t(M::OwnClaudeTitleNone),
+                1 => self.t(M::OwnClaudeTitleOne),
+                n => self.f(M::OwnClaudeTitle, &[&n.to_string()]),
+            },
+            lines: vec![self.t(if session {
+                M::OwnClaudeHint
+            } else {
+                M::OwnClaudeSkillsHint
+            })],
+            options: vec![self.t(M::OwnClaudeYes), self.t(M::OwnClaudeNo)],
+            default: 0,
+        };
+        if !matches!(self.ui.ask(q)?, Answer::Choice(0)) {
+            return Some("no".into());
+        }
+        self.answers.own_claude = Some(session);
+        Some("yes".into())
+    }
+
     pub(super) fn ask_model(&mut self) -> Option<String> {
+        if self.answers.own_claude == Some(true) {
+            return None;
+        }
         if self.opts.no_model || self.page || !self.vault_coming() || self.connected().is_some() {
             return None;
         }
@@ -1789,6 +1824,15 @@ impl Run<'_> {
         if self.opts.no_model {
             self.leave(M::LeftModel);
             return Ok(Out::Skip(self.t(M::NoteSkipped)));
+        }
+        if let Some(session) = self.answers.own_claude.take() {
+            let tried = crate::cli::connect::use_own(&self.dirs, session)?;
+            if session {
+                return Ok(match tried {
+                    None => Out::Done(self.t(M::NoteOwnClaude)),
+                    Some(e) => Out::Warn(sanitize::line(&e)),
+                });
+            }
         }
         if vault::unlocked(&self.dirs).is_err() {
             self.leave(M::LeftVault);

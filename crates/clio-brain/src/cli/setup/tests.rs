@@ -1092,7 +1092,10 @@ fn a_config_that_does_not_load_leaves_the_judge_and_says_why() {
 #[test]
 fn the_judge_is_no_longer_a_question() {
     let ids: Vec<&str> = super::questions::QUESTIONS.iter().map(|q| q.id).collect();
-    assert_eq!(ids, ["vault", "vault.unattended", "model", "mcp"]);
+    assert_eq!(
+        ids,
+        ["vault", "vault.unattended", "claude.own", "model", "mcp"]
+    );
 }
 
 // Away is always on: neither a fresh install nor an update asks about it, and none waits for it.
@@ -1647,6 +1650,51 @@ fn claude_sign_in_comes_at_the_end_and_its_failure_points_back_to_the_installer(
     let en = |m: M| m.get(Lang::En).to_owned();
     assert_eq!(ui.asked, [en(M::VaultNewTitle), en(M::ModelTitle)]);
     assert_eq!(ui.rows[&0], St::Warn(en(M::NoteLater)));
+}
+
+// S-97: the person's own Claude Code is one question, before the model's: with a yes the model is not
+// asked and Clio thinks with its session; with a no, or none there, it is as before.
+#[test]
+fn the_persons_own_claude_code_is_one_question() {
+    let en = |m: M| m.get(Lang::En).to_owned();
+    let asked = |session: bool, answers: &[usize]| {
+        let t = tempfile::tempdir().unwrap();
+        let c = t.path().join(".claude");
+        write(
+            &c.join("skills/notes/SKILL.md"),
+            b"---\nname: notes\ndescription: Takes notes.\n---\n\nx\n",
+        );
+        if session {
+            let until = crate::cli::now_ms() + 3_600_000;
+            let v = serde_json::json!({"claudeAiOauth": {"accessToken": "a", "refreshToken": "r", "expiresAt": until}});
+            write(&c.join(".credentials.json"), v.to_string().as_bytes());
+        }
+        let mut ui = FakeUi {
+            answers: std::iter::once(Answer::Secret(SecretValue::new(PASS.into())))
+                .chain(answers.iter().map(|n| Answer::Choice(*n)))
+                .collect(),
+            ..FakeUi::default()
+        };
+        let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+        r.ask_all(&[Step::Vault, Step::Model]);
+        let said: Vec<_> = r
+            .answers
+            .said
+            .iter()
+            .map(|(id, a)| (*id, a.answer.clone()))
+            .collect();
+        drop(r);
+        (ui.asked[1..].to_vec(), said)
+    };
+    let own = en(M::OwnClaudeTitleOne);
+    let (titles, said) = asked(true, &[0]);
+    assert_eq!(titles, std::slice::from_ref(&own));
+    assert!(said.contains(&("claude.own", "yes".into())), "{said:?}");
+    let (titles, said) = asked(true, &[1, 3]);
+    assert_eq!(titles, [own.clone(), en(M::ModelTitle)]);
+    assert!(said.contains(&("claude.own", "no".into())), "{said:?}");
+    // Skills and no session: they are Clio's, and the model is asked.
+    assert_eq!(asked(false, &[0, 3]).0, [own, en(M::ModelTitle)]);
 }
 
 // The language screen starts on the saved language, else the locale's.

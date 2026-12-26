@@ -1143,6 +1143,16 @@ const SECRET: &str = "it holds something shaped like a secret (a key, a token, a
 /// judged whole: each one the arguments of its item, in the source's order. One that fails a
 /// check refuses the whole add, saying which and why (the others can be named).
 pub fn prepare(source: &str, names: &[String], cx: &Ctx) -> Result<Vec<Value>, String> {
+    prepare_as(source, names, cx, None)
+}
+
+/// `prepare`, recorded as coming from `origin`: a folder whose path changes with its version.
+pub fn prepare_as(
+    source: &str,
+    names: &[String],
+    cx: &Ctx,
+    origin: Option<&str>,
+) -> Result<Vec<Value>, String> {
     prune_staged(cx.staging);
     let (src, mut tree, commit, top) = match parse(source, cx.home, cx.base)? {
         Source::Folder(p) => {
@@ -1206,9 +1216,11 @@ pub fn prepare(source: &str, names: &[String], cx: &Ctx) -> Result<Vec<Value>, S
         Source::Folder(p) => shared_dir(cx.home, p),
         Source::GitHub { .. } => None,
     };
-    let origin = shared
-        .as_deref()
-        .map_or_else(|| src.origin(), |d| shared_origin(&shown(d)));
+    let origin = match (origin, shared.as_deref()) {
+        (Some(o), _) => o.to_owned(),
+        (None, Some(d)) => shared_origin(&shown(d)),
+        (None, None) => src.origin(),
+    };
     let origin_of = |dir: &str| match shared.as_deref() {
         Some(base) => shared_origin(&shown(
             &[base, dir]

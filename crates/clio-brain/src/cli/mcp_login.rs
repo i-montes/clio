@@ -1117,7 +1117,12 @@ pub fn port_taken(at: u16) -> String {
 }
 
 /// What a second sign-in while one is open is told.
-pub const ONE_AT_A_TIME: &str = "another sign-in is open on your screen (Clio's redirect address is one): finish it or let it end, then sign in again";
+pub fn one_at_a_time() -> String {
+    crate::tr!(
+        "hay otro inicio de sesión abierto: termínalo, o espera unos minutos a que se cierre solo, y vuelve a intentarlo",
+        "another sign-in is open: finish it, or wait a few minutes until it ends by itself, and try again"
+    )
+}
 
 /// One sign-in at a time on this machine's chat: the redirect's port is one.
 static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1229,7 +1234,7 @@ pub fn cli(d: &Dirs, words: &[&str]) -> Res<()> {
 
 /// `/mcp login ...` in the chat, on a worker: the note goes to the chat (`note`), each box is the
 /// chat's secret box (`ask`: its id, the box, and the answer awaited), answered within `WAIT`.
-/// While another sign-in is open, nothing (`ONE_AT_A_TIME`).
+/// While another sign-in is open, nothing (`one_at_a_time`).
 pub fn chat(
     d: &Dirs,
     words: &str,
@@ -1239,7 +1244,7 @@ pub fn chat(
     let _one = match ONE.try_lock() {
         Ok(g) => g,
         Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => return Err(ONE_AT_A_TIME.into()),
+        Err(std::sync::TryLockError::WouldBlock) => return Err(one_at_a_time()),
     };
     let w = super::mcp_args::words(words)?;
     in_chat(
@@ -1273,7 +1278,7 @@ pub(crate) fn from_page(
         Ok(g) => g,
         Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => {
-            return Err(("busy".into(), ONE_AT_A_TIME.into()));
+            return Err(("busy".into(), one_at_a_time()));
         }
     };
     let mut words = vec![name];
@@ -3490,7 +3495,7 @@ mod tests {
             &|_| panic!("nothing is shown"),
             &|_, _| panic!("nothing is asked"),
         );
-        assert_eq!(typed.unwrap_err(), ONE_AT_A_TIME);
+        assert_eq!(typed.unwrap_err(), one_at_a_time());
         go.send(()).unwrap();
         first.recv().unwrap();
         go.send(()).unwrap();

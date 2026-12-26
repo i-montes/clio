@@ -337,6 +337,19 @@ pub struct Config {
     pub skills: SkillsCfg,
     #[serde(default)]
     pub web: WebCfg,
+    #[serde(default)]
+    pub claude: ClaudeCfg,
+}
+
+/// The person's own Claude Code (S-97), with their yes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ClaudeCfg {
+    /// Its skills, its `CLAUDE.md` and its MCP servers are Clio's too.
+    #[serde(default)]
+    pub own: bool,
+    /// The claude connector thinks with its session, not with a key in the vault.
+    #[serde(default)]
+    pub session: bool,
 }
 
 /// The page (`clio web`).
@@ -901,6 +914,7 @@ impl Config {
             subagent: SubagentCfg::default(),
             skills: SkillsCfg::default(),
             web: WebCfg::default(),
+            claude: ClaudeCfg::default(),
         }
     }
 

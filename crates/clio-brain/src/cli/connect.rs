@@ -1,5 +1,5 @@
 //! `clio connect opencode|claude|anthropic-api [--model M] [--new-key]`: makes a connector the
-//! active one. The key goes into the vault (`model:<domain>`) and `config.json` says which
+//! active one; `clio connect claude --own`, with the person's own Claude Code (S-97). The key goes into the vault (`model:<domain>`) and `config.json` says which
 //! connector and model are used. Nothing is changed until every check that can fail has passed,
 //! and no message carries the key.
 
@@ -15,6 +15,7 @@ use clio_vault::SecretValue;
 use serde_json::Value;
 
 use super::home::{Config, Dirs, lacks_bridge, names_builtin_adapter};
+use super::painted::Painted;
 use super::words::pick;
 use super::{Args, Res, io_err, usage, vault, write_private};
 use crate::tr;
@@ -43,12 +44,13 @@ fn claude_ask() -> &'static str {
 pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
     let mut args = Args::new(args);
     let new_key = args.flag("--new-key");
+    let own = args.flag("--own");
     let model_arg = args.value("--model")?;
     let rest = args.rest()?;
     let [name] = rest.as_slice() else {
         return Err(pick(
-            "uso: clio connect opencode|claude|anthropic-api [--model M] [--new-key]",
-            "usage: clio connect opencode|claude|anthropic-api [--model M] [--new-key]",
+            "uso: clio connect opencode|claude|anthropic-api [--model M] [--new-key] · clio connect claude --own",
+            "usage: clio connect opencode|claude|anthropic-api [--model M] [--new-key] · clio connect claude --own",
         )
         .into());
     };
@@ -58,6 +60,20 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
             "unknown connector {name:?}: use clio connect opencode|claude|anthropic-api"
         )
     })?;
+    if own && c.name == "claude" {
+        vault::unlocked(dirs)?;
+        println!(
+            "{}",
+            match use_own(dirs, true)? {
+                None => tr!(
+                    "conectado: Clio usa tu Claude Code",
+                    "connected: Clio uses your Claude Code"
+                ),
+                Some(e) => not_answered(c, &e),
+            }
+        );
+        return Ok(0);
+    }
     let model = model_arg.unwrap_or_else(|| c.default_model.to_owned());
 
     vault::unlocked(dirs)?;
@@ -73,11 +89,12 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
         .into());
     }
 
-    let mut key = None;
+    // Whether the model answered with a new key (`None`: the one there is, tried at the end).
+    let mut tried = None;
     if new_key || !vault::has_model_key(dirs, c) {
         let (value, old_file) = ask_key(dirs, c)?;
         let value = clio_vault::SecretValue::new(value);
-        store_key(dirs, c, &value)?;
+        tried = Some(keep(dirs, cfg.clone(), c, &model, &value)?);
         println!(
             "{}",
             tr!(
@@ -93,7 +110,6 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
             std::fs::remove_file(&f).map_err(|e| io_err(&f, &e))?;
             println!("{}", tr!("borrado {}", "deleted {}", f.display()));
         }
-        key = Some(Secret::new(value.expose()));
     } else if c.name == "opencode" {
         let f = dirs.config.join("opencode-api-key");
         if f.exists() {
@@ -139,18 +155,14 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
     }
 
     // The probe always goes through the connector's own adapter, whatever model.command says.
-    let key = match key {
-        Some(k) => k,
-        None => match vault::model_key(dirs, c) {
-            Ok(k) => k,
-            Err(e) => {
-                println!("{}", not_answered(c, &e));
-                return Ok(0);
-            }
-        },
+    let tried = match tried {
+        Some(t) => t,
+        None => vault::model_key(dirs, c)
+            .and_then(|k| probe(dirs, cfg, c, &model, &k))
+            .err(),
     };
-    match probe(dirs, cfg, c, &model, &key) {
-        Ok(()) => println!(
+    match tried {
+        None => println!(
             "{}",
             tr!(
                 "conectado: {} / {model} respondió",
@@ -158,7 +170,7 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
                 c.name
             )
         ),
-        Err(e) => println!("{}", not_answered(c, &e)),
+        Some(e) => println!("{}", not_answered(c, &e)),
     }
     Ok(0)
 }
@@ -259,8 +271,8 @@ fn sign_in_with(
         unregister(stop);
         return None;
     };
-    // What it shows: to the screen as it comes, and kept here (in memory only) to find the token.
-    let seen = Arc::new(Mutex::new(Vec::new()));
+    // What it shows: to the screen as it comes, and painted here (in memory only) to find the token.
+    let seen = Arc::new(Mutex::new(Painted::default()));
     let reader = child.stdout.take().map(|mut pipe| {
         let seen = seen.clone();
         std::thread::spawn(move || {
@@ -273,7 +285,7 @@ fn sign_in_with(
                 let _ = out.write_all(&buf[..n]);
                 let _ = out.flush();
                 if let Ok(mut s) = seen.lock() {
-                    s.extend_from_slice(&buf[..n]);
+                    s.feed(&buf[..n]);
                 }
             }
             buf.fill(0);
@@ -313,7 +325,7 @@ fn sign_in_with(
     unregister(stop);
     let found = seen.lock().ok().and_then(|mut s| {
         let t = token_in(&s, prefix);
-        s.fill(0);
+        *s = Painted::default();
         t
     });
     let sig = got.swap(0, Ordering::Relaxed);
@@ -385,26 +397,22 @@ fn page_sign_in(
     let Ok(mut child) = child else {
         return gone();
     };
-    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(Painted::default()));
     let reader = child.stdout.take().map(|mut pipe| {
         let seen = Arc::clone(&seen);
         std::thread::spawn(move || {
             let mut buf = [0u8; 4096];
             while let Ok(n @ 1..) = pipe.read(&mut buf) {
-                let mut s = seen.lock().unwrap_or_else(PoisonError::into_inner);
-                // Its spinner paints for as long as the person takes: only what is new counts.
-                if s.len() > 256 * 1024 {
-                    s.fill(0);
-                    s.clear();
-                }
-                s.extend_from_slice(&buf[..n]);
+                seen.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .feed(&buf[..n]);
             }
             buf.fill(0);
         })
     });
     let mut keys = child.stdin.take();
     let mut until = Instant::now() + bring;
-    let (mut shown, mut sent) = (false, false);
+    let (mut shown, mut sent, mut brought) = (false, false, None);
     let got = loop {
         // Asked before what it said is read, so its last words are read whole.
         let over = !matches!(child.try_wait(), Ok(None));
@@ -415,7 +423,7 @@ fn page_sign_in(
             }
         }
         {
-            let mut s = seen.lock().unwrap_or_else(PoisonError::into_inner);
+            let s = seen.lock().unwrap_or_else(PoisonError::into_inner);
             // Whole only once Claude Code ended (it does, having shown it) or had its time.
             if sent
                 && (over || Instant::now() >= until)
@@ -427,24 +435,29 @@ fn page_sign_in(
                 show(&url);
                 shown = true;
             }
-            if sent && s.windows(11).any(|w| w == b"OAuth error") {
+            if sent && s.rows().iter().any(|r| r.contains("OAuth error")) {
                 break failed(
                     "refused",
                     "Claude no aceptó ese código: empieza otra vez y cópialo completo",
                     "Claude did not take that code: start again and copy it whole",
                 );
             }
-            if let (true, Ok(c)) = (shown && !sent, code.try_recv()) {
-                let Some(c) = c else {
+            // Left at any moment, before its address or after its code too.
+            match code.try_recv() {
+                Ok(None) => {
                     break failed(
                         "left",
                         "dejaste el inicio de sesión",
                         "you left the sign-in",
                     );
-                };
-                // What was painted before the code answers nothing of it.
-                s.fill(0);
-                s.clear();
+                }
+                Ok(c) => brought = c,
+                Err(_) => {}
+            }
+            if shown
+                && !sent
+                && let Some(c) = brought.take()
+            {
                 sent = true;
                 until = Instant::now() + answer;
                 if let Some(k) = keys.as_mut() {
@@ -475,72 +488,33 @@ fn page_sign_in(
     // `script` ends with its terminal, and Claude Code with it.
     let _ = child.kill();
     let _ = child.wait();
-    seen.lock().unwrap_or_else(PoisonError::into_inner).fill(0);
+    *seen.lock().unwrap_or_else(PoisonError::into_inner) = Painted::default();
     got
 }
 
-/// The address `claude setup-token` says to sign in at, whole: something follows it.
-fn address_in(out: &[u8]) -> Option<String> {
-    let text = String::from_utf8_lossy(out);
-    let ends = |c: char| c.is_whitespace() || c.is_control();
-    text.match_indices("https://").find_map(|(at, _)| {
-        let rest = &text[at..];
-        let url = &rest[..rest.find(ends)?];
+/// The address `claude setup-token` says to sign in at, whole: the cursor left its row.
+fn address_in(seen: &Painted) -> Option<String> {
+    seen.rows().iter().take(seen.row()).find_map(|r| {
+        let url = r[r.find("https://")?..].split_whitespace().next()?;
         url.contains("/oauth/authorize?").then(|| url.to_owned())
     })
 }
 
-/// The first token starting with `prefix` in what a terminal was sent: escape sequences and
-/// carriage returns dropped, and a token the program wrapped at the terminal's width joined
-/// again (each following line made only of token characters continues it).
-fn token_in(out: &[u8], prefix: &str) -> Option<String> {
+/// The first token starting with `prefix` on the screen, one wrapped at the terminal's width
+/// joined again (each following row made only of token characters continues it).
+fn token_in(seen: &Painted, prefix: &str) -> Option<String> {
     let tok = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-    let mut text = String::with_capacity(out.len());
-    let src = String::from_utf8_lossy(out);
-    let mut it = src.chars();
-    while let Some(c) = it.next() {
-        match c {
-            '\x1b' => match it.next() {
-                // CSI: up to its final byte.
-                Some('[') => {
-                    for c in it.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                // A string (OSC and the like): up to BEL or ESC \.
-                Some(']' | 'P' | '_' | '^' | 'X') => {
-                    while let Some(c) = it.next() {
-                        if c == '\x07' {
-                            break;
-                        }
-                        if c == '\x1b' {
-                            it.next();
-                            break;
-                        }
-                    }
-                }
-                Some(' '..='/') => {
-                    it.next();
-                }
-                _ => {}
-            },
-            '\n' => text.push('\n'),
-            c if c.is_control() => {}
-            c => text.push(c),
-        }
-    }
+    let mut rows = seen.rows();
     let mut found = None;
-    let mut lines = text.split('\n');
+    let mut lines = rows.iter();
     while let Some(l) = lines.next() {
         let Some(at) = l.find(prefix) else {
             continue;
         };
         let rest = &l[at..];
         let mut t: String = rest.chars().take_while(|c| tok(*c)).collect();
-        if rest[t.len()..].trim().is_empty() {
-            while let Some(n) = lines.next().map(str::trim) {
+        if t.len() == rest.len() {
+            for n in lines.by_ref().map(|n| n.trim()) {
                 if n.is_empty() || !n.chars().all(tok) {
                     break;
                 }
@@ -550,7 +524,7 @@ fn token_in(out: &[u8], prefix: &str) -> Option<String> {
         found = (t.len() > prefix.len()).then_some(t);
         break;
     }
-    clio_vault::wipe(&mut text);
+    rows.iter_mut().for_each(clio_vault::wipe);
     found
 }
 
@@ -735,6 +709,67 @@ pub(crate) fn edit_config(
     std::fs::rename(&tmp, &path).map_err(|e| io_err(&path, &e))
 }
 
+/// Whether `e`, a connector's failure, is its service refusing the key: trying again gives the same.
+pub(crate) fn refused(e: &str) -> bool {
+    ["HTTP 401", "HTTP 403", "API Error: 401", "API Error: 403"]
+        .iter()
+        .any(|x| e.contains(x))
+}
+
+/// `key` tried, then kept in the vault as connector `c`'s, with `model` switched to: why the model
+/// did not answer, if it did not (no network, say). One the service refuses is not kept (`Err`).
+pub(crate) fn keep(
+    dirs: &Dirs,
+    cfg: Config,
+    c: &Connector,
+    model: &str,
+    key: &SecretValue,
+) -> Res<Option<String>> {
+    let own = cfg.claude.session;
+    let tried = probe(dirs, cfg, c, model, &Secret::new(key.expose())).err();
+    if tried.as_deref().is_some_and(refused) {
+        return Err(tr!(
+            "el servicio no aceptó la llave: no se guardó nada",
+            "the service did not accept the key: nothing was stored"
+        ));
+    }
+    store_key(dirs, c, key)?;
+    // This one from now on, not the session of the person's own Claude Code (S-97).
+    if own && c.name == "claude" {
+        edit_section(dirs, "claude", true, |m| {
+            m.insert("session".into(), false.into());
+        })?;
+    }
+    switch_config(dirs, c, model)?;
+    Ok(tried)
+}
+
+/// The yes to the person's own Claude Code (S-97): its skills, instructions and servers, and with
+/// `session` its session too, tried first as `keep` tries a key. Why the model did not answer.
+pub(crate) fn use_own(dirs: &Dirs, session: bool) -> Res<Option<String>> {
+    let mut tried = None;
+    let c = by_name("claude").ok_or("no claude connector")?;
+    if session {
+        let cfg = Config::load_with_provider(dirs, c.provider)?;
+        let model = cfg.model.last.get(c.provider).cloned();
+        let model = model.unwrap_or_else(|| c.default_model.to_owned());
+        let key = super::own_claude::key(dirs)?;
+        tried = probe(dirs, cfg, c, &model, &key).err();
+        if let Some(e) = tried.as_ref().filter(|e| refused(e)) {
+            return Err(e.clone());
+        }
+        switch_config(dirs, c, &model)?;
+    }
+    edit_section(dirs, "claude", true, |m| {
+        m.insert("own".into(), true.into());
+        if session {
+            m.insert("session".into(), true.into());
+        }
+    })?;
+    super::own_claude::share_memory(dirs);
+    Ok(tried)
+}
+
 /// One short call through the connector's own adapter. A failure is a message, not a refusal.
 pub(crate) fn probe(
     dirs: &Dirs,
@@ -775,6 +810,11 @@ mod tests {
     #[test]
     fn the_token_is_read_through_a_terminals_noise() {
         let noisy = "\x1b[?25l\x1b[2J\x1b[H✓ Long-lived authentication token created\r\n\r\n\x1b[1mYour OAuth token:\x1b[22m \x1b]8;;https://x.y\x07link\x1b]8;;\x07\r\n\r\n\x1b[32msk-ant-oat01-AbC_d-1\x1b[39m\r\n\r\nStore this token securely.\r\n";
+        let token_in = |out: &[u8], prefix: &str| {
+            let mut p = Painted::default();
+            p.feed(out);
+            super::token_in(&p, prefix)
+        };
         assert_eq!(
             token_in(noisy.as_bytes(), P).unwrap(),
             "sk-ant-oat01-AbC_d-1"
@@ -796,6 +836,30 @@ mod tests {
             "",
         ] {
             assert_eq!(token_in(none.as_bytes(), P), None, "{none:?}");
+        }
+    }
+
+    // As Claude Code 2.1 paints it, at three widths: it jumps over the letters its last screen had in
+    // the same place (`Paste code` has the `o` of `oat`), and goes down by moving the cursor.
+    #[test]
+    fn the_token_is_whole_however_claude_code_paints_it() {
+        let last =
+            "\x1b[2GPaste\x1b[8Gcode\x1b[13Ghere\x1b[30G>\r\r\n\r\x1b[31C\x1b[1A****9zUQ\r\r\n";
+        let store = "\r\x1b[1C\x1b[2BStore\x1b[8Gthis\x1b[13Gtoken\x1b[19Gsecurely.";
+        for out in [
+            format!(
+                "{last}\r\x1b[1C\x1b[1Ask-ant-\x1b[10Gat01-aaaabb-b_bcc\x1b[K\r\r\n\r\r\n\x1b[2GStore\x1b[8Gthis"
+            ),
+            format!("{last}\r\x1b[1A\x1b[K sk-ant-oat01-aaaa\r\x1b[1B bb-b_bcc{store}"),
+            format!("{last}\r\x1b[1A\x1b[K sk-ant-oat01-aaaabb-b_bcc{store}"),
+        ] {
+            let mut p = Painted::default();
+            p.feed(out.as_bytes());
+            assert_eq!(
+                token_in(&p, P).as_deref(),
+                Some("sk-ant-oat01-aaaabb-b_bcc"),
+                "{out:?}"
+            );
         }
     }
 
@@ -949,6 +1013,25 @@ mod tests {
         assert_eq!(end(stays, Some("co-de#x"), SOON), "refused");
         assert_eq!(end("exit 0", Some("co-de#x"), SOON), "refused");
         assert_eq!(end("sleep 30", None, SOON), "left");
+        // Left before its address came, and with its code already at Claude Code's prompt.
+        let began = Instant::now();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(None).unwrap();
+        let mut mute = std::process::Command::new("sleep");
+        mute.arg("30");
+        let got = page_sign_in(mute, P, &mut |_| panic!("no address"), &rx, SOON);
+        assert_eq!(got.unwrap_err().0, "left");
+        let mut show = |_: &str| {
+            let tx = tx.clone();
+            tx.send(Some(SecretValue::new("co-de#x".into()))).unwrap();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(1));
+                tx.send(None).unwrap();
+            });
+        };
+        let got = page_sign_in(fake_prompt(t.path(), "sleep 30"), P, &mut show, &rx, SOON);
+        assert_eq!(got.unwrap_err().0, "left");
+        assert!(began.elapsed() < Duration::from_secs(15));
         let quick = (Duration::from_secs(20), Duration::from_secs(1));
         assert_eq!(end("sleep 30", Some("co-de#x"), quick), "timeout");
     }

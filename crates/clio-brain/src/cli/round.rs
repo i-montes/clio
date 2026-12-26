@@ -180,7 +180,10 @@ fn is_due(cfg: &Config, st: &St, now: i64) -> bool {
 pub(crate) fn next_ms(d: &Dirs, now: i64) -> Option<i64> {
     let cfg = Config::load(d).ok()?;
     let st = read_state(&root(d));
-    if cfg.round.every_hours == 0 || st.blocked.is_some() {
+    if cfg.round.every_hours == 0
+        || st.blocked.is_some()
+        || super::setup::questions::first_day_pending(d)
+    {
         return None;
     }
     let every = i64::try_from(cfg.round.every_hours.saturating_mul(3_600_000)).ok()?;
@@ -228,7 +231,12 @@ fn blocked(root: &Path, why: &str, now: i64) {
         new
     });
     if new.unwrap_or(false) {
-        push(root, now, "", &format!("rounds do not run: {why}"));
+        push(
+            root,
+            now,
+            "",
+            &tr!("las rondas no corren: {why}", "rounds do not run: {why}"),
+        );
     }
 }
 
@@ -260,7 +268,8 @@ fn run_due_with(
         return vec![];
     };
     let root = root(d);
-    if !is_due(&cfg, &read_state(&root), now) {
+    // A new Clio's first day: she may have no vault yet, no model, and nothing to look at.
+    if super::setup::questions::first_day_pending(d) || !is_due(&cfg, &read_state(&root), now) {
         return vec![];
     }
     match try_lock(&root) {

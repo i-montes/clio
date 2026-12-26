@@ -465,7 +465,7 @@ const NOT_SAME: &str = "SKILL.md: its front matter must be read the same by Clio
 /// front matter that Clio's reading and a YAML parser (Pi's) cannot read differently: every line
 /// at the left a `key: value` (unique keys), the rest indented; `name` and `description` plain
 /// (no indicator first, nothing YAML would read as another type, on one line), quoted on one line
-/// (no escapes), or a `>`, `>-`, `|`, `|-` block of lines of one indent. Anything else refuses it.
+/// (no escape but `\"`, `\\`, `\n` and `\t`), or a `>`, `>-`, `|`, `|-` block of lines of one indent. Anything else refuses it.
 pub fn added_front_matter(md: &str) -> Result<(Option<String>, String), String> {
     let bad = || Err(NOT_SAME.to_owned());
     let lines: Vec<&str> = md.split('\n').collect();
@@ -559,6 +559,19 @@ pub fn added_front_matter(md: &str) -> Result<(Option<String>, String), String> 
             _ => match v.chars().next() {
                 Some('"') => match quoted(&v, '"') {
                     Some((inner, "")) if !inner.contains('\\') => inner,
+                    // The escapes JSON and YAML read the same.
+                    Some((inner, ""))
+                        if inner
+                            .replace("\\\\", "")
+                            .split('\\')
+                            .skip(1)
+                            .all(|e| e.starts_with(['"', 'n', 't'])) =>
+                    {
+                        match serde_json::from_str(&v) {
+                            Ok(s) => s,
+                            Err(_) => return bad(),
+                        }
+                    }
                     _ => return bad(),
                 },
                 Some('\'') => match quoted(&v, '\'') {
@@ -1377,6 +1390,10 @@ mod tests {
             "Quoted: yes"
         );
         assert_eq!(
+            ok("---\ndescription: \"Say \\\"hi\\\", a\\\\n b\\nTwo\"\n---\n").1,
+            "Say \"hi\", a\\n b\nTwo"
+        );
+        assert_eq!(
             ok("---\ndescription: d\nmeta:\n  name: inner\n---\n").0,
             None
         );
@@ -1389,6 +1406,7 @@ mod tests {
             "---\nname: {a: b}\ndescription: d\n---\n",
             "---\nname: \"skill-creator\ndescription: d\n---\n",
             "---\ndescription: \"a\\x41\"\n---\n",
+            "---\ndescription: \"a\\u0041\"\n---\n",
             "---\ndescription: >2\n  d\n---\n",
             "---\ndescription: >\n  d\n    more\n---\n",
             "---\ndescription: >\n  d\n\n  e\n---\n",

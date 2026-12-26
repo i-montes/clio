@@ -27,6 +27,8 @@ pub mod mcp_look;
 pub mod mcp_servers;
 pub mod memory;
 pub mod outside;
+pub mod own_claude;
+mod painted;
 pub mod pending;
 pub mod pi;
 pub mod qr;

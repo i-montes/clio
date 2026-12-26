@@ -683,10 +683,11 @@ fn a_pasted_address_finishes_the_sign_in_from_another_device() {
     let kept = || vault::lets(d, "mcp-notes-access", "mcp", "notes.example.com");
 
     start();
-    // One at a time, as always; and an address is for the server whose sign-in waits.
-    let second = p.post(sign, &json!({ "pasted": true }));
-    assert_eq!(second.status, 422);
-    assert!(second.body.contains(r#""kind":"busy""#), "{}", second.body);
+    // Begun again (its page was loaded again), the open one is given up and the new one goes on.
+    start();
+    assert_eq!(told(), notes(false));
+    assert_eq!(p.get(sign)["waits"], true);
+    // An address is for the server whose sign-in waits.
     let other = "/api/parts/mcp/other/login/address";
     assert_eq!(send(other, back("st-0123456789")), 422);
     assert_eq!(send(&paste, back("st-another")), 200);

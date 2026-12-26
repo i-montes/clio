@@ -473,7 +473,7 @@ function mcpAnswer(method: string, path: string, body: Record<string, unknown>):
       ? `that is not the address the browser stopped at (it starts with ${BACK}): nothing was stored`
       : "nothing was pasted: nothing was stored";
     if (given.startsWith(`${BACK}?`)) delete pasting[back];
-    else pasting[back] = { running: false, note: null, url: null, said: null, error, kind: given && "wrong-address" };
+    else pasting[back] = { running: false, waits: false, note: null, url: null, said: null, error, kind: given && "wrong-address" };
     return { said: "recibida: Clio la comprueba ahora" };
   }
   const [, name, verb] = path.match(/^\/api\/parts\/mcp\/([^/]+)(?:\/([a-z]+))?$/) ?? [];
@@ -505,7 +505,7 @@ function mcpAnswer(method: string, path: string, body: Record<string, unknown>):
   if (method === "GET") {
     if (pasting[s.name]) return pasting[s.name];
     ready(s);
-    return { running: false, note: null, url: null, said: `«${s.name}» está activo.`, error: null, kind: null };
+    return { running: false, waits: false, note: null, url: null, said: `«${s.name}» está activo.`, error: null, kind: null };
   }
   if (verb === "login" && s.needs === "key") {
     const id = `key-${s.name}`;
@@ -515,7 +515,7 @@ function mcpAnswer(method: string, path: string, body: Record<string, unknown>):
   if (verb === "login" && body.pasted) {
     const url = `https://${s.hosts}/authorize?client_id=x&state=${"y".repeat(80)}`;
     const note = `Sign in to «${s.name}» at ${s.hosts}: open this address in a browser, and paste in the box the whole address it ends on (it starts with ${BACK}; the page may not load).\n${url}`;
-    pasting[s.name] = { running: true, note, url, said: null, error: null, kind: null };
+    pasting[s.name] = { running: true, waits: true, note, url, said: null, error: null, kind: null };
   }
   if (verb === "remove") {
     mcp.servers.splice(mcp.servers.indexOf(s), 1);
@@ -605,6 +605,8 @@ const fixed: Record<string, unknown> = {
     provider: "mock",
     model: "modelo-de-prueba",
     vault: true,
+    own: { session: true, skills: 12 },
+    own_on: false,
     connectors: [
       {
         name: "prueba",

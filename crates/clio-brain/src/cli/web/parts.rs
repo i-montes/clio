@@ -69,13 +69,19 @@ impl Live {
 }
 
 /// A sign-in the page started: its server, the address to open, and how it ended.
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Login {
+    /// Which one it is: its worker writes in no other.
+    id: Arc<()>,
     name: String,
     note: Option<String>,
     url: Option<String>,
     /// Where the address the person pastes goes, once (`None`: Clio listens, or it went already).
     address: Option<Sender<Option<SecretValue>>>,
+    /// Gives it up; none where Clio listens for the browser, which ends by itself.
+    leave: Option<Sender<Option<SecretValue>>>,
+    /// Closed when its worker ends.
+    over: Option<Receiver<()>>,
     /// What it said, or its failure's kind and words (`mcp_login::from_page`).
     done: Option<Result<String, (String, String)>>,
 }
@@ -538,16 +544,17 @@ fn login_start(live: &Live, d: &Dirs, n: &str, pasted: bool) -> Out {
 pub(crate) const CLAUDE: &str = "model:claude";
 
 /// The sign-in with the person's Claude account (`connect::claude_from_page`), told as a server's
-/// is (`login_state`); its token goes to `keep`, which stores it and says whether the model answers.
+/// is (`login_state`); its token goes to `keep`, which stores it and says whether the model answers
+/// (else the kind and the words, as the sign-in's own).
 pub(crate) fn claude_start(
     live: &Live,
     d: &Dirs,
-    keep: impl FnOnce(&Dirs, SecretValue) -> Result<String, String> + Send + 'static,
+    keep: impl FnOnce(&Dirs, SecretValue) -> Result<String, (String, String)> + Send + 'static,
 ) -> Out {
     let d = d.clone();
     sign_in(live, CLAUDE, true, move |show, answer| {
         let token = connect::claude_from_page(&d, &mut |url| show("", url), answer)?;
-        keep(&d, token).map_err(|e| ("not-answered".to_owned(), e))
+        keep(&d, token)
     })
 }
 
@@ -555,7 +562,8 @@ pub(crate) fn claude_start(
 type Show<'a> = &'a mut dyn FnMut(&str, &str);
 
 /// `work` on a worker as the sign-in of `n`, one at a time; `pasted`: the person brings something
-/// back (`login_address`).
+/// back (`login_address`). A pasted one that is still open is given up for this one, which begins
+/// once it ended: the person closed its page, or loaded it again.
 fn sign_in(
     live: &Live,
     n: &str,
@@ -565,24 +573,39 @@ fn sign_in(
     + 'static,
 ) -> Out {
     let (tx, answer) = channel();
+    let (working, over) = channel::<()>();
+    let id = Arc::new(());
+    let mut before = None;
     {
         let mut l = live.login.lock().unwrap_or_else(PoisonError::into_inner);
-        if l.as_ref().is_some_and(|l| l.done.is_none()) {
-            return (
-                422,
-                json!({ "error": mcp_login::ONE_AT_A_TIME, "kind": "busy" }),
-            );
+        if let Some(open) = l.as_mut().filter(|l| l.done.is_none()) {
+            let Some(leave) = open.leave.take() else {
+                return (
+                    422,
+                    json!({ "error": mcp_login::one_at_a_time(), "kind": "busy" }),
+                );
+            };
+            let _ = leave.send(None);
+            before = open.over.take();
         }
         *l = Some(Login {
+            id: Arc::clone(&id),
             name: n.to_owned(),
-            address: pasted.then_some(tx),
+            address: pasted.then(|| tx.clone()),
+            leave: pasted.then_some(tx),
+            over: Some(over),
             ..Login::default()
         });
     }
     let slot = Arc::clone(&live.login);
     std::thread::spawn(move || {
+        let _working = working;
+        if let Some(before) = before {
+            let _ = before.recv();
+        }
         let set = |f: &dyn Fn(&mut Login)| {
-            if let Some(l) = slot.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            let mut l = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(l) = l.as_mut().filter(|l| Arc::ptr_eq(&l.id, &id)) {
                 f(l);
             }
         };
@@ -625,12 +648,14 @@ pub(crate) fn login_address(live: &Live, n: &str, address: Option<SecretValue>) 
 pub(crate) fn login_state(live: &Live, n: &str) -> Value {
     let l = live.login.lock().unwrap_or_else(PoisonError::into_inner);
     match l.as_ref().filter(|l| l.name == n) {
-        None => json!({ "running": false, "note": null, "url": null, "said": null, "error": null,
-            "kind": null }),
+        None => json!({ "running": false, "waits": false, "note": null, "url": null, "said": null,
+            "error": null, "kind": null }),
         Some(l) => {
             let failed = l.done.as_ref().and_then(|d| d.as_ref().err());
             json!({
                 "running": l.done.is_none(),
+                // For what the person brings back.
+                "waits": l.done.is_none() && l.address.is_some(),
                 "note": l.note,
                 // Only a web address: the page opens it in a tab of its own.
                 "url": l.url.as_deref().filter(|u| u.starts_with("https://") || u.starts_with("http://")),

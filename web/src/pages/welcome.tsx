@@ -7,6 +7,7 @@ import { ConfigSchema, KeySavedSchema, KeysSchema, SaidSchema, type State } from
 import { ClaudeSignIn } from "../components/claude-sign-in";
 import { btn, chip, press } from "../components/design";
 import { Logo } from "../components/logo";
+import { OwnClaude } from "../components/own-claude";
 import { SecretInput } from "../components/secret-input";
 import { Button } from "../components/ui/button";
 import { fill, useT } from "../i18n";
@@ -103,8 +104,16 @@ const WAYS = ["claude", "anthropic-api", "opencode"] as const;
 function ModelStep({ onDone, before }: { onDone: () => void; before: () => Promise<void> }) {
   const w = useT().welcome;
   const [way, setWay] = useState<(typeof WAYS)[number] | null>(null);
+  const { data } = useLive("/api/keys", KeysSchema);
+  const own = data?.own?.session ? data.own : null;
   return (
     <ul className="flex flex-col gap-2.5">
+      {own && (
+        <li className="flex flex-col gap-4">
+          <OwnClaude own={own} before={before} onDone={onDone} />
+          <p className="text-center text-[12.5px] text-muted-foreground">{w.own.other}</p>
+        </li>
+      )}
       {WAYS.map((name) => {
         const open = way === name;
         return (
@@ -156,6 +165,8 @@ export function Welcome({ state, onDone }: { state: State; onDone: () => void })
     await mutate("/api/state");
   }, [lang, said, mutate]);
   const vault = state.setup === "vault";
+  const { data: keys } = useLive("/api/keys", KeysSchema);
+  const closed = !!keys?.own_on && !keys.own?.session;
   return (
     <main className="mx-auto flex min-h-svh w-full max-w-md flex-col gap-7 px-5 pt-[max(2.5rem,14svh)] pb-10">
       <div className="flex items-start justify-between">
@@ -170,7 +181,7 @@ export function Welcome({ state, onDone }: { state: State; onDone: () => void })
       </div>
       <header className="flex flex-col gap-2">
         <h1 className="font-display text-[28px] leading-tight font-semibold tracking-tight">{vault ? w.hello : w.model}</h1>
-        <p className="text-[14.5px] text-muted-foreground">{vault ? w.vault.sub : w.modelSub}</p>
+        <p className="text-[14.5px] text-muted-foreground">{vault ? w.vault.sub : closed ? w.own.closed : w.modelSub}</p>
       </header>
       {vault ? <VaultStep before={before} /> : <ModelStep before={before} onDone={onDone} />}
       {!vault && (

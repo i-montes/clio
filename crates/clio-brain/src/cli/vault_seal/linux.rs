@@ -10,6 +10,11 @@ use super::UNSEAL_FAILED;
 use crate::cli::home::Dirs;
 use crate::cli::{Res, io_err, mkdir_private, set_mode};
 
+/// A file, on Linux.
+pub fn claude_code() -> Option<String> {
+    None
+}
+
 /// Never searched in the `PATH`: whatever came first there would get the passphrase.
 #[cfg(not(test))]
 const SYSTEMD_CREDS: &str = "/usr/bin/systemd-creds";

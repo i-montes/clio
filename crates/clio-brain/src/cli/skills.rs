@@ -778,7 +778,7 @@ pub(crate) fn set_enabled_in(
 
 /// `set_enabled_in` only if `when` holds of its record, read under the lock (`None`: it did not,
 /// and nothing changed).
-fn set_enabled_when(
+pub(super) fn set_enabled_when(
     root: &Path,
     kind: Kind,
     name: &str,
@@ -1143,7 +1143,7 @@ pub(crate) fn found(d: &Dirs, source: &str, names: &[String]) -> Res<Vec<Value>>
 
 /// The judge of the person's `clio` for a skill from outside, and the same filter as the tool
 /// host's (`try_clean`): what it would change is a secret's shape.
-fn outside(d: &Dirs, cfg: &super::home::Config) -> Outside {
+pub(super) fn outside(d: &Dirs, cfg: &super::home::Config) -> Outside {
     let models = clio_brain::memory_link::MemoryLink::model_dirs(&d.home);
     let port: std::sync::Arc<dyn clio_toolhost::MemoryPort> =
         std::sync::Arc::new(super::mcp::judged(
@@ -1167,7 +1167,7 @@ fn outside(d: &Dirs, cfg: &super::home::Config) -> Outside {
 }
 
 /// The judge, and the filter that owns what it needs.
-type Outside = (
+pub(super) type Outside = (
     std::sync::Arc<dyn clio_toolhost::MemoryPort>,
     Box<dyn Fn(&str) -> Option<String>>,
 );
@@ -1822,6 +1822,12 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
             for l in lines(&root) {
                 println!("{l}");
             }
+            for l in super::own_claude::left_out(d) {
+                println!(
+                    "{}",
+                    super::tui::sanitize::line(&tr!("sin añadir: {l}", "not added: {l}"))
+                );
+            }
             println!(
                 "\n{}",
                 pick(
@@ -1836,6 +1842,13 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
         Some("undo") => say(undo(&root, &name()?)),
         Some("add") => add(d, &args[1..]),
         Some("sync") => sync(d, &args[1..]),
+        // From the services timer (S-97), and by hand: what the person's Claude Code has now.
+        Some("claude") => {
+            for l in super::own_claude::take(d)? {
+                println!("{}", super::tui::sanitize::line(&l));
+            }
+            Ok(())
+        }
         Some("remove") => {
             let n = name()?;
             known(&root, &n)?;

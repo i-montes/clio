@@ -206,6 +206,14 @@ table! {
     NoteOnPage: "en la página", "on the page";
     PageFailed: "Para seguir aquí, ejecuta «clio setup».", "To go on here, run `clio setup`.";
 
+    OwnClaudeTitle: "Encontré tu Claude Code con {} skills. ¿Lo uso?", "I found your Claude Code with {} skills. Shall I use it?";
+    OwnClaudeTitleOne: "Encontré tu Claude Code con 1 skill. ¿Lo uso?", "I found your Claude Code with 1 skill. Shall I use it?";
+    OwnClaudeTitleNone: "Encontré tu Claude Code. ¿Lo uso?", "I found your Claude Code. Shall I use it?";
+    OwnClaudeHint: "Con tu misma sesión y tus skills, sin reemplazar ninguna. Allí solo sumo la memoria de Clio, si no la tienes.", "With your same session and your skills, none replaced. I only add Clio's memory there, if you do not have it.";
+    OwnClaudeSkillsHint: "Tus skills también serán de Clio, sin reemplazar ninguna. Allí solo sumo su memoria, si no la tienes.", "Your skills will be Clio's too, none replaced. I only add her memory there, if you do not have it.";
+    OwnClaudeYes: "Sí, usa el mío", "Yes, use mine";
+    OwnClaudeNo: "No, aparte", "No, keep them apart";
+    NoteOwnClaude: "tu Claude Code", "your Claude Code";
     PhoneTitle: "¿Quieres abrir mi página también desde tu celular?", "Do you want to open my page from your phone too?";
     PhoneHint: "Uso Tailscale: una red privada y gratuita entre tus dispositivos. Tu celular podrá abrir la página, y nadie más. Si no tienes cuenta, la creas en un momento.", "I use Tailscale: a free private network between your devices. Your phone will be able to open the page, and nobody else. If you have no account, you make one in a moment.";
     PhoneYes: "Sí, también desde el celular", "Yes, from my phone too";
