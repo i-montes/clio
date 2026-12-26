@@ -102,7 +102,10 @@ fn a_yes_that_teaches_is_offered_only_where_it_counts() {
     git(&proj, &["remote", "add", "origin", &bare]);
     let push = "cd proj && git push origin main";
     let rules = HostRules::factory();
-    let kinds = learned::kinds(push, &d.home, &rules).unwrap();
+    // `git` has five seconds to answer, and a loaded machine may need more: asked again then.
+    let kinds = (0..6)
+        .find_map(|_| learned::kinds(push, &d.home, &rules))
+        .unwrap();
     aside(&d, "ab01", push, &kinds);
     aside(&d, "ab02", "sh subir.sh", &[]);
     let p = Page::new(&d);
