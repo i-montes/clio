@@ -630,7 +630,7 @@ pub fn preprompt(
     presentation: bool,
     language: Option<&str>,
     generated_phrase: bool,
-    first_day: bool,
+    (first_day, greeted): (bool, bool),
 ) -> PrePrompt {
     let models = MemoryLink::model_dirs(&dirs.home);
     let recall: Arc<dyn Recall> =
@@ -658,6 +658,7 @@ pub fn preprompt(
             },
             generated_phrase,
             first_day,
+            greeted,
         },
     )
 }

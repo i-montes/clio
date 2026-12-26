@@ -28,6 +28,7 @@ import { PermissionsPage } from "./pages/state/permissions";
 import { Failed } from "./pages/state/tabs";
 import { UsagePage } from "./pages/state/usage";
 import { Status } from "./pages/status";
+import { Welcome } from "./pages/welcome";
 import { useUi } from "./store/ui";
 
 // The memory's map brings WebGL and its layout: loaded only when it is opened.
@@ -54,14 +55,20 @@ function Shell() {
   const { data, error, mutate } = useClioState();
   const [stopped, setStopped] = useState(false);
   const setLang = useUi((s) => s.setLang);
+  // A new Clio's setup, told as the page opens and on until she answers: a key that was kept and
+  // gave no answer is not its end.
+  const [setup, setSetup] = useState<boolean | null>(null);
+  if (data && setup === null) setSetup(!!data.setup);
   useEffect(() => {
-    if (data) setLang(data.language);
-  }, [data, setLang]);
+    // In the setup the person picks it there.
+    if (data && setup === false) setLang(data.language);
+  }, [data, setup, setLang]);
   if (stopped) return <Closed why="stopped" />;
   const session = !(error instanceof ApiError && error.status === 401);
   const cut = offline(error);
   // Through a cut the page stays, with what is being written in it.
   if (!session || (cut && !data)) return <Closed why={session ? "offline" : "session"} onRetry={() => void mutate()} />;
+  if (setup && data) return <Welcome state={data} onDone={() => setSetup(false)} />;
   const stop = () => {
     api("/api/shutdown", OkSchema, { method: "POST" })
       .catch(() => undefined)

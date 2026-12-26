@@ -348,6 +348,9 @@ pub struct Run<'a> {
     pub changes: Vec<String>,
     /// The binaries were replaced: the rest must run under the new ones.
     pub replaced: bool,
+    /// A new install goes on in Clio's page (`Run::ask_where`): there its passphrase, when this
+    /// machine cannot seal one, and its model are asked.
+    pub page: bool,
     /// What clio-memory's uninstall printed, line by line: said on the terminal once the screens
     /// close (a row has room for one line).
     pub said: Vec<String>,
@@ -364,6 +367,10 @@ impl Run<'_> {
 
     /// Notes `m` as the thing left, unless one that comes first is already noted.
     fn leave(&mut self, m: M) {
+        // The page asks for it next.
+        if self.page && matches!(m, M::LeftVault | M::LeftModel) {
+            return;
+        }
         let rank = |m: M| {
             [M::LeftVault, M::LeftModelAgain, M::LeftModel]
                 .iter()
@@ -390,6 +397,7 @@ impl Run<'_> {
         // What a new install decides for the person, the first conversation tells: the catalog
         // for later, every package server seen (`clio update` does not offer them again).
         if self.opts.new_install {
+            self.page = self.ask_where();
             let mcp = questions::Record {
                 seen: questions::catalog_seen(&self.dirs),
                 ..questions::Record::new("later")
@@ -412,6 +420,23 @@ impl Run<'_> {
             let out = self.sudo_moment();
             self.answers.system = Some(out);
         }
+    }
+
+    /// Where a new install goes on once everything is in place: Clio's page or this terminal. Not
+    /// asked where the page cannot run (it is a service of the person's). The page first, but on a
+    /// machine reached over the network with no tailnet, whose page needs a tunnel.
+    fn ask_where(&mut self) -> bool {
+        if self.sys.find(crate::cli::timer::TOOL).is_none() {
+            return false;
+        }
+        let far = std::env::var_os("SSH_CONNECTION").is_some();
+        let q = Ask::Choice {
+            title: self.t(M::WhereTitle),
+            lines: vec![self.t(M::WhereHint)],
+            options: vec![self.t(M::WherePage), self.t(M::WhereHere)],
+            default: usize::from(far && self.sys.find("tailscale").is_none()),
+        };
+        matches!(self.ui.ask(q), Some(Answer::Choice(0)))
     }
 
     /// `clio update`'s questions: only the pending ones, each judged just before it is asked.
@@ -1266,6 +1291,9 @@ impl Run<'_> {
                 .push(("vault.phrase", questions::Record::new("generated")));
             return Some("yes".into());
         }
+        if self.page {
+            return None;
+        }
         let mut error = None;
         for _ in 0..3 {
             let (title, hint) = if new {
@@ -1461,6 +1489,9 @@ impl Run<'_> {
             return Ok(Out::Done(self.t(M::NoteOpened)));
         }
         let Some(pass) = self.answers.pass.take() else {
+            if self.page {
+                return Ok(Out::Skip(self.t(M::NoteOnPage)));
+            }
             self.leave(M::LeftVault);
             return Ok(Out::Warn(self.t(M::NoteLater)));
         };
@@ -1474,7 +1505,7 @@ impl Run<'_> {
 
     /// Says the connector chosen at the screen (also with its key or sign-in left), or `later`.
     pub(super) fn ask_model(&mut self) -> Option<String> {
-        if self.opts.no_model || !self.vault_coming() || self.connected().is_some() {
+        if self.opts.no_model || self.page || !self.vault_coming() || self.connected().is_some() {
             return None;
         }
         let c = if self.opts.yes {
@@ -1541,12 +1572,19 @@ impl Run<'_> {
         }
         if vault::unlocked(&self.dirs).is_err() {
             self.leave(M::LeftVault);
-            return Ok(Out::Skip(self.t(M::NoteNoVault)));
+            return Ok(Out::Skip(self.t(if self.page {
+                M::NoteOnPage
+            } else {
+                M::NoteNoVault
+            })));
         }
         if let Some(c) = self.connected() {
             return Ok(Out::Done(c.name.into()));
         }
         let Some((c, key)) = self.answers.model.take() else {
+            if self.page {
+                return Ok(Out::Skip(self.t(M::NoteOnPage)));
+            }
             self.leave(M::LeftModel);
             return Ok(Out::Warn(self.t(M::NoteLater)));
         };

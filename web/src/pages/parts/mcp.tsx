@@ -47,7 +47,7 @@ import { fill, useT } from "../../i18n";
 import { idOf } from "../../lib/chat";
 import { useUi } from "../../store/ui";
 import { PendingBody, RowList } from "../approvals";
-import { SecretInput } from "../keys";
+import { SecretInput } from "../../components/secret-input";
 import { Failed, Loading } from "../state/tabs";
 import { Confirm, Empty, Lines, PartsPage, ShowDialog, useAct } from "./common";
 import { Watch } from "./watch";

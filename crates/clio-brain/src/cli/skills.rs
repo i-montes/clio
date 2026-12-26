@@ -2040,7 +2040,7 @@ description: "What Clio can do and cannot do, what the person sees and can do on
             "moving, cancelling or answering an event, and anything with guests, always asks",
             "every 2 hours, on your round, you read their connected mail and calendar (and Notion and the web, for what they asked you to watch)",
             "`round.connectors false` turns the reading off",
-            "(/bypass, /wakes, clio away off, and Ctrl-T for the panel)",
+            "(on the page, Settings and Tools; in the terminal, /bypass, /wakes, clio away off, and Ctrl-T for the panel)",
             "If a save waits for their yes, say so.",
             "go on after a restart, which needs bypass and the judge on",
         ] {
@@ -2090,9 +2090,9 @@ description: "What Clio can do and cannot do, what the person sees and can do on
         .collect();
         assert!(at.is_sorted(), "{at:?}");
         assert!(flat.contains("If they say no, go on with step 3 and skip steps 4 and 5."));
-        // Plan 2026-12-20, fase 2: under bypass the first day asks nothing.
+        // Bypass is on by default on a new install: its first day still asks who the person is.
         assert!(flat.contains(
-            "Under bypass (the line `approvals: bypass on` before their message) ask nothing, and this holds over the line above: do the steps that need no answer from them (6, 7, 8 and 9) in one message, skip the ones that do (1 to 5), and say in one line what you left for later and that they can ask for it any time."
+            "ask them also under bypass (the line `approvals: bypass on` before their message), in plain text, never with ask_person."
         ));
     }
 

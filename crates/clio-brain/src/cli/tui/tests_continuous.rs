@@ -1526,6 +1526,7 @@ fn reopened(first_day: bool, over: Option<bool>) -> PrePrompt {
             language: None,
             generated_phrase: true,
             first_day,
+            greeted: false,
         },
     )
 }

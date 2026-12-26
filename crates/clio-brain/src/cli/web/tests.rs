@@ -518,6 +518,8 @@ fn the_state_tells_how_clio_stands_and_holds_no_key() {
     assert_eq!(v["provider"], cfg.model.provider);
     assert_eq!(v["model"], cfg.model.model);
     assert_eq!(v["vault"], "missing");
+    assert_eq!(v["setup"], "vault", "what a new Clio lacks first");
+    assert_eq!(v["first_day"], false, "no new install");
     assert_eq!(v["waiting"], 1);
     assert!(
         v["tailnet"].is_null(),
