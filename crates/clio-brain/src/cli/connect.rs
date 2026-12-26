@@ -5,10 +5,13 @@
 
 use std::io::{BufRead, Write};
 use std::path::Path;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
 
 use clio_brain::agent::{CommandModel, Model, Msg};
 use clio_brain::connector::{Connector, by_name};
 use clio_brain::pi::launch::Secret;
+use clio_vault::SecretValue;
 use serde_json::Value;
 
 use super::home::{Config, Dirs, lacks_bridge, names_builtin_adapter};
@@ -215,7 +218,7 @@ fn setup_token(claude: &Path, terminal: bool) -> std::process::Command {
         return c;
     }
     let mut c = cmd(script);
-    c.args(clio_core::sys::pty_args(claude, "setup-token"));
+    c.args(clio_core::sys::pty_args(claude, "setup-token", false));
     c
 }
 
@@ -327,6 +330,164 @@ fn sign_in_with(
     print!("\x1b[H\x1b[2J\x1b[3J");
     let _ = std::io::stdout().flush();
     line.filter(|l| !l.trim().is_empty())
+}
+
+/// How long the page's sign-in waits: for the code the person brings from their browser, and for
+/// Claude Code's answer to it.
+const PAGE_WAITS: (Duration, Duration) = (Duration::from_secs(600), Duration::from_secs(60));
+
+/// `claude setup-token` for the page (S-88): the address to sign in at goes to `show`, the code the
+/// person was given there comes through `code` (`None`: they gave it up) and goes to Claude Code's
+/// own prompt, and the token is what it shows then. An error is its kind, for the page's words, and
+/// Clio's own; never the code, the token or anything Claude Code said.
+pub(crate) fn claude_from_page(
+    dirs: &Dirs,
+    show: &mut dyn FnMut(&str),
+    code: &Receiver<Option<SecretValue>>,
+) -> Result<SecretValue, (String, String)> {
+    let claude = super::home::claude_code(dirs).map_err(|e| ("missing".to_owned(), e))?;
+    let prefix = by_name("claude").map_or("", |c| c.key_prefix);
+    // Claude Code's own sign-in, with no terminal: what it says comes through a pipe.
+    #[allow(clippy::disallowed_methods)]
+    let mut cmd = std::process::Command::new("/usr/bin/script");
+    cmd.args(clio_core::sys::pty_args(&claude, "setup-token", true))
+        .env("HOME", super::pi::paths(dirs).home_dir())
+        // The person's browser is where the page is: none opens on this machine.
+        .env("BROWSER", "/bin/false");
+    page_sign_in(cmd, prefix, show, code, PAGE_WAITS)
+}
+
+fn page_sign_in(
+    mut cmd: std::process::Command,
+    prefix: &str,
+    show: &mut dyn FnMut(&str),
+    code: &Receiver<Option<SecretValue>>,
+    (bring, answer): (Duration, Duration),
+) -> Result<SecretValue, (String, String)> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::sync::{Arc, Mutex, PoisonError};
+    let failed = |kind: &str, es: &'static str, en: &'static str| {
+        Err((kind.to_owned(), pick(es, en).to_owned()))
+    };
+    let gone = || {
+        failed(
+            "refused",
+            "Claude Code terminó sin dar acceso: empieza otra vez",
+            "Claude Code ended without giving access: start again",
+        )
+    };
+    let child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else {
+        return gone();
+    };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let reader = child.stdout.take().map(|mut pipe| {
+        let seen = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n @ 1..) = pipe.read(&mut buf) {
+                let mut s = seen.lock().unwrap_or_else(PoisonError::into_inner);
+                // Its spinner paints for as long as the person takes: only what is new counts.
+                if s.len() > 256 * 1024 {
+                    s.fill(0);
+                    s.clear();
+                }
+                s.extend_from_slice(&buf[..n]);
+            }
+            buf.fill(0);
+        })
+    });
+    let mut keys = child.stdin.take();
+    let mut until = Instant::now() + bring;
+    let (mut shown, mut sent) = (false, false);
+    let got = loop {
+        // Asked before what it said is read, so its last words are read whole.
+        let over = !matches!(child.try_wait(), Ok(None));
+        if over {
+            let end = Instant::now() + Duration::from_secs(1);
+            while reader.as_ref().is_some_and(|r| !r.is_finished()) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        {
+            let mut s = seen.lock().unwrap_or_else(PoisonError::into_inner);
+            // Whole only once Claude Code ended (it does, having shown it) or had its time.
+            if sent
+                && (over || Instant::now() >= until)
+                && let Some(t) = token_in(&s, prefix)
+            {
+                break Ok(SecretValue::new(t));
+            }
+            if !shown && let Some(url) = address_in(&s) {
+                show(&url);
+                shown = true;
+            }
+            if sent && s.windows(11).any(|w| w == b"OAuth error") {
+                break failed(
+                    "refused",
+                    "Claude no aceptó ese código: empieza otra vez y cópialo completo",
+                    "Claude did not take that code: start again and copy it whole",
+                );
+            }
+            if let (true, Ok(c)) = (shown && !sent, code.try_recv()) {
+                let Some(c) = c else {
+                    break failed(
+                        "left",
+                        "dejaste el inicio de sesión",
+                        "you left the sign-in",
+                    );
+                };
+                // What was painted before the code answers nothing of it.
+                s.fill(0);
+                s.clear();
+                sent = true;
+                until = Instant::now() + answer;
+                if let Some(k) = keys.as_mut() {
+                    // One line, whatever was pasted; its Enter apart, or it is taken as pasted text.
+                    let typed: String = c.expose().split_whitespace().collect();
+                    let typed = SecretValue::new(typed);
+                    let _ = k
+                        .write_all(typed.expose().as_bytes())
+                        .and_then(|()| k.flush());
+                    drop(s);
+                    std::thread::sleep(Duration::from_millis(300));
+                    let _ = k.write_all(b"\r").and_then(|()| k.flush());
+                }
+            }
+        }
+        if over {
+            break gone();
+        }
+        if Instant::now() >= until {
+            break failed(
+                "timeout",
+                "el inicio de sesión tardó demasiado: empieza otra vez",
+                "the sign-in took too long: start it again",
+            );
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    // `script` ends with its terminal, and Claude Code with it.
+    let _ = child.kill();
+    let _ = child.wait();
+    seen.lock().unwrap_or_else(PoisonError::into_inner).fill(0);
+    got
+}
+
+/// The address `claude setup-token` says to sign in at, whole: something follows it.
+fn address_in(out: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(out);
+    let ends = |c: char| c.is_whitespace() || c.is_control();
+    text.match_indices("https://").find_map(|(at, _)| {
+        let rest = &text[at..];
+        let url = &rest[..rest.find(ends)?];
+        url.contains("/oauth/authorize?").then(|| url.to_owned())
+    })
 }
 
 /// The first token starting with `prefix` in what a terminal was sent: escape sequences and
@@ -715,5 +876,80 @@ mod tests {
             assert_eq!(got.as_deref(), Some("sk-ant-oat01-pasted"));
             assert_eq!(asked, 1);
         }
+    }
+
+    /// A fake Claude Code whose `setup-token` shows an address, reads the code at its prompt and
+    /// answers `after` (shell), as the real one: only on a terminal, painting while it waits.
+    fn fake_prompt(dir: &Path, after: &str) -> std::process::Command {
+        let p = dir.join("claude");
+        let body = format!(
+            "#!/bin/sh\n[ \"$1\" = setup-token ] && [ -t 0 ] && [ -t 1 ] || exit 1\nprintf '\\033[1mBrowser?\\033[0m\\r\\nhttps://claude.com/cai/oauth/authorize?code=true&state={}\\r\\n\\r\\nPaste code here > '\nread -r code\n{after}\n",
+            "s".repeat(300)
+        );
+        std::fs::write(&p, body).unwrap();
+        crate::cli::set_mode(&p, 0o700).unwrap();
+        let mut c = std::process::Command::new("/usr/bin/script");
+        c.args(clio_core::sys::pty_args(&p, "setup-token", true));
+        c
+    }
+
+    const SOON: (Duration, Duration) = (Duration::from_secs(20), Duration::from_secs(20));
+
+    /// The page's sign-in with `cmd`: the person gives `code` once they saw the address.
+    fn from_page(
+        cmd: std::process::Command,
+        code: Option<&str>,
+        waits: (Duration, Duration),
+    ) -> (Vec<String>, Result<String, String>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut urls = Vec::new();
+        let mut show = |u: &str| {
+            urls.push(u.to_owned());
+            tx.send(code.map(|c| SecretValue::new(c.to_owned())))
+                .unwrap();
+        };
+        let got = page_sign_in(cmd, P, &mut show, &rx, waits);
+        let got = got.map(|t| t.expose().to_owned()).map_err(|(kind, said)| {
+            assert!(!said.contains("co-de#x"), "{said}");
+            kind
+        });
+        (urls, got)
+    }
+
+    // S-88: the page's sign-in with a Claude account: the address whole, though it is longer than a
+    // terminal's line, and once; the code to Claude Code's prompt, whatever spaces were pasted
+    // around it; the token it shows, whole.
+    #[test]
+    fn the_page_signs_in_to_claude_with_an_address_and_a_code() {
+        let t = tempfile::tempdir().unwrap();
+        let cmd = fake_prompt(
+            t.path(),
+            "[ \"$code\" = 'co-de#x' ] || exit 1\nprintf 'token:\\r\\nsk-ant-oat01-Tok_'\nsleep 0.5\nprintf 'en-2\\r\\nStore it\\r\\n'",
+        );
+        let (urls, got) = from_page(cmd, Some(" co-de#x\n"), SOON);
+        let want = format!(
+            "https://claude.com/cai/oauth/authorize?code=true&state={}",
+            "s".repeat(300)
+        );
+        assert_eq!(urls, [want]);
+        assert_eq!(got.as_deref(), Ok("sk-ant-oat01-Tok_en-2"));
+    }
+
+    // S-88: every way it can go wrong ends it, with the reason's kind: a code Claude refuses (it
+    // stays at its prompt), one it never answers, a sign-in left, and a Claude Code that ends.
+    #[test]
+    fn a_page_sign_in_that_fails_says_why() {
+        let t = tempfile::tempdir().unwrap();
+        let end = |after: &str, code: Option<&str>, waits| {
+            from_page(fake_prompt(t.path(), after), code, waits)
+                .1
+                .unwrap_err()
+        };
+        let stays = "printf 'OAuth error: Invalid code\\r\\n'; sleep 30";
+        assert_eq!(end(stays, Some("co-de#x"), SOON), "refused");
+        assert_eq!(end("exit 0", Some("co-de#x"), SOON), "refused");
+        assert_eq!(end("sleep 30", None, SOON), "left");
+        let quick = (Duration::from_secs(20), Duration::from_secs(1));
+        assert_eq!(end("sleep 30", Some("co-de#x"), quick), "timeout");
     }
 }

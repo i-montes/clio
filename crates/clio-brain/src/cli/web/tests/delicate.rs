@@ -27,7 +27,7 @@ const READS: [&str; 5] = [
     "/api/voice/write?id=1",
 ];
 
-const WRITES: [&str; 19] = [
+const WRITES: [&str; 21] = [
     "/api/pending/approve",
     "/api/pending/p1/approve",
     "/api/pending/p1/reject",
@@ -46,6 +46,8 @@ const WRITES: [&str; 19] = [
     "/api/voice/here",
     "/api/voice/write",
     "/api/parts/mcp/srv/login/address",
+    "/api/keys/claude/login",
+    "/api/keys/claude/login/address",
     "/api/channels/principal/new",
 ];
 
@@ -301,8 +303,41 @@ fn bypass_is_refused_with_the_judge_off() {
     assert!(pending::bypass_now(&d).is_none());
 }
 
+// The page's sign-in with the person's Claude account starts only with an open vault (its token has
+// where to go), says how it ends by its kind, and a code nobody waits for goes nowhere. What a new
+// Clio lacks is told with her state, in order. (S-88)
+#[test]
+fn the_claude_sign_in_starts_only_where_its_token_can_be_kept() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    with_cfg(&d, 4, true);
+    let p = Page::new(&d);
+    let login = "/api/keys/claude/login";
+    let setup = || p.get("/api/state")["setup"].clone();
+    assert_eq!(setup(), "vault");
+    let none = p.post(login, &json!({}));
+    assert_eq!(none.status, 422, "no vault yet: {}", none.body);
+    assert_eq!(p.get(login)["running"], false);
+    let (_dir, _host) = vault_and_host(t.path(), &d);
+    assert_eq!(setup(), "model", "a vault with no model's key");
+    // No Claude Code here: it starts, and says what is missing.
+    p.ok(login, &json!({"model": ""}));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = loop {
+        let s = p.get(login);
+        if s["running"] == false || std::time::Instant::now() > until {
+            break s;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_eq!(end["kind"], "missing", "{end}");
+    let late = p.post(&format!("{login}/address"), &json!({"address": "co-de#x"}));
+    assert_eq!(late.status, 422, "nothing waits for a code any more");
+    assert!(!late.body.contains("co-de#x"), "{}", late.body);
+}
+
 // A key written in the page goes to the vault and never comes back: not in an answer, not in the
-// log, not in an error. The claude connector is the terminal's; a key that does not start as
+// log, not in an error. The claude connector takes none, it signs in; a key that does not start as
 // the connector's is refused. (S-88)
 #[test]
 fn a_written_key_never_comes_back() {
@@ -327,7 +362,7 @@ fn a_written_key_never_comes_back() {
         &json!({"connector": "claude", "model": "x", "key": key}),
     );
     assert!(
-        claude.body.contains("clio connect claude"),
+        claude.body.contains("sign in with your Claude account"),
         "{}",
         claude.body
     );

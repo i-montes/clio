@@ -2533,12 +2533,61 @@ fn a_fresh_install_asks_only_for_the_model() {
     script(&sys_dir.join("systemctl"), "exit 0");
     script(&sys_dir.join("loginctl"), "exit 0");
     let mut ui = FakeUi {
-        answers: [Answer::Choice(3), Answer::Choice(0)].into(),
+        // Here, in the terminal (asked where the page can run: there is a service manager).
+        answers: [Answer::Choice(1), Answer::Choice(3), Answer::Choice(0)].into(),
         ..FakeUi::default()
     };
     fresh_run(t.path(), jail_sys(&sys_dir, &ok, false), &mut ui)
         .ask_all(&Action::Install.plan(true));
-    assert_eq!(ui.asked, [en(M::ModelTitle), en(M::SudoTitle)]);
+    assert_eq!(
+        ui.asked,
+        [en(M::WhereTitle), en(M::ModelTitle), en(M::SudoTitle)]
+    );
+}
+
+// A new install that goes on in the page asks nothing more but the system's: neither the passphrase
+// this machine cannot keep by itself nor the model, which the page asks for (`web::api::lacks`).
+// Nothing is said to be left, and the first day still waits. A machine that seals makes the vault.
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
+#[test]
+fn a_new_install_that_goes_on_in_the_page_leaves_the_rest_to_it() {
+    use super::questions;
+    let en = |m: M| m.get(Lang::En).to_owned();
+    for seals in [false, true] {
+        let t = tempfile::tempdir().unwrap();
+        if seals {
+            creds_double(t.path());
+        } else {
+            crate::cli::vault_seal::linux::use_double(Path::new("/nonexistent/systemd-creds"));
+        }
+        let sys_dir = t.path().join("sys");
+        std::fs::create_dir_all(&sys_dir).unwrap();
+        script(&sys_dir.join("systemctl"), "exit 0");
+        let mut ui = FakeUi {
+            answers: [Answer::Choice(0)].into(),
+            ..FakeUi::default()
+        };
+        {
+            let mut r = fresh_run(t.path(), fake_sys(&sys_dir), &mut ui);
+            r.ask_all(&[Step::Vault, Step::Model]);
+            assert_eq!(r.answers.pass.is_some(), seals);
+            // Nothing can start a vault here: only the one the page asks for is gone through.
+            if seals {
+                r.answers.pass = None;
+            }
+            r.all(&[Step::Folders, Step::Vault, Step::Model]);
+            assert!(r.page && !r.failed && r.left.is_none());
+        }
+        assert_eq!(ui.asked, [en(M::WhereTitle)], "seals: {seals}");
+        for row in [1, 2] {
+            let on_page = matches!(&ui.rows[&row], St::Skip(n) if *n == en(M::NoteOnPage));
+            assert!(on_page, "seals: {seals}, {:?}", ui.rows);
+        }
+        assert_eq!(
+            questions::load(&dirs(t.path()))["first_day"].answer,
+            "pending"
+        );
+    }
 }
 
 // S-80: a new install's passphrase is generated, sealed to this machine and read back before any

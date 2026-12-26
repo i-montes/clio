@@ -4,7 +4,7 @@ import { flushSync } from "react-dom";
 import useSWR from "swr";
 
 import { events, ideaSent, readMessages, send, startNew, stop, useChannels } from "../api/channels";
-import { ApiError, useLive } from "../api/client";
+import { ApiError, useClioState, useLive } from "../api/client";
 import { MAIN, type Msg } from "../api/contract";
 import { PendingSchema } from "../api/schemas";
 import { AttachedRow, SentFiles, useAttached } from "../components/attach";
@@ -209,6 +209,8 @@ function Conversation({ channel }: { channel: string }) {
   const sending = useRef<Promise<unknown>>(Promise.resolve());
   const poke = useRef(() => {});
   const ready = !!known;
+  // Her first day opens with her own hello, before any message: the first one answers it.
+  const greets = !!useClioState().data?.first_day && channel === MAIN && ready && !known.before;
   const setChannel = useUi((s) => s.setChannel);
 
   // Deleted (a notification of it tapped, or it was open here): the main chat.
@@ -478,7 +480,13 @@ function Conversation({ channel }: { channel: string }) {
                 </button>
               </div>
             )}
-            {data && items.length === 0 && <p className="py-10 text-center text-sm text-muted-foreground">{t.empty}</p>}
+            {greets && (
+              <div className={CLIO}>
+                <span className="sr-only">{t.clio}: </span>
+                {markdown(t.greeting)}
+              </div>
+            )}
+            {data && !greets && items.length === 0 && <p className="py-10 text-center text-sm text-muted-foreground">{t.empty}</p>}
             {items.map((m) => (
               <Fragment key={m.id}>
                 {days.has(m.id) && !!m.ts && (

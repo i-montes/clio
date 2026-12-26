@@ -2362,6 +2362,54 @@ fn says(r: &Path, page: &impl Fn(&str, &str, &Value) -> (u16, Value), words: &st
     assert!(said.contains("away: done"), "{said}");
 }
 
+// S-72: a new install's first conversation happens on the page too. The page greets in Clio's name,
+// so the first message of the main chat carries the request with what that greeting said, once, and
+// asks who they are with bypass on by default; her entry in the memory ends the first day.
+#[test]
+fn the_first_conversation_happens_on_the_page() {
+    use clio_brain::pi::envelope::BYPASS_ON;
+    if !can("first_conversation_on_the_page") {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    let model = json!([{"text": "Mucho gusto."}, {"text": "Listo."}, {"text": "Aquí estoy."}]);
+    let (provider, _vault, _judged) = by_herself(r, &model, |c| {
+        c["jev"]["memory"] = json!(true);
+        c["ui"] = json!({"language": "es"});
+    });
+    let data = r.join("home/.local/share/clio");
+    let answers = data.join("answers.json");
+    let pending = json!({"first_day": {"answer": "pending", "version": "0.0.0"}});
+    std::fs::write(&answers, pending.to_string()).unwrap();
+    let (_server, page) = page(r);
+    let first_day = || page("GET", "/api/state", &json!({})).1["first_day"].clone();
+    assert_eq!(first_day(), true);
+
+    says(r, &page, "soy Ana y hago mapas");
+    says(r, &page, "sigue");
+    let asked = asks(&provider);
+    let (request, greeted) = (
+        "This is your first conversation",
+        "Your page greeted them already",
+    );
+    assert!(
+        asked[0].contains(request) && asked[0].contains(greeted),
+        "{asked:#?}"
+    );
+    assert!(asked[0].contains("in Spanish"), "{asked:#?}");
+    assert!(asked[0].contains(BYPASS_ON) && BYPASS_ON.contains("skill first-day"));
+    assert!(!asked[1].contains(request), "asked once: {asked:#?}");
+    assert_eq!(first_day(), true, "it goes on until her entry");
+
+    let model = clio_brain::memory_link::EmbedModel::none();
+    let link = clio_brain::memory_link::MemoryLink::open_write(&data, &model).unwrap();
+    link.block_add("preferencias", "First day: done.").unwrap();
+    drop(link);
+    says(r, &page, "gracias");
+    assert_eq!(first_day(), false);
+}
+
 // S-72, S-88: the person's message from the page is as a chat that opens: Clio's default turns bypass
 // on in the session it goes to, in time for that same message. Off since a judge's flag (one from
 // before 2026-12-23), nothing is said of it; off for another reason, one line says it is on, once.

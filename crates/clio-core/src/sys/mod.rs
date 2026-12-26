@@ -91,9 +91,10 @@ pub fn session_program() -> Option<&'static Path> {
 
 /// The arguments of `/usr/bin/script` that run `program arg` under a pseudo-terminal of its own,
 /// its record to `/dev/null`: what the program shows comes out on `script`'s standard output. Under
-/// `umask 077`, so what the program creates is born private (S-23).
-pub fn pty_args(program: &Path, arg: &str) -> Vec<std::ffi::OsString> {
-    os::pty_args(program, arg)
+/// `umask 077`, so what the program creates is born private (S-23). `wide`: that terminal has 1000
+/// columns, so a long address the program shows is one line (nobody looks at it).
+pub fn pty_args(program: &Path, arg: &str, wide: bool) -> Vec<std::ffi::OsString> {
+    os::pty_args(program, arg, if wide { "stty cols 1000; " } else { "" })
 }
 
 /// Whether Clio's sockets go in its data folder (`<data>/run`) when there is no

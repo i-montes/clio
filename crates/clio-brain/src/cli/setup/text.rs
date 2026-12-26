@@ -197,6 +197,13 @@ table! {
     UnattendedYes: "Sí", "Yes";
     UnattendedNo: "No", "No";
 
+    WhereTitle: "¿Dónde seguimos?", "Where do we continue?";
+    WhereHint: "Instalo todo aquí. Falta conectar un modelo y conocernos: eso puede ser en mi página.", "I install everything here. Then come a model and getting to know each other: that can be on my page.";
+    WherePage: "En mi página web (también desde el celular)", "On my web page (from your phone too)";
+    WhereHere: "Aquí, en la terminal", "Here, in the terminal";
+    NoteOnPage: "en la página", "on the page";
+    PageFailed: "Para seguir aquí, ejecuta «clio setup».", "To go on here, run `clio setup`.";
+
     ModelTitle: "¿Qué modelo usará Clio?", "Which model will Clio use?";
     ModelHint: "Su clave va directamente al baúl.", "Its key goes straight into the vault.";
     ModelClaude: "Suscripción de Claude (Pro o Max)", "Claude subscription (Pro or Max)";

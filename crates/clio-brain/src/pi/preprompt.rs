@@ -73,11 +73,20 @@ pub const COMPACTED_ASK: &str = "the conversation was just compacted: before you
 pub const PRESENTATION_ASK: &str = "This is your first conversation with this person. If their message is a task, do it first. Then read your skill first-day and follow it, one step per message, at the person's pace. Save what you learn with memory_block_edit as the skill says. If they do not want to go on, save that in «preferencias», then the entry `First day: done.` in exactly those English words, whatever their language, and do not insist. Write all of this in the language of the person's memories and blocks; if there are none, in English.";
 /// What step 8 of `first-day` waits for: said before the language rule, which ends the request.
 const PHRASE_LINE: &str = "the vault's passphrase was generated and not yet seen by the person.";
-/// The presentation request, in the language chosen at the install when there is one, and with
-/// what the vault's passphrase needs said when it was generated for the person.
-fn presentation_ask(language: Option<&str>, generated_phrase: bool) -> String {
+/// What the page's own greeting (an empty main chat on the first day) leaves done of step 1.
+const GREETED_LINE: &str = "Your page greeted them already in your name and asked their name, how to address them and what they do: do not introduce yourself or ask that again; if their message answers it, save it and go on with step 2. They write from your page: name its controls, not the terminal's.";
+/// The presentation request, in the language chosen at the install when there is one, with what the
+/// vault's passphrase needs said when it was generated for the person, and with what the page's
+/// greeting already said.
+fn presentation_ask(language: Option<&str>, generated_phrase: bool, greeted: bool) -> String {
     let default = "if there are none, in English.";
     let mut ask = PRESENTATION_ASK.to_owned();
+    if greeted {
+        ask = ask.replace(
+            "Save what you learn",
+            &format!("{GREETED_LINE} Save what you learn"),
+        );
+    }
     if generated_phrase {
         ask = ask.replace(
             "Write all of this",
@@ -231,6 +240,8 @@ pub struct Settings {
     /// `first-day` skill at each opening, even once the memory knows the person, until the
     /// memory holds its last entry (`FIRST_DAY_DONE`).
     pub first_day: bool,
+    /// The person writes from the page, which greeted them in Clio's name (`GREETED_LINE`).
+    pub greeted: bool,
 }
 
 /// The vault's scrubber as the brain sees it: an error means the text does not leave and is not
@@ -361,6 +372,7 @@ impl PrePrompt {
                 language: None,
                 generated_phrase: false,
                 first_day: false,
+                greeted: false,
             },
         )
     }
@@ -574,7 +586,8 @@ impl PrePrompt {
             Some(COMPACTED_ASK.to_owned())
         } else {
             presenting.then(|| {
-                presentation_ask(self.0.settings.language, self.0.settings.generated_phrase)
+                let s = &self.0.settings;
+                presentation_ask(s.language, s.generated_phrase, s.greeted)
             })
         };
         let review = self
@@ -1071,8 +1084,8 @@ mod tests {
 
     #[test]
     fn the_language_chosen_at_the_install_replaces_english_only_in_the_presentation() {
-        assert_eq!(presentation_ask(None, false), PRESENTATION_ASK);
-        let es = presentation_ask(Some("Spanish"), false);
+        assert_eq!(presentation_ask(None, false, false), PRESENTATION_ASK);
+        let es = presentation_ask(Some("Spanish"), false, false);
         assert!(
             es.contains(
                 "if there are none, in Spanish (the language they chose when they installed Clio)."
@@ -1094,6 +1107,20 @@ mod tests {
             "{}",
             p.text
         );
+    }
+
+    // S-72: on the first day the page greets in Clio's name before the person writes: she does not
+    // introduce herself or ask their name again, and speaks of the page's controls.
+    #[test]
+    fn what_the_page_greeted_with_is_not_said_again() {
+        let ask = presentation_ask(Some("Spanish"), true, true);
+        let (greeted, save) = (
+            ask.find(GREETED_LINE).unwrap(),
+            ask.find(" Save what").unwrap(),
+        );
+        assert!(greeted < save && ask.contains(PHRASE_LINE), "{ask}");
+        assert!(ask.ends_with("installed Clio)."));
+        assert!(!presentation_ask(Some("Spanish"), true, false).contains(GREETED_LINE));
     }
 
     #[test]
@@ -1207,6 +1234,7 @@ mod tests {
                 language: None,
                 generated_phrase: false,
                 first_day: false,
+                greeted: false,
             },
         );
         assert!(!pp.presenting());
@@ -1233,6 +1261,7 @@ mod tests {
                     language: None,
                     generated_phrase: false,
                     first_day,
+                    greeted: false,
                 },
             )
             .first_day_on()
@@ -1338,6 +1367,7 @@ mod tests {
                 language: o.language,
                 generated_phrase: o.generated_phrase,
                 first_day: false,
+                greeted: false,
             },
         );
         Rig {
@@ -1530,6 +1560,7 @@ mod tests {
                 language: None,
                 generated_phrase: false,
                 first_day: false,
+                greeted: false,
             },
         );
         let p = pp.prepare("hola", STAMP);
@@ -1900,6 +1931,7 @@ mod tests {
                 language: None,
                 generated_phrase: false,
                 first_day: false,
+                greeted: false,
             },
         );
         assert_eq!(pre.closing_text(STAMP), None);
