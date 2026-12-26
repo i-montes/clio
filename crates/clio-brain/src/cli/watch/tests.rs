@@ -19,7 +19,7 @@ pub(super) fn home(work: &str) -> (TempDir, Dirs) {
     let d = dirs_in(t.path());
     let mut cfg = Config::default_with(Vec::new());
     cfg.hours.work = work.into();
-    cfg.brief.days = "mon-sun".into();
+    cfg.hours.days = "mon-sun".into();
     fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
     (t, d)
 }

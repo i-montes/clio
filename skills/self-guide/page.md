@@ -111,8 +111,8 @@ they pay nothing more. Below, the caps.
   - «Juez / Judge»: who checks each action, and «Memorias en cada mensaje / Memories with each message».
   - «Ausencia / Away»: «Lo que te espera / What waits for you», and how long you go on alone.
   - «Buenos días / Good morning»: «Hora / Time» and «Días / Days».
-  - «Tu horario / Your hours»: when they are told of what is new at once (factory 08:00-18:00, on
-    the days of the good morning); outside it, only while they are writing with you.
+  - «Tu horario / Your hours»: when they are told of what is new at once (factory 08:00-18:00,
+    Monday to Friday: «Días / Days»); outside it, only while they are writing with you.
   - «Ronda / Round»: «Cada / Every», «Horas de silencio / Quiet hours»,
     «Leer tus apps conectadas / Read your connected apps», and its limits.
   - «Revisor / Reviewer»: a second agent that checks your work.
