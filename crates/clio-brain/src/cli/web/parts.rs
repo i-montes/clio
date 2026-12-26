@@ -4,7 +4,7 @@
 //! to confirm, a skill to add), never a terminal.
 
 use std::collections::HashMap;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use clio_toolhost::catalog::Entry;
@@ -18,7 +18,7 @@ use super::super::skills::{self, Kind};
 use super::super::tui::ask::Part;
 use super::super::tui::sanitize;
 use super::super::{
-    Res, away, mcp_client_file, mcp_login, mcp_servers, now_ms, pending, round, services,
+    Res, away, connect, mcp_client_file, mcp_login, mcp_servers, now_ms, pending, round, services,
     suggestions, tasks, vault, wakes, watch::notion,
 };
 use super::chat;
@@ -525,6 +525,45 @@ pub(crate) fn keep_client(d: &Dirs, file: &SecretValue) -> Out {
 /// it ended. `pasted`: the person's browser is on another device, so it cannot come back to Clio;
 /// the address it stopped at comes through `login_address`.
 fn login_start(live: &Live, d: &Dirs, n: &str, pasted: bool) -> Out {
+    let (d, name) = (d.clone(), n.to_owned());
+    sign_in(live, n, pasted, move |show, answer| {
+        let waited = chat::waiting_on(&d, &name);
+        let done = mcp_login::from_page(&d, &name, show, pasted.then_some(answer));
+        chat::signed(&d, &name, waited);
+        done
+    })
+}
+
+/// The sign-in with the person's Claude account, among the servers' (no server has this name).
+pub(crate) const CLAUDE: &str = "model:claude";
+
+/// The sign-in with the person's Claude account (`connect::claude_from_page`), told as a server's
+/// is (`login_state`); its token goes to `keep`, which stores it and says whether the model answers.
+pub(crate) fn claude_start(
+    live: &Live,
+    d: &Dirs,
+    keep: impl FnOnce(&Dirs, SecretValue) -> Result<String, String> + Send + 'static,
+) -> Out {
+    let d = d.clone();
+    sign_in(live, CLAUDE, true, move |show, answer| {
+        let token = connect::claude_from_page(&d, &mut |url| show("", url), answer)?;
+        keep(&d, token).map_err(|e| ("not-answered".to_owned(), e))
+    })
+}
+
+/// Where a sign-in's address goes (a note, the address).
+type Show<'a> = &'a mut dyn FnMut(&str, &str);
+
+/// `work` on a worker as the sign-in of `n`, one at a time; `pasted`: the person brings something
+/// back (`login_address`).
+fn sign_in(
+    live: &Live,
+    n: &str,
+    pasted: bool,
+    work: impl FnOnce(Show, &Receiver<Option<SecretValue>>) -> Result<String, (String, String)>
+    + Send
+    + 'static,
+) -> Out {
     let (tx, answer) = channel();
     {
         let mut l = live.login.lock().unwrap_or_else(PoisonError::into_inner);
@@ -540,7 +579,7 @@ fn login_start(live: &Live, d: &Dirs, n: &str, pasted: bool) -> Out {
             ..Login::default()
         });
     }
-    let (slot, d, n) = (Arc::clone(&live.login), d.clone(), n.to_owned());
+    let slot = Arc::clone(&live.login);
     std::thread::spawn(move || {
         let set = |f: &dyn Fn(&mut Login)| {
             if let Some(l) = slot.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
@@ -553,9 +592,7 @@ fn login_start(live: &Live, d: &Dirs, n: &str, pasted: bool) -> Out {
                 l.url = Some(url.to_owned());
             });
         };
-        let waited = chat::waiting_on(&d, &n);
-        let done = mcp_login::from_page(&d, &n, &mut show, pasted.then_some(&answer));
-        chat::signed(&d, &n, waited);
+        let done = work(&mut show, &answer);
         set(&|l| l.done = Some(done.clone()));
     });
     (200, json!({ "said": crate::tr!("arrancó", "started") }))
@@ -585,7 +622,7 @@ pub(crate) fn login_address(live: &Live, n: &str, address: Option<SecretValue>) 
 }
 
 /// `error`: Clio's words, for the terminal; the page says its own by `kind` (empty: none known).
-fn login_state(live: &Live, n: &str) -> Value {
+pub(crate) fn login_state(live: &Live, n: &str) -> Value {
     let l = live.login.lock().unwrap_or_else(PoisonError::into_inner);
     match l.as_ref().filter(|l| l.name == n) {
         None => json!({ "running": false, "note": null, "url": null, "said": null, "error": null,

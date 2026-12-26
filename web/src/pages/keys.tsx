@@ -1,9 +1,11 @@
 import { KeyRound, Lock, LockOpen, Plus, RotateCw, ShieldCheck, Trash2, Vault as VaultIcon } from "lucide-react";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type FormEvent, useState } from "react";
 import { useSWRConfig } from "swr";
 
 import { api, useLive } from "../api/client";
 import { KeySavedSchema, type Keys, KeysSchema, SaidSchema, type Vault, VaultSchema } from "../api/schemas";
+import { ClaudeSignIn } from "../components/claude-sign-in";
+import { SecretInput } from "../components/secret-input";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card";
@@ -16,24 +18,6 @@ import { Confirm } from "./parts/common";
 import { Failed, Loading } from "./state/tabs";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
-/** A field that only goes in: never filled from Clio, emptied once sent. */
-export function SecretInput(props: { id: string; label: string; value: string; onChange: (v: string) => void; hint?: ReactNode }) {
-  return (
-    <div className="flex min-w-0 flex-col gap-1.5">
-      <Label htmlFor={props.id}>{props.label}</Label>
-      <Input
-        id={props.id}
-        type="password"
-        autoComplete="off"
-        spellCheck={false}
-        value={props.value}
-        onChange={(e) => props.onChange(e.target.value)}
-      />
-      {props.hint && <p className="text-xs text-muted-foreground">{props.hint}</p>}
-    </div>
-  );
-}
 
 /** Each POST says what it did in a notice; the lists are read again whatever came of it. */
 function usePost() {
@@ -60,7 +44,7 @@ function usePost() {
 function ModelCard({ keys }: { keys: Keys }) {
   const w = useT().delicado.keys;
   const { mutate } = useSWRConfig();
-  const usable = keys.connectors.filter((c) => !c.terminal);
+  const usable = keys.connectors;
   const [name, setName] = useState(
     usable.find((c) => c.provider === keys.provider)?.name ?? usable[0]?.name ?? "",
   );
@@ -124,27 +108,30 @@ function ModelCard({ keys }: { keys: Keys }) {
               ))}
             </Select>
           </div>
-          <div className="sm:col-span-2">
-            <SecretInput
-              id="key-value"
-              label={w.key}
-              value={key}
-              onChange={setKey}
-              hint={
-                <>
-                  {c?.key ? w.keyHas : w.keyNone}
-                  {c?.prefix ? ` · ${fill(w.keyPrefix, { prefix: c.prefix })}` : ""}
-                </>
-              }
-            />
-          </div>
+          {!c?.terminal && (
+            <div className="sm:col-span-2">
+              <SecretInput
+                id="key-value"
+                label={w.key}
+                value={key}
+                onChange={setKey}
+                hint={
+                  <>
+                    {c?.key ? w.keyHas : w.keyNone}
+                    {c?.prefix ? ` · ${fill(w.keyPrefix, { prefix: c.prefix })}` : ""}
+                  </>
+                }
+              />
+            </div>
+          )}
           <div className="flex flex-col gap-2 sm:col-span-2 sm:flex-row sm:items-center sm:justify-between">
-            <p className="text-xs text-muted-foreground">{keys.vault ? w.claude : w.vaultNeeded}</p>
+            <p className="text-xs text-muted-foreground">{keys.vault ? (c?.terminal ? w.claude : "") : w.vaultNeeded}</p>
             <Button type="submit" disabled={busy || !keys.vault || !model || (!key && !c?.key)}>
               <ShieldCheck /> {busy ? w.saving : w.save}
             </Button>
           </div>
         </form>
+        {c?.terminal && keys.vault && <ClaudeSignIn key={model} model={model} />}
       </CardContent>
     </Card>
   );

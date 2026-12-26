@@ -725,6 +725,7 @@ pub(crate) fn run_with<'a>(
         failed: false,
         changes: Vec::new(),
         replaced: false,
+        page: false,
         said: Vec::new(),
     }
 }

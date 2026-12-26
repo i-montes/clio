@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use clio_brain::connector::{self, CONNECTORS};
+use clio_brain::connector::{self, CONNECTORS, Connector};
 use clio_brain::pi::launch::Secret;
 use clio_toolhost::tasks::TaskState;
 use clio_vault::{Scrubber, SecretValue};
@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::super::doctor::{self, Report};
 use super::super::home::{Config, Dirs};
+use super::super::setup::questions;
 use super::super::setup::text::Lang;
 use super::super::tui::{self, sanitize};
 use super::super::ui::Level;
@@ -102,6 +103,21 @@ fn summary(r: &Report) -> Value {
     })
 }
 
+/// What a new Clio still lacks before she can answer anyone, for the page's own setup: her vault,
+/// then a model with its key. `None`: nothing, or a vault that is there and closed, which only its
+/// passphrase opens (Settings → Keys).
+fn lacks(dirs: &Dirs, cfg: &Config) -> Option<&'static str> {
+    let c = connector::by_provider(&cfg.model.provider)?;
+    if std::env::var_os(c.key_env).is_some_and(|v| !v.is_empty()) {
+        return None;
+    }
+    match vault::state(dirs) {
+        vault::State::Missing => Some("vault"),
+        vault::State::Open if !vault::has_model_key(dirs, c) => Some("model"),
+        _ => None,
+    }
+}
+
 /// `GET /api/state`: what Clio is and how she stands. The model by name only: never a key.
 pub(crate) fn state(dirs: &Dirs, doctor: Option<Value>) -> Value {
     let cfg = Config::load(dirs);
@@ -129,6 +145,8 @@ pub(crate) fn state(dirs: &Dirs, doctor: Option<Value>) -> Value {
         "version": env!("CARGO_PKG_VERSION"),
         "language": language.code(),
         "config_error": cfg.as_ref().err(),
+        "setup": cfg.as_ref().ok().and_then(|c| lacks(dirs, c)),
+        "first_day": questions::first_day_pending(dirs),
         "mode": cfg.as_ref().ok().map(|c| c.mode),
         "provider": cfg.as_ref().ok().map(|c| &c.model.provider),
         "model": cfg.as_ref().ok().map(|c| &c.model.model),
@@ -182,7 +200,7 @@ pub(crate) fn delicate(
     let w: Vec<&str> = rest.split('/').collect();
     let routed = matches!(
         (method, w.as_slice()),
-        ("GET", ["keys" | "vault"])
+        ("GET", ["keys" | "vault"] | ["keys", "claude", "login"])
             | (
                 "POST",
                 ["pending", ..]
@@ -190,6 +208,8 @@ pub(crate) fn delicate(
                     | ["grant", "off"]
                     | ["learned", "forget"]
                     | ["keys"]
+                    | ["keys", "claude", "login"]
+                    | ["keys", "claude", "login", "address"]
                     | ["vault", _]
                     | ["parts", "mcp", "client"]
                     | ["parts", "mcp", _, "login", "address"]
@@ -256,6 +276,11 @@ pub(crate) fn delicate(
         ("POST", ["keys"]) => {
             let key = take_secret(&mut v, "key");
             set_model(d, &s, &str_of(&v["connector"]), &str_of(&v["model"]), key)
+        }
+        ("GET", ["keys", "claude", "login"]) => (200, parts::login_state(live, parts::CLAUDE)),
+        ("POST", ["keys", "claude", "login"]) => claude_login(d, live, &str_of(&v["model"])),
+        ("POST", ["keys", "claude", "login", "address"]) => {
+            parts::login_address(live, parts::CLAUDE, take_secret(&mut v, "address"))
         }
         ("GET", ["vault"]) => (200, vault_state(d, &s)),
         ("POST", ["vault", verb]) => vault_act(d, &s, verb, &mut v),
@@ -442,7 +467,8 @@ fn keys(d: &Dirs) -> Value {
                 "provider": c.provider,
                 "prefix": c.key_prefix,
                 "key": vault::has_model_key(d, c),
-                // Its key is a subscription's sign-in: `clio connect claude`, at a terminal.
+                // Its key is a subscription's sign-in: `clio connect claude` at a terminal, or the
+                // page's own (`claude_login`); it is never typed.
                 "terminal": c.name == "claude",
                 "models": models,
                 "chosen": cfg.as_ref().and_then(|x| x.model.last.get(c.provider).cloned())
@@ -466,20 +492,62 @@ fn set_model(d: &Dirs, s: &Scrubber, name: &str, model: &str, key: Option<Secret
         return err(
             400,
             &crate::tr!(
-                "connector: opencode o anthropic-api",
-                "connector: opencode or anthropic-api"
+                "connector: opencode, claude o anthropic-api",
+                "connector: opencode, claude or anthropic-api"
             ),
         );
     };
-    if c.name == "claude" {
+    if c.name == "claude" && key.is_some() {
         return err(
             400,
             &crate::tr!(
-                "el conector claude entra con tu suscripción en una terminal: clio connect claude",
-                "the claude connector signs in with your subscription at a terminal: clio connect claude"
+                "el conector claude no lleva llave: entra con tu cuenta de Claude",
+                "the claude connector takes no key: sign in with your Claude account"
             ),
         );
     }
+    store_model(d, s, c, model, key)
+}
+
+/// `POST /api/keys/claude/login`: the sign-in with the person's Claude account starts, for `model`
+/// (empty: the last one chosen); the page asks how it goes, and brings the code back. Its token
+/// goes where a typed key goes.
+fn claude_login(d: &Dirs, live: &parts::Live, model: &str) -> Out {
+    let Some(c) = connector::by_name("claude") else {
+        return err(404, &crate::tr!("no existe", "not found"));
+    };
+    // Before the person goes to their browser: a token with nowhere to go is a sign-in lost.
+    if let Err(e) = vault::unlocked(d) {
+        return err(422, &e);
+    }
+    let last = Config::load(d)
+        .ok()
+        .and_then(|x| x.model.last.get(c.provider).cloned());
+    let model = Some(model.to_owned())
+        .filter(|m| !m.is_empty())
+        .or(last)
+        .unwrap_or_else(|| c.default_model.to_owned());
+    parts::claude_start(live, d, move |d, token| {
+        let (_, v) = store_model(d, &Scrubber::default(), c, &model, Some(token));
+        match (
+            v["answered"].as_bool(),
+            v["said"].as_str(),
+            v["error"].as_str(),
+        ) {
+            (Some(true), Some(said), _) => Ok(said.to_owned()),
+            (_, said, error) => Err(error.or(said).unwrap_or_default().to_owned()),
+        }
+    })
+}
+
+/// Stores `key` (when there is one) as connector `c`'s, switches to its `model` and tries it.
+fn store_model(
+    d: &Dirs,
+    s: &Scrubber,
+    c: &Connector,
+    model: &str,
+    key: Option<SecretValue>,
+) -> Out {
     let (known, _) = tui::models(d, None, c).unwrap_or_default();
     if !known.iter().any(|k| k == model) {
         return err(

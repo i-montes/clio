@@ -134,13 +134,13 @@ fn lsof_listeners(text: &str, name_prefix: &str) -> Vec<Listener> {
 }
 
 /// BSD `script`: the file, then the command and its arguments, run by a shell that sets `umask 077`.
-pub(super) fn pty_args(program: &Path, arg: &str) -> Vec<std::ffi::OsString> {
+pub(super) fn pty_args(program: &Path, arg: &str, before: &str) -> Vec<std::ffi::OsString> {
     vec![
         "-q".into(),
         "/dev/null".into(),
         "/bin/sh".into(),
         "-c".into(),
-        "umask 077; exec \"$0\" \"$@\"".into(),
+        format!("{before}umask 077; exec \"$0\" \"$@\"").into(),
         program.into(),
         arg.into(),
     ]

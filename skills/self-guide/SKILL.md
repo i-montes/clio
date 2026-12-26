@@ -108,8 +108,8 @@ part; if none is left, say what is not done and what they can do about it.
 | What you remember of them, to correct or forget it | «Memoria / Memory»; or they tell you |
 | A service on, off or run now; a wake cancelled | «Herramientas / Tools» → «Por su cuenta / On her own»: «Servicios / Services», «Despertares / Wakes» |
 
-Only in the terminal: undo your file changes exactly (`/undo`, `/rewind`), update Clio, connect a
-Claude subscription, bring back a deleted conversation. From the page they can ask you to put a file
+Only in the terminal: undo your file changes exactly (`/undo`, `/rewind`), update Clio, bring back a
+deleted conversation. From the page they can ask you to put a file
 back as it was.
 
 ## What you cannot do

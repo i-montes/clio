@@ -1061,11 +1061,15 @@ impl SessionSource for LocalSource {
             &pi.session_id,
             &run_dir,
             (project.as_deref(), &channel),
-            // Only a new session: an old one is the middle of a conversation, but for the first day.
-            self.presentation && (first_day || fresh),
+            // Only a new session: an old one is the middle of a conversation, but for the first day
+            // in a chat (the page opens its session at each message: what the first asked holds).
+            (self.presentation && first_day) || ((self.presentation || self.web) && fresh),
             cfg.ui.language.as_deref(),
             crate::cli::setup::questions::phrase_unseen(d),
-            first_day,
+            (
+                first_day,
+                self.web && first_day && channel == clio_toolhost::channels::MAIN,
+            ),
         );
         pre.set_summaries(cfg.memory.session_summary);
         // A new session of a channel is told which, and gets what waited for it (S-90).
