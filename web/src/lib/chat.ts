@@ -81,13 +81,16 @@ export function ended(r: Events, after: number | null, now = Date.now()): boolea
 }
 
 /** What is drawn past the history once `r` is read. Of a first read, or with some events missing,
- * only a turn still running is drawn from its events. */
+ * only a turn still running is drawn from its events; the page's own messages go with the turns that
+ * took them, also one that began as the server was saying that none runs. */
 export function advance(items: Item[], r: Events, after: number | null): Item[] {
   if (!r.gap && after) return inLine(apply(items, r.events), r.waiting ?? []);
-  const now = r.running ? current(r.events) : [];
+  const now = current(r.events);
   const turn = now.find((e) => e.kind === "turn_start")?.turn;
   const mine = items.filter((m) => m.role === "person" && (m.failed || m.turn === undefined || m.turn === turn));
-  return inLine(apply(mine, now), r.waiting ?? []);
+  const own = (out: Item[]) => out.filter((m) => mine.some((x) => x.id === m.id));
+  const drawn = apply(own(apply(mine, r.events.slice(0, r.events.length - now.length))), now);
+  return inLine(r.running ? drawn : own(drawn), r.waiting ?? []);
 }
 
 /** The messages that wait, after all the rest and as the server has them: one sent from another

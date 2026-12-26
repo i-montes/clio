@@ -164,6 +164,21 @@ test("a turn that ended as the page opened has its answer read; one long over is
   assert.ok(!ended(r(50_000), null, 65_000));
 });
 
+test("the first message of a channel is not left waiting, however its first events come", () => {
+  const start: ChatEvent = { seq: 1, kind: "turn_start", turn: 1, client_ids: ["a"], text: "hola" };
+  const end: ChatEvent = { seq: 2, kind: "turn_end", turn: 1, outcome: "done" };
+  const r = (events: ChatEvent[]): Events => ({ events, gap: false, running: false, queued: 0, waiting: [] });
+  // The turn began while the server was answering that none runs.
+  const begun = advance([mine("a")], r([start]), 0);
+  assert.deepEqual(shown(begun), [["person", "hola", 1, false]]);
+  assert.deepEqual(advance(begun, r([end]), 1), []);
+  // All of it between two looks: the history has it.
+  assert.deepEqual(advance([mine("a")], r([start, end]), 0), []);
+  assert.deepEqual(advance([mine("a")], { ...r([start, end]), gap: true }, 5), []);
+  // One another device sent, of a turn that does not run, is the history's.
+  assert.deepEqual(advance([], r([start]), 0), []);
+});
+
 test("a message stopped in another tab leaves the line; one still on its way to the server stays", () => {
   const none: Events = { events: [], gap: false, running: false, queued: 0, waiting: [] };
   const waits = [{ client_id: "a", text: "hola", at_ms: 1 }];
