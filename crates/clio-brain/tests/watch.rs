@@ -69,8 +69,8 @@ fn run_due_looks_only_in_the_persons_hours_and_with_no_model() {
     let data = r.join("home/.local/share/clio");
     let hours = |work: &str| {
         let mut cfg: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
-        cfg["hours"] = json!({"work": work});
-        cfg["brief"] = json!({"at": "", "days": "mon-sun"});
+        cfg["hours"] = json!({"work": work, "days": "mon-sun"});
+        cfg["brief"] = json!({"at": ""});
         cfg["round"]["every_hours"] = json!(0);
         std::fs::write(&config, cfg.to_string()).unwrap();
     };

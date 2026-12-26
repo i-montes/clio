@@ -4,8 +4,8 @@
 //! - **Start**: a channel with a purpose that nobody has opened gets its first turn, from the page
 //!   at once (`web::chat::tick`) or from `clio services run-due`. Once per channel; one cut before
 //!   she said a word goes on in the same conversation, up to `MAX_TRIES` tries.
-//! - **Further**: a channel the person does not write in gets one turn a day, on the summary's days
-//!   and before it; after `MAX_SILENT` of hers in a row with no word of the person it is paused
+//! - **Further**: a channel the person does not write in gets one turn a day, on the days they work
+//!   (`hours.days`) and before the summary's time; after `MAX_SILENT` of hers in a row with no word of the person it is paused
 //!   until they write, and it waits while something of it needs their yes.
 //! - **Brief**: the good-morning summary in `principal`, once a day, at `brief.at` on `brief.days`
 //!   or as soon as she can in the hours after. What Clio already knows (`facts`) goes counted, as
@@ -216,17 +216,17 @@ fn free(d: &Dirs, key: &str, may: May<'_>) -> bool {
         }
 }
 
-/// The local minute of today's summary, when today has one.
-fn brief_at(d: &Dirs, now: Now) -> Option<i64> {
-    let b = Config::load(d).ok()?.brief;
-    (b.days == "mon-sun" || now.weekday() < 5)
-        .then(|| at_minutes(&b.at))
+/// The local minute of the summary, when today is one of the days `of` gives.
+fn brief_at(d: &Dirs, now: Now, of: fn(&Config) -> &str) -> Option<i64> {
+    let c = Config::load(d).ok()?;
+    (of(&c) == "mon-sun" || now.weekday() < 5)
+        .then(|| at_minutes(&c.brief.at))
         .flatten()
 }
 
 /// Whether it is the time of the day's summary: from its hour to `LATE` after, never the next day.
 fn brief_time(d: &Dirs, now: Now) -> bool {
-    brief_at(d, now).is_some_and(|at| (at..at + LATE).contains(&now.minute()))
+    brief_at(d, now, |c| &c.brief.days).is_some_and(|at| (at..at + LATE).contains(&now.minute()))
 }
 
 /// Whether the day's summary is due now, in the conversation `principal` has.
@@ -265,7 +265,7 @@ fn goes_on(d: &Dirs, c: &Channel, now: Now, may: May<'_>) -> bool {
         ms: chat::said_in(d, &c.key).1,
         ..now
     };
-    brief_at(d, now).is_some_and(|at| (at - BEFORE..at).contains(&now.minute()))
+    brief_at(d, now, |c| &c.hours.days).is_some_and(|at| (at - BEFORE..at).contains(&now.minute()))
         && !o.waits(now)
         && (o.clean || o.tries == 0 || o.day != now.day())
         && given(&all, &c.key, now) < MAX_FURTHER

@@ -241,6 +241,11 @@ fn what_load_would_refuse_or_change_is_refused_and_nothing_is_written() {
             None,
         ),
         (
+            json!({"hours": {"days": "lunes"}}),
+            Some("hours.days"),
+            None,
+        ),
+        (
             json!({"away": {"keeps": [], "max_turns": 3}, "confirm": true}),
             Some("away.keeps"),
             None,

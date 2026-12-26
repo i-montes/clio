@@ -103,7 +103,7 @@ fn state(d: &Dirs, source: &str) -> Res<State> {
 /// day of theirs and within their hours, or they are here (they wrote in a channel a moment ago).
 fn good_moment(d: &Dirs, cfg: &Config, now: i64) -> bool {
     let offset = clio_toolhost::services::local_offset(now);
-    at_work(&cfg.hours.work, &cfg.brief.days, now, offset)
+    at_work(&cfg.hours.work, &cfg.hours.days, now, offset)
         || super::channels::all(d)
             .iter()
             .any(|c| here(web::chat::said_in(d, &c.key).1, now))

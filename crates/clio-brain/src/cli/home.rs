@@ -471,14 +471,14 @@ pub struct BriefCfg {
     pub days: String,
 }
 
-/// The days of the summary: Monday to Friday, or every day.
+/// The days of the summary, and those the person works: Monday to Friday, or every day.
 pub const BRIEF_DAYS: &[&str] = &["mon-fri", "mon-sun"];
 
 fn brief_at() -> String {
     "08:00".into()
 }
 fn brief_days() -> String {
-    BRIEF_DAYS[0].into()
+    BRIEF_DAYS[1].into()
 }
 
 impl BriefCfg {
@@ -505,28 +505,40 @@ impl Default for BriefCfg {
 /// The person's day (`watch`, S-93).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HoursCfg {
-    /// Their working hours, local time (`HH:MM-HH:MM`, may cross midnight), on the days of
-    /// `brief.days`: when what is new is told at once. Empty: any hour of those days.
+    /// Their working hours, local time (`HH:MM-HH:MM`, may cross midnight), on `days`: when what
+    /// is new is told at once. Empty: any hour of those days.
     #[serde(default = "hours_work")]
     pub work: String,
+    /// The days they work, one of `BRIEF_DAYS`: Clio also goes on in her channels only on them.
+    #[serde(default = "hours_days")]
+    pub days: String,
 }
 
 fn hours_work() -> String {
     "08:00-18:00".into()
 }
+fn hours_days() -> String {
+    BRIEF_DAYS[0].into()
+}
 
 impl HoursCfg {
-    /// As `RoundCfg::clamp`: hours that do not read are the default ones.
+    /// As `RoundCfg::clamp`: hours or days that do not read are the default ones.
     fn clamp(&mut self) {
         if !self.work.trim().is_empty() && super::round::quiet_hours(&self.work).is_none() {
             self.work = hours_work();
+        }
+        if !BRIEF_DAYS.contains(&self.days.as_str()) {
+            self.days = hours_days();
         }
     }
 }
 
 impl Default for HoursCfg {
     fn default() -> Self {
-        Self { work: hours_work() }
+        Self {
+            work: hours_work(),
+            days: hours_days(),
+        }
     }
 }
 

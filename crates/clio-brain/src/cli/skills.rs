@@ -2265,7 +2265,7 @@ description: "What Clio can do and cannot do, what the person sees and can do on
         let factory = super::super::home::Config::default_with(vec![]);
         let quiet = factory.round.quiet.replace('-', " to ");
         for said in [
-            format!("factory {}, Monday to Friday", factory.brief.at),
+            format!("factory {}, every day", factory.brief.at),
             format!("factory every {} hours", factory.round.every_hours),
             format!("from {quiet}"),
             format!("factory {})", factory.approvals.grant_hours),

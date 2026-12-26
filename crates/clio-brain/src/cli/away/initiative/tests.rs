@@ -701,13 +701,14 @@ fn the_summary_comes_once_a_day_on_its_days_until_noon() {
     assert!(look(&d, &tool, clock(0, 11, 0)).is_empty());
     assert!(!brief(&d, clock(1, 12, 0), Outcome::Done), "after noon");
     assert!(brief(&d, clock(1, 11, 59), Outcome::Done));
-    assert!(brief(&d, clock(2, 8, 0), Outcome::Done), "Friday");
-    for day in [3, 4] {
+    for day in 2..=5 {
+        assert!(brief(&d, clock(day, 8, 0), Outcome::Done), "every day");
+    }
+    configure(&d, &|c| c.brief.days = "mon-fri".into());
+    assert!(brief(&d, clock(9, 8, 0), Outcome::Done), "Friday");
+    for day in [10, 11] {
         assert!(!brief(&d, clock(day, 8, 0), Outcome::Done), "the weekend");
     }
-    assert!(brief(&d, clock(5, 8, 0), Outcome::Done), "Monday");
-    configure(&d, &|c| c.brief.days = "mon-sun".into());
-    assert!(brief(&d, clock(10, 8, 0), Outcome::Done), "every day");
     configure(&d, &|c| c.brief.at = "18:30".into());
     assert!(!brief(&d, clock(12, 8, 0), Outcome::Done));
     assert!(brief(&d, clock(12, 18, 30), Outcome::Done));
@@ -1052,8 +1053,8 @@ fn further(d: &Dirs, key: &str, now: Now) -> Option<(String, u8)> {
     turn(d, key, &AwayWhy::Further, now, Outcome::Done).1
 }
 
-// S-92: a channel the person does not write in goes on once a day, before the summary and on its
-// days; after 3 turns of hers in a row it is paused, which the summary says once, and a word of the
+// S-92: a channel the person does not write in goes on once a day, before the summary and on the
+// days they work; after 3 turns of hers in a row it is paused, which the summary says once, and a word of the
 // person there brings it back.
 #[test]
 fn a_channel_goes_on_until_three_turns_have_no_answer() {
@@ -1118,6 +1119,10 @@ fn a_channel_goes_on_until_three_turns_have_no_answer() {
     // Written in that same morning, it is the person's.
     word(&d, key, clock(8, 6, 0));
     assert!(further(&d, key, clock(8, 7, 0)).is_none());
+    // The summary comes every day; she goes on in the channels on the days the person works.
+    assert!(further(&d, key, clock(10, 7, 0)).is_none(), "Saturday");
+    configure(&d, &|c| c.hours.days = "mon-sun".into());
+    assert!(further(&d, key, clock(10, 7, 0)).is_some(), "they work");
 }
 
 // S-92: no channel goes on without a summary to come, archived, with no purpose, while it is held or
