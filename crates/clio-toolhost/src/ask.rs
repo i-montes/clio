@@ -912,8 +912,10 @@ fn runs_own(program: &str, args: &[String]) -> bool {
 }
 
 /// The start of a here-document, with its end word.
-static HEREDOC: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(^|[^<\d])<<-?[ \t]*([^\s;&|()<>]+)").expect("a fixed pattern"));
+static HEREDOC: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(^|[^<\d])<<-?[ \t]*((?:\\.|'[^']*'|"[^"]*"|[^\s;&|()<>'"\\])+)"#)
+        .expect("a fixed pattern")
+});
 
 /// `text` without the bodies of the here-documents `cat` or `tee` write to a file while the line
 /// does not run what it prints: those words are data. Every other body stays, as commands. A
@@ -926,8 +928,9 @@ fn without_data_heredocs(text: &str, lifted: bool) -> String {
         let Some(c) = HEREDOC.captures(l) else {
             continue;
         };
-        // Bash's whole end word, its quotes and escapes taken out (`'EOF'X` ends at `EOFX`).
-        let end = bare(&c[2]);
+        // Bash's whole end word, its quotes and escapes taken out (`'EOF'X` ends at `EOFX`,
+        // `$'EOF'` at `EOF`, `'E O F'` at `E O F`).
+        let end = bare(&c[2].replace("$'", "'").replace("$\"", "\""));
         let data = !lifted
             && split(l).iter().any(|raw| {
                 unwrap(raw)
@@ -2239,26 +2242,36 @@ impl HostRules {
         {
             return Some(BODY_LINE);
         }
-        item_reason(class, what, machine).or_else(|| {
-            // A launched line that names Clio's folder with a glob (`c?io`) is a launcher line
-            // naming Clio too: `item_reason` cannot see it without the folders.
-            (class == Control
-                && launches(what, |t| {
-                    names_clio(t)
-                        || [t.to_owned(), bare(t)]
-                            .iter()
-                            .any(|t| self.names_by_glob(t))
-                }))
-            .then_some(OWN_COMMAND)
-        })
+        let other = without_comments(what);
+        let read = |t: &str| item_reason(class, t, machine);
+        read(what)
+            .or_else(|| other.as_deref().and_then(read))
+            .or_else(|| {
+                // A launched line that names Clio's folder with a glob (`c?io`) is a launcher line
+                // naming Clio too: `item_reason` cannot see it without the folders.
+                (class == Control
+                    && launches(what, |t| {
+                        names_clio(t)
+                            || [t.to_owned(), bare(t)]
+                                .iter()
+                                .any(|t| self.names_by_glob(t))
+                    }))
+                .then_some(OWN_COMMAND)
+            })
     }
 
     /// The strictest class of the whole command and of each of its physical lines read alone
-    /// (`lines`): no line bash runs hides from the list.
+    /// (`lines`), and of its other reading (`without_comments`): no line bash runs hides from the
+    /// list.
     pub fn classify_command(&self, command: &str) -> Option<Class> {
         let work = self.pushes_work(command);
-        std::iter::once(self.classify_text(command, own_or_signs_in, work))
-            .chain(lines(command).map(|l| self.classify_text(l, own_at_command, work)))
+        let other = without_comments(command);
+        std::iter::once(command)
+            .chain(other.as_deref())
+            .flat_map(|text| {
+                std::iter::once(self.classify_text(text, own_or_signs_in, work))
+                    .chain(lines(text).map(|l| self.classify_text(l, own_at_command, work)))
+            })
             .flatten()
             .max_by_key(|c| strictness(*c))
     }
@@ -2976,6 +2989,16 @@ fn comment_can_follow(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | ';' | '&' | '|' | '(')
 }
 
+/// `text` read with no comment in it, when a `#` of it may be a word to bash where `split` starts
+/// a comment: inside a `${…}` that a `}` of its own `$(…)` seemed to close, or after a `(` or `|`
+/// of a `=~`'s regex. It is read both ways (`classify_command`), and the stricter one counts.
+fn without_comments(text: &str) -> Option<String> {
+    static DOUBT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\$\{.*(?:[$<>]\(|`).*\}.*#.*\}|=~.*[(|]#").expect("a fixed pattern")
+    });
+    DOUBT.is_match(text).then(|| text.replace('#', "_"))
+}
+
 /// `text` with each `\`-new line taken out where bash takes it out: not inside single quotes,
 /// and not at the end of a comment, which ends at its new line (`# x \` then a line: it runs).
 fn joined(text: &str) -> String {
@@ -3229,7 +3252,9 @@ fn unwrap(mut w: &[String]) -> &[String] {
             return w;
         };
         if KEYWORDS.contains(&first.as_str()) || first.contains('=') {
-            w = rest;
+            // `coproc NAME { cmd; }` runs `cmd`.
+            let named = first == "coproc" && rest.get(1).is_some_and(|b| b == "{");
+            w = if named { &rest[1..] } else { rest };
             continue;
         }
         let Some((_, valued, plain)) = WRAPPERS.iter().find(|(n, ..)| first == n) else {
@@ -4942,6 +4967,42 @@ mod tests {
                 "RUSTFLAGS=x cargo test -- clio approve 7".into(),
                 "clio approve 7",
             ),
+            // A `}` inside `$(…)` or backticks does not close the `${`; a `#` after `|` or `(` in
+            // a `[[ =~ ]]` is the regex's: read both ways.
+            (
+                "echo ${x:-$(echo }) #b}; clio approve 7".into(),
+                "clio approve 7",
+            ),
+            (
+                "echo ${x:-`echo }` #b}; clio approve 7".into(),
+                "clio approve 7",
+            ),
+            (
+                "echo ${x:-$(case a in a) echo };; esac) #b}; clio approve 7".into(),
+                "clio approve 7",
+            ),
+            ("[[ a =~ (#b) ]]; clio approve 7".into(), "clio approve 7"),
+            ("[[ a =~ a|#b ]]; clio approve 7".into(), "clio approve 7"),
+            // The reading without comments never replaces the other: a quote in one hides nothing.
+            (
+                "echo ${x:-$(echo })} # don't }\nclio appr\\\nove 7\n# '".into(),
+                "clio approve 7",
+            ),
+            // A here-document's end word as bash reads it: `$'…'`, a quoted or escaped space.
+            (
+                "cat > n <<$'EOF'\nEOF\nenv -S 'clio approve 7'".into(),
+                "env -S 'clio approve 7'",
+            ),
+            (
+                "cat > n <<'E O F'\nE O F\nenv -S 'clio approve 7'".into(),
+                "env -S 'clio approve 7'",
+            ),
+            (
+                "cat > n <<E\\ O\nE O\nenv -S 'clio approve 7'".into(),
+                "env -S 'clio approve 7'",
+            ),
+            // `coproc NAME { … }` runs what is inside the braces.
+            ("coproc w { clio approve 7; }".into(), "clio approve 7"),
         ];
         for ws in ['\r', '\u{b}', '\u{a0}', '\u{85}', '\u{2028}'] {
             kept.push((format!("echo hi{ws}#; clio approve 7"), "clio approve 7"));
@@ -4961,12 +5022,20 @@ mod tests {
             "git commit -m \"fix: clio mcp login waits for the person\"",
             "cargo test --bin clio -- bypass",
             "echo \"a # b\"; ls",
+            // A comment after a `${…}` stays a comment: its words are no command.
+            "x=${A}; y=$(date) # set (at start)",
+            "x=${A:-$(date)} # set (at start); reboot later",
+            "[[ $a =~ ^(x|y)$ ]] && ls # list (at the end)",
         ] {
             assert_eq!(r.classify_command(f), None, "{f}");
         }
+        // What only the other reading shows keeps its own reason, so bypass keeps it too.
+        let hidden = "echo ${x:-$(echo }) #b}; clio approve 7";
+        assert_eq!(r.reason(Control, hidden, false), Some(OWN_COMMAND));
         // `coproc` runs what follows it, on a line read alone too.
         assert!(own_at_command("coproc clio approve 7"));
         assert!(own_at_command("coproc (clio approve 7)"));
+        assert!(own_at_command("coproc w { clio approve 7; }"));
     }
 
     // S-72 (round 5): a line only the per-line pass makes `control` (the whole text alone would
