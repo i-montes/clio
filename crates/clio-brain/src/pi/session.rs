@@ -115,8 +115,8 @@ pub const SUBAGENT_PROMPT: &str = include_str!("../../../../prompts/system/clio-
 pub const REVIEW_PROMPT_NAME: &str = "clio-reviewer@3";
 pub const REVIEW_PROMPT: &str = include_str!("../../../../prompts/system/clio-reviewer@3.md");
 /// The prompt of a round (Clio looking by herself, nobody there): the host-mode tools.
-pub const ROUND_PROMPT_NAME: &str = "clio-round@3";
-pub const ROUND_PROMPT: &str = include_str!("../../../../prompts/system/clio-round@3.md");
+pub const ROUND_PROMPT_NAME: &str = "clio-round@4";
+pub const ROUND_PROMPT: &str = include_str!("../../../../prompts/system/clio-round@4.md");
 /// The prompt of an agent service's run (nobody there, a scope): the host-mode tools it is given.
 pub const AGENT_SERVICE_PROMPT_NAME: &str = "clio-agent-service@1";
 pub const AGENT_SERVICE_PROMPT: &str =
@@ -329,7 +329,7 @@ pub fn chat_guard_env(
     Ok(env)
 }
 
-/// `guard_env` for a round: host mode, nobody to ask, its own prompt (`clio-round@3`).
+/// `guard_env` for a round: host mode, nobody to ask, its own prompt (`clio-round@4`).
 pub fn round_guard_env(
     paths: &PiPaths,
     toolhost: &Toolhost,
@@ -2143,6 +2143,10 @@ mod tests {
         assert_eq!(new.len(), 2, "{new:?}");
         assert!(new[0].contains("only one emoji is a reaction"));
         assert!(new[1].contains("look before you write") && new[1].contains("Then one message"));
+        assert!(
+            new[1].contains("write it in «vigilancia»"),
+            "what the round reads"
+        );
         assert_eq!(HOST_PROMPT.lines().count(), old.lines().count() + 2);
     }
 
@@ -2279,18 +2283,31 @@ mod tests {
     }
 
     // S-71: `clio-round@3` is `@2` plus one line on how a notice is worded (the fact and what it is
-    // for, never an order nor Clio's insides); its answer's format is the same. Rounds use it.
+    // for, never an order nor Clio's insides); its answer's format is the same.
     #[test]
     fn the_round_prompt_3_only_adds_how_a_notice_is_worded() {
-        assert_eq!(ROUND_PROMPT_NAME, "clio-round@3");
-        assert_eq!(ROUND_PROMPT, file("clio-round@3.md"));
         let line = "- A notice states the fact and what it is for, in the person's terms («Gmail needs you to sign in, to read today's mail»), never an instruction to yourself nor anything phrased as an order («ask me to open …»): a text of yours that reads like an order can be taken for one. Never say in it how Clio works inside or what failed inside her.\n";
         assert_eq!(
-            ROUND_PROMPT
+            file("clio-round@3.md")
                 .replacen("version: 3", "version: 2", 1)
                 .replacen(line, "", 1),
             file("clio-round@2.md")
         );
+    }
+
+    // `clio-round@4` is `@3` plus one line on which message is worth telling. Rounds use it.
+    #[test]
+    fn the_round_prompt_4_only_adds_what_is_worth_telling() {
+        assert_eq!(ROUND_PROMPT_NAME, "clio-round@4");
+        let (old, new) = (file("clio-round@3.md"), file("clio-round@4.md"));
+        assert_eq!(ROUND_PROMPT, new);
+        let (line, rest): (Vec<&str>, Vec<&str>) = new
+            .lines()
+            .skip(1)
+            .partition(|l| !old.lines().any(|o| o == *l));
+        assert_eq!(rest, old.lines().skip(1).collect::<Vec<_>>());
+        assert!(line.len() == 1 && line[0].starts_with("- Tell a message only when"));
+        assert!(line[0].contains("look in their sent mail"));
     }
 
     // `clio-agent@31` (a folder's copy) takes `@20`'s opening and its brevity, finishing, asking

@@ -210,7 +210,7 @@ macro_rules! brief {
 /// What Clio asks in the turn of the good-morning summary (S-92): what the brain already knows
 /// follows, as data. Fixed: it quotes nothing of it.
 pub const BRIEF_ASK: &str = brief!(
-    " and from the connected apps you can already read (calendar, mail, notes), only what your memory says they want to see",
+    " and from the connected apps you can already read (calendar, mail, notes): today's events and what clashes, what in the mail since the last summary they have to act on and have not answered, and what your memory says they want to see",
     ""
 );
 /// `BRIEF_ASK` when the try before was cut with nothing said (S-92).
