@@ -16,7 +16,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { useLocation, useNavigate } from "react-router";
+import { useLocation, useNavigate, useParams } from "react-router";
 import useSWR, { useSWRConfig } from "swr";
 
 import { send } from "../../api/channels";
@@ -58,6 +58,37 @@ const at = (name: string) => `${LIST}/${encodeURIComponent(name)}`;
 
 /** The page is open on another device than Clio's, where a sign-in cannot come back to her. */
 const AWAY = !["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
+
+/** Where Clio's redirect page (clio.imontes.dev) sends the browser on after a sign-in of `name`: `SignInBack`. */
+const backTo = (name: string) => `${location.origin}/parts/back/${encodeURIComponent(name)}`;
+
+/**
+ * The tab a sign-in comes back to on another device than Clio's: the address Clio's redirect page
+ * left after the `#` goes to the sign-in that waits, which checks it, and the connections open.
+ */
+export function SignInBack() {
+  const { name = "" } = useParams();
+  const navigate = useNavigate();
+  const { mutate } = useSWRConfig();
+  const sent = useRef(false);
+  const arrive = useEffectEvent(async (address: string) => {
+    await api(`${at(name)}/login/address`, SaidSchema, { method: "POST", body: { address } }).catch(() => {});
+    void mutate(LIST);
+    void navigate("/parts", { replace: true });
+  });
+  useEffect(() => {
+    if (sent.current) return;
+    sent.current = true;
+    let address = "";
+    try {
+      address = decodeURIComponent(location.hash.slice(1));
+    } catch {
+      // Not one of the redirect page's: nothing to give.
+    }
+    void arrive(address);
+  }, []);
+  return <Loading />;
+}
 
 /** Its tools were never confirmed, or one changed since. */
 const toReview = (s: McpServer) =>
@@ -217,7 +248,7 @@ function SignIn({
             </Button>
             {AWAY ? (
               <form onSubmit={send} className="flex flex-col gap-3">
-                <p>{t.mcp.signInPaste}</p>
+                <p>{data.url.includes("redirect_uri=http%3A") ? t.mcp.signInPaste : t.mcp.signInBack}</p>
                 <SecretInput
                   id="signin-address"
                   label={t.mcp.signInAddress}
@@ -681,7 +712,7 @@ export function McpPage() {
       if (s?.needs) {
         if (tried || s.needs === "chat") return null;
         const login = `${at(name)}/login`;
-        const init = { method: "POST", body: { pasted: AWAY } };
+        const init = { method: "POST", body: { pasted: AWAY, back: backTo(name) } };
         const r = await api(login, McpLoginSchema, init);
         // How the last one ended is not this one's.
         void mutate(login, undefined);

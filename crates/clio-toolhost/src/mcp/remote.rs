@@ -244,6 +244,29 @@ pub fn apply_profile(
     Ok(())
 }
 
+/// Clio's own client of a family, for who has none of their own: its secret is only at `token`,
+/// Clio's own page, which adds it to what Clio sends there and passes on the family's answer,
+/// keeping nothing. The code comes back to `redirect`, on the same page, which sends the browser on
+/// to the person's Clio.
+#[derive(Clone, Copy)]
+pub struct Shared {
+    pub id: &'static str,
+    pub redirect: &'static str,
+    pub token: &'static str,
+}
+
+/// Google's (its page: `clio.imontes.dev`).
+const GOOGLE: Shared = Shared {
+    id: "350243355139-qdi4mf5biv1vmrv2jjuq1qijdknsv2kt.apps.googleusercontent.com",
+    redirect: "https://clio.imontes.dev/google/callback",
+    token: "https://clio.imontes.dev/google/token",
+};
+
+/// Clio's own client of `family`, if she has one.
+pub fn shared(family: &str) -> Option<Shared> {
+    (family == "google").then_some(GOOGLE)
+}
+
 /// The vault's name of a family's client (Google's): kept once, used by every member.
 pub fn family_client_name(family: &str) -> String {
     format!("mcp-family-{family}-client")
@@ -739,6 +762,13 @@ pub fn rows(m: &Manifest, look: &Value) -> Vec<String> {
                 s if s.is_empty() => "scopes it asks for: none named".into(),
                 s => format!("scopes it asks for: {s}"),
             });
+            let family = r.family.as_ref().filter(|_| r.client_id.is_none());
+            if let Some(s) = family.and_then(|f| shared(&f.name)) {
+                rows.push(format!(
+                    "unless you gave Clio a client of your own, the sign-in's code and tokens pass through {}, Clio's page, which keeps none of them",
+                    s.token.split('/').nth(2).unwrap_or_default()
+                ));
+            }
             if let Some(id) = &r.client_id {
                 rows.push(format!(
                     "your own client: {id}, its redirect http://127.0.0.1:{}/callback (its secret, if it has one, is asked when you sign in)",

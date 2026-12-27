@@ -310,8 +310,8 @@ fn mcp_list(d: &Dirs) -> Value {
         })
         .collect();
     let waiting = proposed(d);
-    // Their client is there: a Google server connects as any that signs in.
-    let client = mcp_client_file::kept(d, "google");
+    // Their client is there, or Clio's own: a Google server connects as any that signs in.
+    let client = mcp_client_file::shared("google").is_some() || mcp_client_file::kept(d, "google");
     let catalog: Vec<Value> = entries
         .iter()
         .map(|e| {
@@ -401,7 +401,7 @@ fn mcp_act(live: &Live, d: &Dirs, n: &str, verb: &str, body: &Value) -> Out {
         }
         "logout" => said(mcp_login::logout(d, n)),
         "watch" => watch_act(live, d, n, body),
-        "login" => ask_key(d, n).unwrap_or_else(|| login_start(live, d, n, body["pasted"] == true)),
+        "login" => ask_key(d, n).unwrap_or_else(|| login_start(live, d, n, body)),
         _ => not_found(),
     }
 }
@@ -529,12 +529,16 @@ pub(crate) fn keep_client(d: &Dirs, file: &SecretValue) -> Out {
 
 /// A sign-in starts on a worker; the page asks `GET .../login` for the address to open and how
 /// it ended. `pasted`: the person's browser is on another device, so it cannot come back to Clio;
-/// the address it stopped at comes through `login_address`.
-fn login_start(live: &Live, d: &Dirs, n: &str, pasted: bool) -> Out {
+/// the address it stopped at comes through `login_address`, from the person or from the page's own
+/// `back`, where Clio's redirect page sends the browser on.
+fn login_start(live: &Live, d: &Dirs, n: &str, body: &Value) -> Out {
+    let pasted = body["pasted"] == true;
+    let back = body["back"].as_str().filter(|b| b.len() <= 512);
+    let back = back.map(str::to_owned);
     let (d, name) = (d.clone(), n.to_owned());
     sign_in(live, n, pasted, move |show, answer| {
         let waited = chat::waiting_on(&d, &name);
-        let done = mcp_login::from_page(&d, &name, show, pasted.then_some(answer));
+        let done = mcp_login::from_page(&d, &name, show, pasted.then_some(answer), back);
         chat::signed(&d, &name, waited);
         done
     })

@@ -93,11 +93,14 @@ sign-in by herself.
 ## Google (Gmail, Drive, Calendar, Docs, Sheets, Slides, Chat)
 
 Google's servers are in the catalog as one family: `gmail`, `google-drive`, `google-calendar`,
-`google-docs`, `google-sheets`, `google-slides`, `google-chat`. Google registers no client for
-Clio: each person has their own, in their own Google Cloud project. While none is kept, a Google
-sign-in is refused, and so is a proposal without `client_file`: Google would have nothing to sign in
-to. Look first whether you have Clio Browser: only with it do you make the client for them, and then
-all they do is click «Allow» in Google. Never promise that without it.
+`google-docs`, `google-sheets`, `google-slides`, `google-chat`. Clio signs in with her own Google
+client: propose each server with `catalog`, `profile` and `account` (below), without `client_file`,
+and all the person does is click «Allow» in Google. Say nothing of clients or projects.
+
+The rest of this section is only for who wants a client of their own, in their own Google Cloud
+project (they say so, their admin asks for it, or Clio answers that a client is missing). Look first
+whether you have Clio Browser: only with it do you make the client for them, and then all they do is
+click «Allow» in Google. Never promise that without it.
 
 Without it, the person gets the file and adds it on Clio's page, once. Your first line says what is
 left and that it is only this once, not that it cannot be done; then only these steps, with the link:
@@ -146,8 +149,7 @@ The person may need to do one thing you cannot, and you say so in one line and g
   them.
 - A phone check or a new sign-in Google asks for: only they can.
 - A Workspace whose admin blocks unverified apps or the API: their admin must allow the client.
-- «Google hasn't verified this app» at sign-in: it is their own client; «Advanced», then «Go to
-  clio».
+- «Google hasn't verified this app» at sign-in: «Advanced», then «Go to clio».
 
 ## Choosing the package
 
