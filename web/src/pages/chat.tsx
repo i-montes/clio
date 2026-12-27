@@ -230,7 +230,8 @@ function Conversation({ channel }: { channel: string }) {
   const poke = useRef(() => {});
   const ready = !!known;
   // Her first day opens with her own hello, before any message: the first one answers it.
-  const greets = !!useClioState().data?.first_day && channel === MAIN && ready && !known.before;
+  const firstDay = !!useClioState().data?.first_day && channel === MAIN;
+  const greets = firstDay && ready && !known.before;
   const setChannel = useUi((s) => s.setChannel);
 
   // Deleted (a notification of it tapped, or it was open here): the main chat.
@@ -526,7 +527,7 @@ function Conversation({ channel }: { channel: string }) {
                 <Line m={m} channel={channel} color={color} fresh={said.some((s) => s.id === m.id)} />
               </Fragment>
             ))}
-            {running && <Working {...now} />}
+            {running && <Working {...now} first={now.first || firstDay} />}
           </div>
         </div>
       </div>

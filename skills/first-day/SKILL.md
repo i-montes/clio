@@ -20,6 +20,8 @@ propose here is done with no box, so propose only what they just said yes to.
    needs them, that you never send mail without their yes, and that they can say no. Once they say
    yes, propose them, write one short line («Connect it here and I look at your mail») and stop:
    the next step waits until they signed in. If they say no, skip steps 3 and 4.
+   When their mail, calendar or files are connected already (mcp_tools lists them), offer nothing
+   and say nothing of it: do step 3 now, in this same turn.
 3. **A first look.** As soon as they signed in, in that same turn, before you write anything: read,
    as your instructions say for accounts just connected. First the lists (mail received and sent,
    the calendar, the files changed lately), then whole the three to six that seem to matter. Use

@@ -2104,6 +2104,8 @@ description: "What Clio can do and cannot do, what the person sees and can do on
         assert!(at.is_sorted(), "{at:?}");
         assert!(flat.contains("If they say no, skip steps 3 and 4."));
         assert!(flat.contains("having read their mail, that waits for their yes"));
+        // Connected before the first message (from Tools): nothing to offer, she looks at once.
+        assert!(flat.contains("connected already (mcp_tools lists them), offer nothing"));
         // One useful message once they signed in, and no list of theirs to fill in.
         assert!(flat.contains("Never ask them what to watch"));
         // Bypass is on by default on a new install: its first day still asks who the person is.
