@@ -163,8 +163,9 @@ function Working({ apps, first }: Reading) {
     <div role="status" className={cn(CLIO, "flex items-center gap-2 leading-relaxed text-ink2")}>
       {things ? fill(first ? t.apps.knowing : t.apps.reading, { things }) : t.thinking}
       <span className="flex gap-1 pt-1" aria-hidden="true">
-        {["", "[animation-delay:160ms]", "[animation-delay:320ms]"].map((d) => (
-          <i key={d} className={cn("size-[5px] rounded-full bg-current opacity-50 motion-safe:animate-dot", d)} />
+        {/* A delay in a class would lose to `animate-dot`, whose `animation` sets it to 0. */}
+        {[0, 400, 800].map((d) => (
+          <i key={d} style={{ animationDelay: `${d}ms` }} className="size-[5px] rounded-full bg-current opacity-50 motion-safe:animate-dot" />
         ))}
       </span>
     </div>
