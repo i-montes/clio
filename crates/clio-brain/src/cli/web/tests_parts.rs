@@ -652,7 +652,6 @@ fn a_pasted_address_finishes_the_sign_in_from_another_device() {
         super::chat::ended(d, "principal", t, &away::Outcome::Done);
         Some((names, mcp_login::is_on(d, "notes")))
     };
-    let notes = |on: bool| Some((vec!["notes".to_owned()], on));
     let sign = "/api/parts/mcp/notes/login";
     let paste = format!("{sign}/address");
     let said = RefCell::new(String::new());
@@ -685,7 +684,7 @@ fn a_pasted_address_finishes_the_sign_in_from_another_device() {
     start();
     // Begun again (its page was loaded again), the open one is given up and the new one goes on.
     start();
-    assert_eq!(told(), notes(false));
+    assert_eq!(told(), None, "its button is still in the chat");
     assert_eq!(p.get(sign)["waits"], true);
     // An address is for the server whose sign-in waits.
     let other = "/api/parts/mcp/other/login/address";
@@ -697,14 +696,14 @@ fn a_pasted_address_finishes_the_sign_in_from_another_device() {
         "{s}"
     );
     assert_eq!(s["kind"], "wrong-address");
-    assert_eq!(told(), notes(false));
+    assert_eq!(told(), None);
     assert_eq!(send(&paste, back("st-0123456789")), 422, "it ended");
     start();
     assert_eq!(send(&paste, Value::Null), 200);
     let s = ended();
     assert!(s["error"].to_string().contains("nothing was pasted"), "{s}");
     assert_eq!(s["kind"], "", "none the page has words for");
-    assert_eq!(told(), notes(false));
+    assert_eq!(told(), None);
     assert_eq!(kept(), Ok(false));
     assert_eq!(*given.lock().unwrap(), "", "no code was redeemed");
 
@@ -714,7 +713,8 @@ fn a_pasted_address_finishes_the_sign_in_from_another_device() {
     assert!(s["said"].to_string().contains("signed in"), "{s}");
     assert_eq!(s["kind"], Value::Null);
     // Off still: these canned words list no tools of it.
-    assert_eq!((told(), told()), (notes(false), None));
+    assert_eq!(told(), Some((vec!["notes".to_owned()], false)));
+    assert_eq!(told(), None);
     assert_eq!(kept(), Ok(true));
     assert!(given.lock().unwrap().contains(code));
     assert!(!holds_part(&said.borrow(), code));

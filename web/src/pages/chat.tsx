@@ -100,7 +100,7 @@ const Line = memo(function Line({ m, channel, color, fresh }: { m: Item; channel
         {m.text}
       </p>
     );
-  if (m.sign_in) return <SignInCard name={m.sign_in} />;
+  if (m.sign_in) return <SignInCard name={m.sign_in} channel={channel} />;
   if (m.role === "card") return m.card ? <Card id={m.card.pending_id} /> : null;
   if (m.role === "person") {
     const { text, files } = filesOf(m.text ?? "");

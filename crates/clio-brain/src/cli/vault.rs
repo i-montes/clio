@@ -1643,7 +1643,7 @@ mod tests {
     }
 
     // The first conversation tells the person to keep a passphrase Clio generated and they have
-    // not seen (step 8 of `first-day`), and only that one.
+    // not seen (step 7 of `first-day`), and only that one.
     #[test]
     fn the_phrase_is_unseen_only_when_generated_and_not_shown_by_recovery() {
         use super::super::setup::questions::{Record, note, phrase_unseen};

@@ -399,6 +399,7 @@ fn oauth(
     stored.map_err(|e| {
         format!("the vault did not keep what the sign-in gave ({e}): sign in again")
     })?;
+    super::round::first_look(d, super::now_ms());
     // Best effort: if it fails, the expiry kept is the last token's, so a start may renew early
     // or be refused once and renew; `turn_on` below needs the same state and fails as well.
     let _ = super::mcp_look::credential_changed(&root(d), name, tokens["expires_in"].as_u64());
@@ -459,6 +460,13 @@ fn with_shared(d: &Dirs, mf: &Manifest) -> Res<Option<(remote::Shared, Value)>> 
         hosts.push(json!(host(s.token).ok_or(NOT_APPROVED)?));
     }
     Ok(Some((s, o)))
+}
+
+/// Whether the sign-in of server `name` comes back by Clio's own redirect page, so to the page of
+/// hers it began in, wherever the browser is.
+pub fn returns(d: &Dirs, name: &str) -> bool {
+    m::current_manifest(&root(d), name)
+        .is_some_and(|mf| with_shared(d, &mf).is_ok_and(|s| s.is_some()))
 }
 
 /// The client server `name` signs in with: its own kept registration, else its family's (the one
@@ -1142,7 +1150,7 @@ pub fn signed_words(names: &[impl AsRef<str>]) -> String {
         one => (one.concat(), "is", "its"),
     };
     format!(
-        "{who} {are} signed in and on: the person approved it, and mcp_tools lists {its} tools. Go on with the person's request."
+        "{who} {are} signed in and on: the person approved it, and mcp_tools lists {its} tools. Go on with the person's request now; if {who} {are} their mail, calendar or files, with your first look at them."
     )
 }
 
@@ -3804,6 +3812,13 @@ mod tests {
             "{notes:?}"
         );
         assert_eq!(chat.sign_ins_due(), ["notion"]);
+        // In the page's turn its button says what is left: no other turn of Clio's tells of it.
+        for (name, button) in [("linear", true), ("sentry", false)] {
+            chat.turn_began(&format!("connect {name}"));
+            set_aside(name);
+            assert_eq!(crate::cli::away::act(e.d(), chat.as_ref(), button), !button);
+            assert_eq!(chat.sign_ins_due(), [name]);
+        }
         // A key the person typed in their message is not taken: its own box asks for it.
         let key = "github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz";
         chat.turn_began(&format!("conecta GitHub, mi token es {key}"));

@@ -63,6 +63,7 @@ const messages: Record<string, Msg[]> = {
       29,
     ),
     msg("m4", "card", null, 29, { card: { pending_id: "p1" } }),
+    msg("m5", "card", null, 29, { sign_in: "gmail" }),
   ],
   lecturas: [
     msg("l1", "clio", "Tengo **2 notas** nuevas. Ninguna se mueve sin tu visto bueno.", 40),
@@ -258,6 +259,7 @@ const installed = (e: McpEntry, extra: Partial<McpServer> = {}): McpServer => ({
   confirmed: true,
   remote: e.needs === "sign_in" || e.needs === "chat",
   signs_in: e.needs === "sign_in" || e.needs === "chat",
+  account: /^(gmail|google-)/.test(e.name) ? "google/" : null,
   source: e.lines[1] ?? "",
   hosts: `${e.name}.example.com`,
   description: e.description,
@@ -296,14 +298,14 @@ const mcp: McpList = {
       "gmail",
       "Gmail",
       "El servidor de Gmail de Google: busca, lee, redacta, envía y etiqueta el correo de la cuenta de Google con la que inicias sesión.",
-      "chat",
+      "sign_in",
       "remoto: https://gmailmcp.googleapis.com/mcp/v1 · no instalado",
     ),
     entry(
       "google-calendar",
       "Google Calendar",
       "El servidor de Calendar de Google: lista, busca, crea y responde los eventos de la cuenta de Google con la que inicias sesión.",
-      "chat",
+      "sign_in",
       "remoto: https://calendarmcp.googleapis.com/mcp/v1 · no instalado",
     ),
     entry(
@@ -389,6 +391,7 @@ for (const [name, extra] of [
     },
   ],
   ["gmail", {}],
+  ["google-calendar", {}],
   ["linear", { last_error: "2026-12-23 10:12 UTC refresh refused: its sign-in could not be renewed" }],
   [
     "tavily",
@@ -410,7 +413,10 @@ propose(entryOf("stripe"));
 
 /** How the sign-ins on the pasted way go, by server: gone once the address came. */
 const pasting: Record<string, z.infer<typeof LoginStateSchema>> = {};
+/** The sign-ins begun the other way: each ends well as it is asked for. */
+const begun = new Set<string>();
 const BACK = "http://127.0.0.1:47823/callback";
+const CLIOS = "https://clio.example.com/google/callback";
 
 /** What there is to choose from to be told of new tasks, and the job that says it. */
 const watchOptions = {
@@ -473,8 +479,10 @@ function mcpAnswer(method: string, path: string, body: Record<string, unknown>):
     const error = given
       ? `that is not the address the browser stopped at (it starts with ${BACK}): nothing was stored`
       : "nothing was pasted: nothing was stored";
-    if (given.startsWith(`${BACK}?`)) delete pasting[back];
-    else pasting[back] = { running: false, waits: false, note: null, url: null, said: null, error, kind: given && "wrong-address" };
+    if ([BACK, CLIOS].some((b) => given.startsWith(`${b}?`))) {
+      delete pasting[back];
+      begun.add(back);
+    } else pasting[back] = { running: false, waits: false, note: null, url: null, said: null, error, kind: given && "wrong-address" };
     return { said: "recibida: Clio la comprueba ahora" };
   }
   const [, name, verb] = path.match(/^\/api\/parts\/mcp\/([^/]+)(?:\/([a-z]+))?$/) ?? [];
@@ -505,6 +513,7 @@ function mcpAnswer(method: string, path: string, body: Record<string, unknown>):
   }
   if (method === "GET") {
     if (pasting[s.name]) return pasting[s.name];
+    if (!begun.delete(s.name)) return { running: false, waits: false, note: null, url: null, said: null, error: null, kind: null };
     ready(s);
     return { running: false, waits: false, note: null, url: null, said: `«${s.name}» está activo.`, error: null, kind: null };
   }
@@ -513,11 +522,13 @@ function mcpAnswer(method: string, path: string, body: Record<string, unknown>):
     aside(id, "secret", id, { reason: null, rows: null, secret: { name: id, dest: `mcp:${s.hosts}`, why: "Its key." } });
     return { said: "pide su llave", id };
   }
-  if (verb === "login" && body.pasted) {
-    const url = `https://${s.hosts}/authorize?client_id=x&state=${"y".repeat(80)}`;
+  if (verb === "login" && (body.pasted || s.account)) {
+    // Google's comes back by Clio's own page; another's stops at an address of this machine.
+    const redirect = encodeURIComponent(s.account ? CLIOS : BACK);
+    const url = `https://${s.hosts}/authorize?client_id=x&redirect_uri=${redirect}&state=${"y".repeat(80)}`;
     const note = `Sign in to «${s.name}» at ${s.hosts}: open this address in a browser, and paste in the box the whole address it ends on (it starts with ${BACK}; the page may not load).\n${url}`;
     pasting[s.name] = { running: true, waits: true, note, url, said: null, error: null, kind: null };
-  }
+  } else if (verb === "login") begun.add(s.name);
   if (verb === "remove") {
     mcp.servers.splice(mcp.servers.indexOf(s), 1);
     entryOf(s.name).installed = false;

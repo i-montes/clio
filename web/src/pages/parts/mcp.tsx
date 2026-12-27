@@ -27,7 +27,6 @@ import {
   McpAddSchema,
   type McpEntry,
   McpListSchema,
-  McpLoginSchema,
   type McpServer,
   McpShowSchema,
   PendingSchema,
@@ -45,6 +44,7 @@ import { Switch } from "../../components/ui/switch";
 import { toast } from "../../components/ui/toast";
 import { fill, useT } from "../../i18n";
 import { idOf } from "../../lib/chat";
+import { AWAY, begin, loginOf, returns } from "../../lib/sign-in";
 import { useUi } from "../../store/ui";
 import { PendingBody, RowList } from "../approvals";
 import { SecretInput } from "../../components/secret-input";
@@ -56,25 +56,23 @@ const LIST = "/api/parts/mcp";
 const PENDING = "/api/pending";
 const at = (name: string) => `${LIST}/${encodeURIComponent(name)}`;
 
-/** The page is open on another device than Clio's, where a sign-in cannot come back to her. */
-const AWAY = !["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
-
-/** Where Clio's redirect page (clio.imontes.dev) sends the browser on after a sign-in of `name`: `SignInBack`. */
-const backTo = (name: string) => `${location.origin}/parts/back/${encodeURIComponent(name)}`;
-
 /**
- * The tab a sign-in comes back to on another device than Clio's: the address Clio's redirect page
- * left after the `#` goes to the sign-in that waits, which checks it, and the connections open.
+ * Where a sign-in comes back to: the address Clio's redirect page left after the `#` goes to the
+ * sign-in that waits, which checks it, and the person is again in the chat it began in, or in the
+ * connections, where they see it end.
  */
 export function SignInBack() {
-  const { name = "" } = useParams();
+  const { name = "", channel } = useParams();
   const navigate = useNavigate();
   const { mutate } = useSWRConfig();
+  const setChannel = useUi((s) => s.setChannel);
   const sent = useRef(false);
   const arrive = useEffectEvent(async (address: string) => {
-    await api(`${at(name)}/login/address`, SaidSchema, { method: "POST", body: { address } }).catch(() => {});
+    await api(`${loginOf(name)}/address`, SaidSchema, { method: "POST", body: { address } }).catch(() => {});
     void mutate(LIST);
-    void navigate("/parts", { replace: true });
+    void mutate(loginOf(name));
+    if (channel) setChannel(channel);
+    void navigate(channel ? "/" : "/parts", { replace: true, state: channel ? null : { back: name } });
   });
   useEffect(() => {
     if (sent.current) return;
@@ -157,19 +155,21 @@ function Review({
 function SignIn({
   name,
   title,
+  google,
   onClose,
   onAgain,
   onChat,
 }: {
   name: string;
   title: string;
+  google: boolean;
   onClose: (done: boolean) => void;
   onAgain: () => void;
   onChat?: () => void;
 }) {
   const t = useT().piezas;
   const { mutate } = useSWRConfig();
-  const path = `${at(name)}/login`;
+  const path = loginOf(name);
   const again = useAgain();
   const { busy, run } = useAct(again);
   const [address, setAddress] = useState("");
@@ -193,7 +193,7 @@ function SignIn({
   };
   const close = () => {
     // Nobody will paste it any more: without this, the next sign-in waits for this one's time.
-    if (AWAY && !ended) {
+    if ((AWAY || data?.waits) && !ended) {
       const init = { method: "POST", body: { address: null } };
       api(`${path}/address`, SaidSchema, init).catch(() => {});
     }
@@ -230,16 +230,24 @@ function SignIn({
                 <MessageCircle /> {t.mcp.askClio}
               </Button>
             ) : (
-              AWAY && (
-                <Button onClick={onAgain}>
-                  <LogIn /> {t.mcp.signIn}
-                </Button>
-              )
+              <Button onClick={onAgain}>
+                <LogIn /> {t.mcp.signIn}
+              </Button>
             )}
           </>
         ) : data?.said ? (
           <p>{fill(t.mcp.signInDone, { name: title })}</p>
-        ) : data?.url ? (
+        ) : data?.url && data.waits && returns(data.url) ? (
+          <>
+            <p className="text-muted-foreground">{t.mcp.signInReturns}</p>
+            <Button asChild>
+              <a href={data.url}>
+                <LogIn /> {google ? t.mcp.goGoogle : t.mcp.signIn}
+              </a>
+            </Button>
+            {google && <p className="text-xs text-muted-foreground">{t.mcp.googleNote}</p>}
+          </>
+        ) : data?.url && !returns(data.url) ? (
           <>
             <Button asChild>
               <a href={data.url} target="_blank" rel="noopener noreferrer">
@@ -248,7 +256,7 @@ function SignIn({
             </Button>
             {AWAY ? (
               <form onSubmit={send} className="flex flex-col gap-3">
-                <p>{data.url.includes("redirect_uri=http%3A") ? t.mcp.signInPaste : t.mcp.signInBack}</p>
+                <p>{t.mcp.signInPaste}</p>
                 <SecretInput
                   id="signin-address"
                   label={t.mcp.signInAddress}
@@ -265,7 +273,9 @@ function SignIn({
             )}
           </>
         ) : (
-          <p className="text-muted-foreground">{t.mcp.signInWait}</p>
+          <p className="flex items-center gap-2 text-muted-foreground">
+            <LoaderCircle className="size-4 animate-spin" /> {data?.url ? t.mcp.connecting : t.mcp.signInWait}
+          </p>
         )}
       </div>
     </Dialog>
@@ -711,12 +721,10 @@ export function McpPage() {
       const s = list.servers.find((x) => x.name === name);
       if (s?.needs) {
         if (tried || s.needs === "chat") return null;
-        const login = `${at(name)}/login`;
-        const init = { method: "POST", body: { pasted: AWAY, back: backTo(name) } };
-        const r = await api(login, McpLoginSchema, init);
+        const id = await begin(name);
         // How the last one ended is not this one's.
-        void mutate(login, undefined);
-        return r.id ? item(name, r.id, true) : { kind: "signin", name };
+        void mutate(loginOf(name), undefined);
+        return id ? item(name, id, true) : { kind: "signin", name };
       }
       return s && toReview(s) ? { kind: "review", name } : null;
     });
@@ -724,17 +732,19 @@ export function McpPage() {
   // Come from the chat's button (`SignInCard`): what that connection waits for opens by itself,
   // once (a reload opens nothing). By the router's state, not the address: no link from outside
   // can start a sign-in.
-  const wanted = (useLocation().state as { open?: string } | null)?.open;
+  // Back from one (`SignInBack`), it is seen to end.
+  const come = useLocation().state as { open?: string; back?: string } | null;
   const opened = useRef(false);
-  const arrive = useEffectEvent((name: string) => {
+  const arrive = useEffectEvent(({ open: name, back }: { open?: string; back?: string }) => {
     void navigate(".", { replace: true });
-    next(name);
+    if (back) setStep({ kind: "signin", name: back });
+    else if (name) next(name);
   });
   useEffect(() => {
-    if (!wanted || opened.current) return;
+    if (!(come?.open || come?.back) || opened.current) return;
     opened.current = true;
-    arrive(wanted);
-  }, [wanted]);
+    arrive(come);
+  }, [come]);
 
   /** Asks Clio in the main chat, as the person's own message, and opens it. */
   const chat = async () => {
@@ -817,6 +827,7 @@ export function McpPage() {
         <SignIn
           name={step.name}
           title={title}
+          google={!!server?.account?.startsWith("google/")}
           onClose={(done) => (done ? next(step.name, true) : setStep(null))}
           onAgain={() => {
             setStep(null);

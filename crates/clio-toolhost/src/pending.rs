@@ -1705,11 +1705,12 @@ impl ToolHost {
             && self.acts_unasked(session)
     }
 
-    /// A person's chat is attached: only a chat may be asked a secret (`Config.secrets`, never in
-    /// a `clio run`, a round or a review), and only a chat's check answers what waits after a
-    /// turn. Without one, nothing is promised for later.
+    /// The person's conversation: a chat may be asked a secret (`Config.secrets`, never in a
+    /// `clio run`, a round or a review), and it, or a turn of the page's or of Clio's own (they
+    /// have its wakes and nobody to ask a secret), checks what waits after a turn. Anywhere else
+    /// nothing is promised for later.
     fn in_chat(&self) -> bool {
-        self.secrets.is_some()
+        self.secrets.is_some() || self.wakes.is_some()
     }
 
     /// Bypass is on and acts for `session` (the judge on, in a chat): what it answers is done by

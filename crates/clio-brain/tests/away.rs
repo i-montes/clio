@@ -2154,7 +2154,7 @@ fn a_sign_in_that_ends_on_the_page_has_clio_go_on() {
     };
     long_ago(&ended);
     let (n, heard) = goes_on();
-    let words = "«github» is signed in and on: the person approved it, and mcp_tools lists its tools. Go on with the person's request.";
+    let words = "«github» is signed in and on: the person approved it, and mcp_tools lists its tools. Go on with the person's request now; if «github» is their mail, calendar or files, with your first look at them.";
     assert!(n == 3 && heard.contains(words), "{n}: {heard}");
     assert!(
         heard.contains(OWN_TURN) && !heard.contains(PERSON_HERE),

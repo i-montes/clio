@@ -1954,7 +1954,7 @@ description: "How to choose and propose an MCP server with mcp_propose, and how 
                 &FIRST_DAY_FILES[..],
                 r#"---
 name: first-day
-description: "The first conversation with a new person: who they are, connecting their accounts, what to watch, and how Clio works by herself."
+description: "The first conversation with a new person: who they are, connecting their accounts, a first look at their mail and calendar, and how Clio works by herself."
 ---
 "#,
             ),
@@ -2038,7 +2038,7 @@ description: "What Clio can do and cannot do, what the person sees and can do on
         // A description that does not parse would ship an empty one.
         assert_eq!(
             shipped(&FIRST_DAY_FILES).0,
-            "The first conversation with a new person: who they are, connecting their accounts, what to watch, and how Clio works by herself."
+            "The first conversation with a new person: who they are, connecting their accounts, a first look at their mail and calendar, and how Clio works by herself."
         );
         let live = fs::read_to_string(th::live(&root).join(FIRST_DAY).join("SKILL.md")).unwrap();
         assert_eq!(live, FIRST_DAY_FILES[0].1);
@@ -2060,11 +2060,11 @@ description: "What Clio can do and cannot do, what the person sees and can do on
             assert!(flat.contains(said), "{said}");
         }
         // The last step saves the entry the chat reads as the end of the first day (S-72), also
-        // when the person does not want to go on; the offer comes then, not at step 7.
+        // when the person does not want to go on; the offer comes then, not at step 6.
         let done = clio_brain::pi::preprompt::FIRST_DAY_DONE;
         assert!(
             flat.contains(&format!(
-                "9. **The end.** Save the entry `{done}` in «preferencias» with memory_block_edit"
+                "8. **The end.** Save the entry `{done}` in «preferencias» with memory_block_edit"
             )),
             "{flat}"
         );
@@ -2082,27 +2082,30 @@ description: "What Clio can do and cannot do, what the person sees and can do on
         assert!(
             clio_brain::pi::preprompt::PRESENTATION_ASK.contains(&format!("the entry `{done}`"))
         );
-        // Step 7 names the panel's key (plan 8 built the panel).
+        // Step 6 names the panel's key (plan 8 built the panel).
         assert!(flat.contains("Ctrl-T for the panel"));
         assert!(!flat.contains("update_event"));
-        // S-87: every step that writes comes before the first look reads mail or the calendar:
+        // S-87: who they are is saved, and the servers proposed, before the first look reads mail:
         // what the first day approves by itself needs a conversation that read no outside text.
+        // The calendar's permission comes after it, so it waits for the person.
         let at: Vec<usize> = [
             "1. **Who you are.**",
             "2. **Their accounts.**",
-            "3. **What to watch.**",
+            "3. **A first look.**",
             "4. **The calendar.**",
-            "5. **A first look.**",
-            "6. **Three suggestions.**",
-            "7. **How you work.**",
-            "8. **The vault.**",
-            "9. **The end.**",
+            "5. **Three suggestions.**",
+            "6. **How you work.**",
+            "7. **The vault.**",
+            "8. **The end.**",
         ]
         .iter()
         .map(|s| flat.find(s).unwrap_or_else(|| panic!("{s}")))
         .collect();
         assert!(at.is_sorted(), "{at:?}");
-        assert!(flat.contains("If they say no, go on with step 3 and skip steps 4 and 5."));
+        assert!(flat.contains("If they say no, skip steps 3 and 4."));
+        assert!(flat.contains("having read their mail, that waits for their yes"));
+        // One useful message once they signed in, and no list of theirs to fill in.
+        assert!(flat.contains("Never ask them what to watch"));
         // Bypass is on by default on a new install: its first day still asks who the person is.
         assert!(flat.contains(
             "ask them also under bypass (the line `approvals: bypass on` before their message), in plain text, never with ask_person."

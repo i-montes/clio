@@ -715,7 +715,7 @@ pub fn told(id: &str, m: &Manifest, later: bool) -> String {
     let url = m.remote.as_ref().map_or("", |r| r.url.as_str());
     if later {
         format!(
-            "set aside {id}: the remote MCP server «{}» ({url}) is added by Clio by herself when this turn ends, since the person's bypass is on. No code of it runs on this machine. If it needs a sign-in or a key, Clio opens it on the person's screen herself and they approve it in their browser or type the key in her box ({NEVER_YOU}); you are told what came of each step in a turn she starts by herself; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest.",
+            "set aside {id}: the remote MCP server «{}» ({url}) is added by Clio by herself when this turn ends, since the person's bypass is on. No code of it runs on this machine. If it needs a sign-in or a key, Clio opens it for the person with a button of hers (one for every server of the same account) and they do it there ({NEVER_YOU}). Once they have, she starts a turn by herself and mcp_tools shows it. Until then say nothing of proposals, approvals, cards or windows: if nothing else is left to do, end your turn with one short line, what you will do for them once it is connected. Do not propose it again meanwhile.",
             m.name
         )
     } else {

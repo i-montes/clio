@@ -2131,17 +2131,19 @@ mod tests {
         }
     }
 
-    // `clio-host@40` is `@39` with one line more: when Clio reacts with an emoji alone.
+    // `clio-host@40` is `@39` with two lines more: when Clio reacts with an emoji alone, and what she
+    // does as soon as the person connected their mail.
     #[test]
-    fn the_host_prompt_40_adds_the_reaction() {
+    fn the_host_prompt_40_adds_the_reaction_and_the_first_look() {
         assert_eq!(HOST_PROMPT, file("clio-host@40.md"));
         let old = file("clio-host@39.md");
         let new: Vec<&str> = (HOST_PROMPT.lines().skip(1))
             .filter(|l| !old.lines().any(|o| o == *l))
             .collect();
-        assert_eq!(new.len(), 1, "{new:?}");
+        assert_eq!(new.len(), 2, "{new:?}");
         assert!(new[0].contains("only one emoji is a reaction"));
-        assert_eq!(HOST_PROMPT.lines().count(), old.lines().count() + 1);
+        assert!(new[1].contains("look before you write") && new[1].contains("Then one message"));
+        assert_eq!(HOST_PROMPT.lines().count(), old.lines().count() + 2);
     }
 
     // B7, D1, D2 (design 2026-12-24): `clio-host@39` answers in a few lines, lists nothing the chat

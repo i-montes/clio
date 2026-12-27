@@ -1950,6 +1950,9 @@ impl Run<'_> {
         if on {
             return Ok(Out::Done(self.t(M::NoteOn)));
         }
+        // Its first minute must know that this is the first day; the rest is noted after the last step.
+        let first = self.answers.said.iter().filter(|a| a.0 == "first_day");
+        questions::note(&self.dirs, first.cloned().collect());
         // No user session for the scheduler (a container, WSL, ssh into a Mac): said, and what was
         // just written goes.
         if crate::cli::services::set_up(&self.dirs, &self.opts.exe, &sc).is_err() {

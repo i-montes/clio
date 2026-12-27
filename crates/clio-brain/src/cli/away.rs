@@ -1320,7 +1320,7 @@ fn go(
         if let Some(stop) = sum.stopped.filter(|s| *s != Stop::Repeats) {
             break Outcome::Stopped(format!("a limit cut her turn: {}", stop.name()));
         }
-        owed |= act(d, s);
+        owed |= act(d, s, c.acted.is_some());
         if let Some(f) = c.acted {
             f(s);
         }
@@ -1351,14 +1351,24 @@ fn go(
 
 /// What the chat does once a turn ended and it is idle: what bypass answers of what waits
 /// (`tui::grant_waiting`, the same path as the person's yes; `away.keeps` still waits) and Clio's
-/// own free requests (`manage_news`). Whether anything was done: the model hears what came of it.
-fn act(d: &Dirs, s: &dyn Session) -> bool {
-    let granted = super::tui::grant_waiting(d, s).is_some();
+/// own free requests (`manage_news`). Whether anything was done that the model hears of now. In the
+/// page's turn (`button`) a server that only waits for the person's sign-in is not: the chat has its
+/// button, and the turn that tells of it is the one after they sign in (`web::chat::signed`).
+pub(crate) fn act(d: &Dirs, s: &dyn Session, button: bool) -> bool {
+    let before = s.waiting();
+    let granted = super::tui::grant_waiting(d, s).unwrap_or_default().len();
+    let left: Vec<String> = s.waiting().into_iter().map(|p| p.id).collect();
+    let quiet = before
+        .iter()
+        .filter(|p| button && !left.contains(&p.id))
+        .filter_map(super::chat::local::sign_in_of)
+        .filter(|(name, _)| super::mcp_login::waits_now(d, name))
+        .count();
     let (notes, runs) = s.manage_news();
     for r in &runs {
         s.manage_run(r);
     }
-    granted || !notes.is_empty() || !runs.is_empty()
+    granted > quiet || !notes.is_empty() || !runs.is_empty()
 }
 
 /// One turn: Clio's own (no words) or the page's (the person's `words`, `web`), watched for a

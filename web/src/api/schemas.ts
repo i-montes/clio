@@ -372,6 +372,8 @@ export const McpListSchema = z.object({
       confirmed: z.boolean(),
       remote: z.boolean(),
       signs_in: z.boolean(),
+      /** Whose sign-in it uses (`google/`, `google/trabajo`): one turns on every server with the same. */
+      account: z.string().nullish(),
       source: z.string(),
       hosts: z.string(),
       description: z.string(),

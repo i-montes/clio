@@ -173,6 +173,24 @@ fn is_due(cfg: &Config, st: &St, now: i64) -> bool {
     )
 }
 
+/// A new Clio's first day holds its rounds back: that conversation tells the person everything.
+/// Only for a round's time after the last answer noted: a first day left half done would keep her
+/// from ever looking at their mail.
+fn first_day_holds(d: &Dirs, cfg: &Config, now: i64) -> bool {
+    use super::setup::questions::{first_day_pending, noted_ms};
+    let every = i64::try_from(cfg.round.every_hours.saturating_mul(3_600_000)).unwrap_or(i64::MAX);
+    first_day_pending(d) && noted_ms(d).is_none_or(|at| now < at.saturating_add(every))
+}
+
+/// The person signed in to an account before any round: the conversation looks at it now, so what
+/// is new for the first round is what arrives after this.
+pub(crate) fn first_look(d: &Dirs, now: i64) {
+    let root = root(d);
+    if read_state(&root).last_start_ms.is_none() {
+        let _ = with_state(&root, |st| *st.since_ms.get_or_insert(now));
+    }
+}
+
 /// When the next round comes, at the timer's cadence: `every_hours` after the last start (now when
 /// there is none, or it is overdue), moved to the end of the quiet hours when it falls in them.
 /// `None`: rounds are off, or blocked (the person was told why). Approximate: the timer looks
@@ -180,10 +198,7 @@ fn is_due(cfg: &Config, st: &St, now: i64) -> bool {
 pub(crate) fn next_ms(d: &Dirs, now: i64) -> Option<i64> {
     let cfg = Config::load(d).ok()?;
     let st = read_state(&root(d));
-    if cfg.round.every_hours == 0
-        || st.blocked.is_some()
-        || super::setup::questions::first_day_pending(d)
-    {
+    if cfg.round.every_hours == 0 || st.blocked.is_some() || first_day_holds(d, &cfg, now) {
         return None;
     }
     let every = i64::try_from(cfg.round.every_hours.saturating_mul(3_600_000)).ok()?;
@@ -268,8 +283,7 @@ fn run_due_with(
         return vec![];
     };
     let root = root(d);
-    // A new Clio's first day: she may have no vault yet, no model, and nothing to look at.
-    if super::setup::questions::first_day_pending(d) || !is_due(&cfg, &read_state(&root), now) {
+    if first_day_holds(d, &cfg, now) || !is_due(&cfg, &read_state(&root), now) {
         return vec![];
     }
     match try_lock(&root) {
@@ -278,6 +292,10 @@ fn run_due_with(
         Err(e) => return vec![format!("round: {e}")],
     }
     if let Err(why) = ready(&cfg) {
+        // On the first day she may have no vault yet and no model: nobody is told.
+        if super::setup::questions::first_day_pending(d) {
+            return vec![];
+        }
         blocked(&root, &why, now);
         return vec![format!("round: not run: {why}")];
     }

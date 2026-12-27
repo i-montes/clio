@@ -127,7 +127,7 @@ function Shell() {
           }
         >
           <Route path="parts" element={<McpPage />} />
-          <Route path="parts/back/:name" element={<SignInBack />} />
+          <Route path="parts/back/:name/:channel?" element={<SignInBack />} />
           <Route path="parts/skills" element={<SkillsPage />} />
           <Route path="parts/auto" element={<AutoPage />} />
           <Route path="usage" element={<UsagePage />} />

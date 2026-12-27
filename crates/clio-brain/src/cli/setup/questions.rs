@@ -166,6 +166,12 @@ pub fn first_day_pending(dirs: &Dirs) -> bool {
         .is_some_and(|r| r.answer == "pending")
 }
 
+/// When the last answer was noted (`answers.json`'s own time).
+pub fn noted_ms(dirs: &Dirs) -> Option<i64> {
+    let at = std::fs::metadata(path(dirs)).ok()?.modified().ok()?;
+    i64::try_from(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis()).ok()
+}
+
 /// Whether this is the first look at `~/.agents/skills` on a new install (S-87): what it finds is
 /// the install's. Claimed in answers.json before it looks and read back, so it is true once; a
 /// claim that cannot be noted, or a crash after it, leaves every later look asking.

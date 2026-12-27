@@ -348,6 +348,7 @@ test("the mock connects a server: its proposal, the yes to it, and its sign-in",
   const needs = async () => (await list()).servers.find((s) => s.name === "stripe")?.needs;
   assert.equal(await needs(), "sign_in");
   const sign = "/api/parts/mcp/stripe/login";
+  await post(sign, {});
   await get(sign);
   assert.equal(await needs(), null);
   // From another device: the address the browser stopped at, and nothing else, finishes it.
@@ -383,13 +384,13 @@ test("the mock tells of new tasks: what there is to choose, then what it looks a
 test("the mock takes the file of the Google client: then its connections only need their sign-in", async () => {
   const google = async () => {
     const { servers, catalog } = McpListSchema.parse(await get("/api/parts/mcp"));
-    return [servers, catalog].map((l) => l.find((x) => x.name === "gmail")?.needs);
+    return [servers, catalog].map((l) => l.find((x) => x.name === "google-drive")?.needs);
   };
   const path = "/api/parts/mcp/client";
   assert.equal((await post(path, { file: "" })).kind, "client-file");
-  assert.deepEqual(await google(), ["chat", "chat"]);
+  assert.deepEqual(await google(), [undefined, "chat"]);
   await post(path, { file: "{}" });
-  assert.deepEqual(await google(), ["sign_in", "sign_in"]);
+  assert.deepEqual(await google(), [undefined, "sign_in"]);
 });
 
 test("a message sent through the mock works out of sight and ends in the messages", async () => {

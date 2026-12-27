@@ -273,9 +273,10 @@ fn mcp_list(d: &Dirs) -> Value {
                 .collect();
             let mf = m::current_manifest(&root, &l.name);
             let entry = mf.as_ref().and_then(|mf| entry_of(&entries, mf));
-            let account = mf
+            let family = mf
                 .as_ref()
-                .and_then(|mf| mf.remote.as_ref()?.family.as_ref()?.profile.as_deref());
+                .and_then(|mf| mf.remote.as_ref()?.family.as_ref());
+            let account = family.and_then(|f| f.profile.as_deref());
             if let (Some(e), None) = (entry, account) {
                 have.extend([e.name.clone(), l.name.clone()]);
             }
@@ -298,6 +299,8 @@ fn mcp_list(d: &Dirs) -> Value {
                 "confirmed": l.confirmed,
                 "remote": l.remote,
                 "signs_in": l.signs_in,
+                // One sign-in turns on every server with the same.
+                "account": family.map(|f| [&f.name, account.unwrap_or_default()].join("/")),
                 "source": sanitize::line(&l.source),
                 "hosts": sanitize::line(&l.hosts),
                 "description": sanitize::line(
@@ -532,14 +535,17 @@ pub(crate) fn keep_client(d: &Dirs, file: &SecretValue) -> Out {
 /// the address it stopped at comes through `login_address`, from the person or from the page's own
 /// `back`, where Clio's redirect page sends the browser on.
 fn login_start(live: &Live, d: &Dirs, n: &str, body: &Value) -> Out {
-    let pasted = body["pasted"] == true;
     let back = body["back"].as_str().filter(|b| b.len() <= 512);
+    let pasted = body["pasted"] == true || (back.is_some() && mcp_login::returns(d, n));
     let back = back.map(str::to_owned);
     let (d, name) = (d.clone(), n.to_owned());
     sign_in(live, n, pasted, move |show, answer| {
         let waited = chat::waiting_on(&d, &name);
         let done = mcp_login::from_page(&d, &name, show, pasted.then_some(answer), back);
-        chat::signed(&d, &name, waited);
+        // One not finished starts no turn of Clio's: its button is still in the chat, and says so.
+        if done.is_ok() {
+            chat::signed(&d, &name, waited);
+        }
         done
     })
 }

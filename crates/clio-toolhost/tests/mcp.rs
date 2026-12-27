@@ -2037,7 +2037,7 @@ fn a_host_without_its_mcp_side_starts_and_says_why() {
 
 // S-72: bypass off, a proposal waits for the person, as before; on, the answer for a server of
 // Clio's catalog says Clio installs it by herself when the turn ends and that the model hears what
-// came of it.
+// came of it; a turn of the page's, which has nobody to ask a secret, says the same.
 #[test]
 fn mcp_propose_says_what_bypass_will_do() {
     let Some(e) = env() else { return };
@@ -2054,25 +2054,34 @@ fn mcp_propose_says_what_bypass_will_do() {
             "set aside {id}: the MCP server «github» (@example/github-mcp@1.2.3) waits for the person's approval. Nothing was downloaded. If they approve (a permission window never does), Clio installs it, lists its tools and turns it on; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest."
         )
     );
-    clio_toolhost::grant::bypass_on(&e.data.join("host")).unwrap();
-    // Only a server of Clio's catalog is added by bypass (any other waits: below).
-    let entry = clio_toolhost::catalog::entry("tavily").unwrap();
-    *e.port.integrity.lock().unwrap() = entry.integrity.clone();
-    let r = call(
-        &e,
-        "s",
-        "c2",
-        "mcp_propose",
-        json!({"catalog": "tavily", "reason": "r"}),
-    );
-    assert!(
-        r.ok && r.content.contains(
-            "is installed by Clio by herself when this turn ends, since the person's bypass is on. Nothing was downloaded yet."
-        ) && r.content.contains("in a turn she starts by herself")
-            && !r.content.contains("waits for the person"),
-        "{}",
-        r.content
-    );
+    let page = env_with(PathBuf::from("/nonexistent/node"), |c| {
+        c.secrets = None;
+        c.wakes = Some(clio_toolhost::WakesCfg {
+            root: c.scratch.join("wakes"),
+            away_off: c.scratch.join("away-off"),
+        });
+    });
+    for e in [e, page] {
+        clio_toolhost::grant::bypass_on(&e.data.join("host")).unwrap();
+        // Only a server of Clio's catalog is added by bypass (any other waits: below).
+        let entry = clio_toolhost::catalog::entry("tavily").unwrap();
+        *e.port.integrity.lock().unwrap() = entry.integrity.clone();
+        let r = call(
+            &e,
+            "s",
+            "c2",
+            "mcp_propose",
+            json!({"catalog": "tavily", "reason": "r"}),
+        );
+        assert!(
+            r.ok && r.content.contains(
+                "is installed by Clio by herself when this turn ends, since the person's bypass is on. Nothing was downloaded yet."
+            ) && r.content.contains("in a turn she starts by herself")
+                && !r.content.contains("waits for the person"),
+            "{}",
+            r.content
+        );
+    }
 }
 
 // S-70: with bypass off, the answer for exactly an entry of Clio's verified list says what the
@@ -3337,7 +3346,8 @@ fn a_remote_proposal_tells_the_model_what_is_true_for_it() {
     assert!(
         later.contains("since the person's bypass is on")
             && later.contains("never you")
-            && later.contains("in a turn she starts by herself"),
+            && later.contains("she starts a turn by herself")
+            && later.contains("say nothing of proposals"),
         "{later}"
     );
 }

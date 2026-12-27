@@ -71,7 +71,7 @@ pub const FIRST_DAY_DONE: &str = "First day: done.";
 pub const COMPACTED_ASK: &str = "the conversation was just compacted: before you answer, save a summary of what has been done so far with memory_session_summary and get the context back with memory_context. This is Clio's own bookkeeping: do not mention it to the person. If the save is declined, go on without saying so, then answer the person's message.";
 /// What Clio asks in the first message of a session while the memory does not know the person.
 pub const PRESENTATION_ASK: &str = "This is your first conversation with this person. If their message is a task, do it first. Then read your skill first-day and follow it, one step per message, at the person's pace. Save what you learn with memory_block_edit as the skill says. If they do not want to go on, save that in «preferencias», then the entry `First day: done.` in exactly those English words, whatever their language, and do not insist. Write all of this in the language of the person's memories and blocks; if there are none, in English.";
-/// What step 8 of `first-day` waits for: said before the language rule, which ends the request.
+/// What step 7 of `first-day` waits for: said before the language rule, which ends the request.
 const PHRASE_LINE: &str = "the vault's passphrase was generated and not yet seen by the person.";
 /// What the page's own greeting (an empty main chat on the first day) leaves done of step 1.
 const GREETED_LINE: &str = "Your page greeted them already in your name and asked their name, how to address them and what they do: do not introduce yourself or ask that again; if their message answers it, save it and go on with step 2. They write from your page: name its controls, not the terminal's.";
@@ -245,7 +245,7 @@ pub struct Settings {
     /// presentation is written in it while the memory has nothing in a language of its own.
     pub language: Option<&'static str>,
     /// The vault's passphrase was generated for the person and they have not seen it: the first
-    /// conversation tells them to keep it (step 8 of `first-day`).
+    /// conversation tells them to keep it (step 7 of `first-day`).
     pub generated_phrase: bool,
     /// The first day is not over (`first_day = "pending"` in answers.json): Clio goes on with the
     /// `first-day` skill at each opening, even once the memory knows the person, until the
