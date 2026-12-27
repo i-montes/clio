@@ -1,10 +1,12 @@
 //! Suggestions (S-85): ideas Clio leaves the person, kept in `<data>/suggestions.json` (0600,
 //! written whole through a temporary file and `rename`) until the person starts one (`/start N`
-//! puts its prompt in their message line; it is started when they send it) or hides it. Every
+//! puts its prompt in their message line, and it is started when they send it; on the page one tap
+//! starts it, in a turn of Clio's own) or hides it. Every
 //! writer (the model's `suggest`, in any conversation's tool host, and the chat's `/hide` and
 //! `/start`) takes the same lock, `suggestions.lock` beside the file.
 //!
-//! The texts are the model's: data until the person reads the prompt whole and sends it. A title
+//! The texts are the model's: data until the person reads the prompt whole and sends it, and data
+//! too, judged again, in the turn the page starts for one. A title
 //! or prompt that would be a chat command (`/…`) or a shell line (`!…`) is never kept.
 
 use std::fs;
@@ -193,6 +195,12 @@ pub fn open(file: &Path, _now_ms: i64) -> Vec<Suggestion> {
         .collect();
     all.sort_by_key(|s| s.id);
     all
+}
+
+/// Suggestion `id`, open or not, while it is kept.
+pub fn get(file: &Path, id: u32) -> Option<Suggestion> {
+    let all = load(file).unwrap_or_default().items;
+    all.into_iter().find(|s| s.id == id)
 }
 
 /// Open suggestion `id`, changed by `mark` (hidden or started): the person's acts.

@@ -36,7 +36,9 @@ use std::time::{Duration, Instant};
 
 use clio_brain::control::Stop;
 use clio_brain::pi::launch::valid_id;
-use clio_brain::pi::preprompt::{NEWS_ASK, NOTE_ASK, RESUME_ASK, WAKE_ASK, is_nothing};
+use clio_brain::pi::preprompt::{
+    IDEA_AGAIN_ASK, IDEA_ASK, NEWS_ASK, NOTE_ASK, RESUME_ASK, WAKE_ASK, is_nothing, is_reaction,
+};
 use clio_brain::pi::rpc::{Cancel, ContextUsage, Event, RunSummary};
 use clio_toolhost::grant;
 use clio_toolhost::wakes::{self, Wake, WakeState};
@@ -238,7 +240,8 @@ struct Ctx<'a> {
     /// The page's turn (`web`): each event of its turns, and each turn's end, for the page.
     sink: Option<&'a dyn Fn(&Event)>,
     turned: Option<&'a Turned<'a>>,
-    /// The same, once what bypass answers was done (`act`): the sign-ins it left due.
+    /// The same, once what bypass answers was done (`act`), and at the run's end: the sign-ins it
+    /// left due, and a card for each item that does wait for the person.
     acted: Option<&'a Turned<'a>>,
     /// The page's turn: keeps that its words go to the model now, right before they do; whether
     /// they may.
@@ -246,6 +249,9 @@ struct Ctx<'a> {
     /// The page's turn starts from the person's yes alone (`web::chat::Taken::after_yes`, S-94): it
     /// goes on with what they asked for, and it is Clio's own, so what it sends or spends waits.
     after_yes: bool,
+    /// The page's turn is for an idea of Clio's the person started (`web::chat::begin_idea`, S-85):
+    /// its text is hers, so it goes as outside text, judged, in a turn of her own.
+    idea: bool,
 }
 
 /// What the page's turn does at each turn's end (`Ctx::turned`).
@@ -754,10 +760,13 @@ fn plain_line(text: &str) -> String {
     line.trim().lines().next().unwrap_or_default().to_owned()
 }
 
-/// What a notice says of Clio's `text` in conversation `run`: its first line, plain and with nothing
+/// What a notice says of Clio's `text` in conversation `run` (nothing of a reaction): its first line, plain and with nothing
 /// secret (`notify` cuts it). Fixed words in a conversation the judge marked, where the model may have
 /// been told what to write, and when the vault cannot clean it.
 fn first_told(d: &Dirs, run: &str, text: &str) -> String {
+    if is_reaction(text) {
+        return String::new();
+    }
     let line = plain_line(text);
     if line.is_empty() || is_nothing(&line) {
         return line;
@@ -912,6 +921,7 @@ pub fn run(
             acted: None,
             sending: None,
             after_yes: false,
+            idea: false,
         },
     )
 }
@@ -1025,9 +1035,10 @@ fn run_with(
     // place in the chain of wakes; a resumed one, as the cut turn's mark says it was. If the
     // tool host does not take that, nothing would wait for the person in the turn: none runs.
     // The page's turn is the person's, as one they type in the chat. The one their yes starts is
-    // Clio's own, and goes on with what they asked for (`ordered_turn`, S-94).
+    // Clio's own, and goes on with what they asked for (`ordered_turn`, S-94); one for an idea is
+    // her own and no more: they asked for it by its title.
     let web = *why == AwayWhy::Web;
-    if web && !c.after_yes {
+    if web && !c.after_yes && !c.idea {
         s.own_turn(false);
     } else if !(match c.chain {
         _ if c.after_yes => s.ordered_turn(),
@@ -1048,7 +1059,7 @@ fn run_with(
     // nothing of it.
     let starts = match data {
         // The person's own words: her message, never outside text to judge.
-        Some(_) if web => Ok(()),
+        Some(_) if web && !c.idea => Ok(()),
         Some(data) => s
             .judged(data, ask)
             .map(|shown| s.queue_judged(&shown, ask))
@@ -1067,7 +1078,7 @@ fn run_with(
         // What it carried was not let through: it will not be, however often it is tried.
         return Ok(if judged { Outcome::Withheld(reason) } else { o });
     }
-    let words = data.filter(|_| web).unwrap_or("");
+    let words = data.filter(|_| web && !c.idea).unwrap_or("");
     let (outcome, turns, last) = go(d, run, &*s, c, began, words, why);
     // Its first turn failed before any prompt, or its model before it did anything: nothing ran, so
     // nothing of it is settled as run.
@@ -1080,7 +1091,7 @@ fn run_with(
     let _ = with_json::<BTreeMap<String, String>, _>(&root, BLOCKED, |b| b.remove(run));
     let waits = s.waiting();
     let waiting = waits.len();
-    let theirs = !words.trim().is_empty();
+    let theirs = c.idea || !words.trim().is_empty();
     let outcome = match outcome {
         Outcome::Done if waiting > 0 => Outcome::Left(waiting),
         Outcome::Done if theirs && last.trim().is_empty() => Outcome::Failed(NO_WORDS.into()),
@@ -1315,7 +1326,7 @@ fn go(
         if let Some(stop) = sum.stopped.filter(|s| *s != Stop::Repeats) {
             break Outcome::Stopped(format!("a limit cut her turn: {}", stop.name()));
         }
-        owed |= act(d, s);
+        owed |= act(d, s, c.acted.is_some());
         if let Some(f) = c.acted {
             f(s);
         }
@@ -1341,19 +1352,33 @@ fn go(
             owed = false;
         }
     };
+    // Cut before `act`: what it set aside waits all the same.
+    if let Some(f) = c.acted {
+        f(s);
+    }
     (outcome, turns, last)
 }
 
 /// What the chat does once a turn ended and it is idle: what bypass answers of what waits
 /// (`tui::grant_waiting`, the same path as the person's yes; `away.keeps` still waits) and Clio's
-/// own free requests (`manage_news`). Whether anything was done: the model hears what came of it.
-fn act(d: &Dirs, s: &dyn Session) -> bool {
-    let granted = super::tui::grant_waiting(d, s).is_some();
+/// own free requests (`manage_news`). Whether anything was done that the model hears of now. In the
+/// page's turn (`button`) a server that only waits for the person's sign-in is not: the chat has its
+/// button, and the turn that tells of it is the one after they sign in (`web::chat::signed`).
+pub(crate) fn act(d: &Dirs, s: &dyn Session, button: bool) -> bool {
+    let before = s.waiting();
+    let granted = super::tui::grant_waiting(d, s).unwrap_or_default().len();
+    let left: Vec<String> = s.waiting().into_iter().map(|p| p.id).collect();
+    let quiet = before
+        .iter()
+        .filter(|p| button && !left.contains(&p.id))
+        .filter_map(super::chat::local::sign_in_of)
+        .filter(|(name, _)| super::mcp_login::waits_now(d, name))
+        .count();
     let (notes, runs) = s.manage_news();
     for r in &runs {
         s.manage_run(r);
     }
-    granted || !notes.is_empty() || !runs.is_empty()
+    granted > quiet || !notes.is_empty() || !runs.is_empty()
 }
 
 /// One turn: Clio's own (no words) or the page's (the person's `words`, `web`), watched for a
@@ -2689,23 +2714,20 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
             chat::push(d, key, v);
         }
     };
-    // Each item set aside in a turn is a card on the page, once.
-    let shown = std::sync::Mutex::new(std::collections::HashSet::<String>::new());
     let turned = |s: &dyn Session| {
         // The first day ends here too (S-72): its box is the terminal's, which offers it there.
         let _ = super::pending::bypass_offer(d, || s.first_day_over(), &s.marks().0, None);
-        let mut seen = shown
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    };
+    // Each item set aside in a turn that waits for the person is a card on the page, once.
+    let shown = std::cell::RefCell::new(std::collections::HashSet::<String>::new());
+    let acted = |s: &dyn Session| {
         for p in s.waiting() {
-            if seen.insert(p.id.clone()) {
-                chat::push(
-                    d,
-                    key,
-                    serde_json::json!({"kind": "card", "pending_id": p.id}),
-                );
+            if shown.borrow_mut().insert(p.id.clone()) {
+                let card = serde_json::json!({"kind": "card", "pending_id": p.id});
+                chat::push(d, key, card);
             }
         }
+        chat::sign_ins(d, key, &s.sign_ins_due());
     };
     let sent = std::cell::Cell::new(false);
     let sending = || {
@@ -2714,6 +2736,9 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
             eprintln!("clio away: {e}");
         }
         sent.set(sent.get() || r.is_ok());
+        if let Some((n, _)) = taken.idea().filter(|_| r.is_ok()) {
+            super::suggestions::started(d, n);
+        }
         r.is_ok()
     };
     let mut renew = false;
@@ -2731,7 +2756,11 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
             .filter(|_| tells)
             .map_or_else(Vec::new, |(run, _)| chat::answers_of(d, &taken.queued, run));
         let signed = tells && taken.sign_ins().next().is_some();
-        if taken.no_words() && answers.is_empty() && !signed {
+        // One the person hid meanwhile is not started.
+        let idea = (taken.idea())
+            .and_then(|(n, again)| Some((super::suggestions::get(d, n)?, again)))
+            .filter(|(i, _)| i.hidden_ms.is_none());
+        if taken.no_words() && answers.is_empty() && !signed && idea.is_none() {
             break Ok(Outcome::Done);
         }
         let mut clean = false;
@@ -2775,7 +2804,14 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
             if first && super::chat::local::channel_head(d, key) != head {
                 return Err(OPEN_ELSEWHERE.into());
             }
-            let o = LocalSource::new(dirs.clone()).web().open(&target)?;
+            let source = LocalSource::new(dirs.clone());
+            // Nobody wrote what an idea asks: what it deletes waits too, as in her own turns (S-92).
+            let source = if idea.is_some() {
+                source.initiative()
+            } else {
+                source
+            };
+            let o = source.web().open(&target)?;
             let context = o.refresh.as_ref().and_then(|r| r.stats.context);
             if let Some(lines) = &carried {
                 o.session.carry(lines.clone(), clean);
@@ -2807,12 +2843,17 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
             }
             Ok(o.session)
         };
+        let (data, ask) = match &idea {
+            Some((i, false)) => (format!("{}\n\n{}", i.title, i.prompt), IDEA_ASK),
+            Some((i, true)) => (format!("{}\n\n{}", i.title, i.prompt), IDEA_AGAIN_ASK),
+            None => (taken.text(), ""),
+        };
         let o = run_with(
             d,
             &run,
             &AwayWhy::Web,
-            Some(&taken.text()),
-            "",
+            Some(&data),
+            ask,
             &Ctx {
                 ready: ready_for(d, &run, true),
                 open: &open,
@@ -2825,9 +2866,10 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
                 chain: None,
                 sink: Some(&sink),
                 turned: Some(&turned),
-                acted: Some(&|s: &dyn Session| chat::sign_ins(d, key, &s.sign_ins_due())),
+                acted: Some(&acted),
                 sending: Some(&sending),
                 after_yes: taken.after_yes(),
+                idea: idea.is_some(),
             },
         );
         look = false;

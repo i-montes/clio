@@ -648,7 +648,7 @@ mod tests {
         let words = s.ended(&names(&["notes"]), true, false).unwrap();
         assert_eq!(
             words,
-            "«notes» is signed in and on: the person approved it, and mcp_tools lists its tools. Go on with the person's request."
+            "«notes» is signed in and on: the person approved it, and mcp_tools lists its tools. Go on with the person's request now; if «notes» is their mail, calendar or files, with your first look at them."
         );
         assert_eq!(s.ended(&names(&["notes"]), true, false), None, "once");
         assert_eq!(s.ended(&names(&["other"]), true, false), None);
@@ -659,7 +659,7 @@ mod tests {
         let all = names(&["gmail", "calendar", "drive"]);
         assert_eq!(
             s.ended(&all, true, false).unwrap(),
-            "«gmail», «calendar» and «drive» are signed in and on: the person approved it, and mcp_tools lists their tools. Go on with the person's request."
+            "«gmail», «calendar» and «drive» are signed in and on: the person approved it, and mcp_tools lists their tools. Go on with the person's request now; if «gmail», «calendar» and «drive» are their mail, calendar or files, with your first look at them."
         );
         assert_eq!(
             s.ended(&names(&["drive"]), true, false),

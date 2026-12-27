@@ -316,12 +316,21 @@ export const TasksSchema = z.object({
       log: z.array(z.object({ at_ms: Ms, text: z.string() })),
     }),
   ),
-  /** Clio's open ideas (S-85): no task until the person sends one. */
-  suggestions: z.array(z.object({ id: z.number(), title: z.string(), why: z.string() })),
+  /** Clio's ideas (S-85): the open ones, and those the person started (`on`) until they are done. */
+  suggestions: z.array(
+    z.object({
+      id: z.number(),
+      title: z.string(),
+      why: z.string(),
+      /** What she would do, whole. */
+      prompt: z.string(),
+      on: z.enum(["next", "working"]).nullish(),
+    }),
+  ),
 });
 
-/** What an idea puts in the message box, and the channel of that box. */
-export const IdeaSchema = z.object({ text: z.string(), channel: z.string() });
+/** The channel where a started idea's answer comes. */
+export const IdeaSchema = z.object({ channel: z.string() });
 
 export type Task = z.infer<typeof TasksSchema>["tasks"][number];
 export type Idea = z.infer<typeof TasksSchema>["suggestions"][number];
@@ -372,6 +381,8 @@ export const McpListSchema = z.object({
       confirmed: z.boolean(),
       remote: z.boolean(),
       signs_in: z.boolean(),
+      /** Whose sign-in it uses (`google/`, `google/trabajo`): one turns on every server with the same. */
+      account: z.string().nullish(),
       source: z.string(),
       hosts: z.string(),
       description: z.string(),
@@ -437,6 +448,8 @@ export const McpLoginSchema = z.object({ said: z.string(), id: z.string().option
 
 export const LoginStateSchema = z.object({
   running: z.boolean(),
+  /** For what the person brings back from their browser. */
+  waits: z.boolean(),
   note: z.string().nullable(),
   url: z.string().nullable(),
   said: z.string().nullable(),
@@ -640,6 +653,9 @@ export const KeysSchema = z.object({
   provider: z.string().nullable(),
   model: z.string().nullable(),
   vault: z.boolean(),
+  /** The person's own Claude Code: what it has (none here: `null`), and whether Clio uses it. */
+  own: z.object({ session: z.boolean(), skills: z.number().int() }).nullable(),
+  own_on: z.boolean(),
   connectors: z.array(
     z.object({
       name: z.string(),

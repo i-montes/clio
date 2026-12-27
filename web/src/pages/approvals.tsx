@@ -6,6 +6,7 @@ import type { z } from "zod";
 
 import { send, useChannels } from "../api/channels";
 import { api, ApiError, useLive } from "../api/client";
+import { MAIN } from "../api/contract";
 import {
   ApprovedSchema,
   type Idea,
@@ -25,11 +26,10 @@ import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { toast } from "../components/ui/toast";
 import { fill, say, useT } from "../i18n";
-import { withIdea } from "../lib/chat";
 import { when } from "../lib/format";
 import { aboutOf, titleOf, waits } from "../lib/tasks";
 import { cn } from "../lib/utils";
-import { useDrafts, useUi } from "../store/ui";
+import { useUi } from "../store/ui";
 import { useAct } from "./parts/common";
 import { Failed, Loading } from "./state/tabs";
 
@@ -511,41 +511,61 @@ function TaskRow({ task, name }: { task: Task; name: (k: string) => string }) {
   );
 }
 
-/** An idea of Clio's (S-85). «Empezar» leaves its text in the box of its channel and sends nothing. */
+/** An idea of Clio's (S-85): what she would do is there to read, and «Empezar» has her begin by
+ * herself. What she sends or deletes still waits for the person's yes. */
 function IdeaRow({ idea }: { idea: Idea }) {
   const t = useT();
   const w = t.web.ideas;
   const { busy, run } = useAct(w.gone);
-  const navigate = useNavigate();
-  const setChannel = useUi((s) => s.setChannel);
+  const { mutate } = useSWRConfig();
+  const channels = useChannels().data?.channels;
+  const [starting, setStarting] = useState(false);
   const at = `/api/tasks/ideas/${idea.id}`;
   const start = async () => {
+    setStarting(true);
     try {
-      const { text, channel } = await api(`${at}/start`, IdeaSchema, { method: "POST" });
-      const { drafts, setDraft } = useDrafts.getState();
-      const box = withIdea(drafts[channel], idea.id, text);
-      if (box) setDraft(channel, box);
-      toast(box ? { kind: "note", title: w.inBox, body: w.inBoxSub } : { kind: "error", title: w.full, body: w.fullSub });
-      setChannel(channel);
-      void navigate("/");
-    } catch {
-      toast({ kind: "error", title: t.piezas.failed, body: w.gone });
+      const { channel } = await api(`${at}/start`, IdeaSchema, { method: "POST" });
+      const name = channel === MAIN ? null : channels?.find((c) => c.key === channel)?.name;
+      toast({ kind: "note", title: w.begun, body: name ? fill(w.begunIn, { name }) : w.begunSub });
+    } catch (e) {
+      toast({ kind: "error", title: t.piezas.failed, body: e instanceof ApiError && e.status === 422 ? e.message : w.gone });
     }
+    await mutate(TASKS);
+    setStarting(false);
   };
   return (
     <div className="border-b pb-3.5">
-      <div className="py-3.5">
+      <div className="pt-3.5 pb-2">
         <b className="block text-[15px] leading-snug font-medium break-words">{idea.title}</b>
         <span className="text-[12.5px] break-words text-muted-foreground">{idea.why}</span>
       </div>
-      <div className="flex flex-wrap gap-2">
-        <button type="button" className={btn("p")} disabled={busy !== null} onClick={() => void start()}>
-          {w.start}
-        </button>
-        <button type="button" className={btn("g")} disabled={busy !== null} onClick={() => void run(`${at}/hide`, {}, [TASKS])}>
-          {w.hide}
-        </button>
-      </div>
+      <details className="group/idea mb-3">
+        <summary
+          className={cn(
+            "flex w-fit cursor-pointer list-none items-center gap-1 rounded-lg text-[12.5px] text-ink2 [&::-webkit-details-marker]:hidden",
+            focus,
+          )}
+        >
+          {w.more}
+          <ChevronRight className="size-3.5 transition-transform group-open/idea:rotate-90" />
+        </summary>
+        <p className="mt-1.5 text-[13.5px] break-words whitespace-pre-wrap">{idea.prompt}</p>
+      </details>
+      {idea.on ? (
+        <p role="status" className="flex items-center gap-2 text-[13px] text-ink2">
+          <Ring kind={idea.on === "working" ? "run" : "off"} />
+          {idea.on === "working" ? w.working : w.next}
+        </p>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={btn("p")} disabled={starting || busy !== null} onClick={() => void start()}>
+            {w.start}
+          </button>
+          <button type="button" className={btn("g")} disabled={starting || busy !== null} onClick={() => void run(`${at}/hide`, {}, [TASKS])}>
+            {w.hide}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

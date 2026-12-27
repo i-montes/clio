@@ -29,6 +29,14 @@ export function ClaudeSignIn({ model, before, onDone }: { model?: string; before
   const { data } = useSWR(on ? LOGIN : null, (p: string) => api(p, LoginStateSchema), {
     refreshInterval: (d) => (d && !d.running ? 0 : 1000),
   });
+  // One still open goes on where it was: going to Claude and back may load the page again.
+  useEffect(() => {
+    api(LOGIN, LoginStateSchema).then(
+      (s) => s.running && setOn(true),
+      () => undefined,
+    );
+  }, []);
+  const checking = sent || (!!data?.url && !data.waits);
   const done = on && !!data && !data.running && !!data.said;
   const kind = on && data && !data.running ? data.kind : null;
   useEffect(() => {
@@ -75,9 +83,9 @@ export function ClaudeSignIn({ model, before, onDone }: { model?: string; before
         <Button size="lg" onClick={() => void start()} disabled={busy}>
           {busy ? <LoaderCircle className="animate-spin" /> : <LogIn />} {failed ? w.again : w.start}
         </Button>
-      ) : !data?.url || sent ? (
+      ) : !data?.url || checking ? (
         <p role="status" className="flex items-center gap-2 text-muted-foreground">
-          <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> {sent ? w.checking : w.wait}
+          <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> {checking ? w.checking : w.wait}
         </p>
       ) : (
         <>
@@ -94,6 +102,11 @@ export function ClaudeSignIn({ model, before, onDone }: { model?: string; before
             </Button>
           </form>
         </>
+      )}
+      {on && !kind && data?.url && (
+        <Button variant="ghost" onClick={() => void start()} disabled={busy}>
+          {w.restart}
+        </Button>
       )}
     </div>
   );

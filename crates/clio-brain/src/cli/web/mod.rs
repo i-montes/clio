@@ -20,7 +20,7 @@ mod memory;
 mod parts;
 pub(crate) mod push;
 mod status;
-mod tailnet;
+pub(crate) mod tailnet;
 mod voice;
 
 #[cfg(test)]
@@ -53,7 +53,7 @@ use tiny_http::{Header, Method, Request, Response};
 
 use super::doctor::{self, Report};
 use super::home::{Config, Dirs};
-use super::setup::fetch;
+use super::setup::{fetch, text::M};
 use super::tui::sanitize;
 use super::{Args, Res, mcp_login, mkdir_private, words, write_private};
 use crate::tr;
@@ -111,18 +111,7 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
         );
         return Ok(0);
     }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let path = std::env::var("PATH").ok();
-    let browser = !no_browser && !remote();
-    let said = open(
-        dirs,
-        &exe,
-        tool().as_deref(),
-        path.as_deref(),
-        browser,
-        START_WAIT,
-    )?;
-    println!("{said}");
+    println!("{}", open_here(dirs, !no_browser && !remote(), true)?);
     Ok(0)
 }
 
@@ -130,6 +119,25 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
 /// and nothing else: the address with its one-time code never reaches the model, the session or
 /// a log.
 pub(crate) fn from_chat(dirs: &Dirs) -> Res<String> {
+    open_here(dirs, !remote(), false)
+}
+
+/// The end of `clio setup`, on its terminal: what `clio web` does and says.
+pub(crate) fn from_setup(dirs: &Dirs) -> Res<String> {
+    open_here(dirs, !remote(), true)
+}
+
+/// Starts the page anew, so that it asks Tailscale as it is now (by itself it tries only every
+/// 30 s), and says what [`to_allow`] does. Its code is shown to nobody: the next `open` makes
+/// another.
+pub(crate) fn start_anew(dirs: &Dirs) -> Option<String> {
+    let _ = super::timer::web_restart(&dirs.home, tool().as_deref());
+    open_here(dirs, false, false).ok()?;
+    to_allow(dirs)
+}
+
+/// `open` with this `clio`, the person's service manager and their `PATH`.
+fn open_here(dirs: &Dirs, browser: bool, terminal: bool) -> Res<String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let path = std::env::var("PATH").ok();
     open(
@@ -137,9 +145,16 @@ pub(crate) fn from_chat(dirs: &Dirs) -> Res<String> {
         &exe,
         tool().as_deref(),
         path.as_deref(),
-        !remote(),
+        browser,
+        terminal,
         START_WAIT,
     )
+}
+
+/// Where the person allows the page on their tailnet, while Tailscale refuses it for that.
+pub(crate) fn to_allow(dirs: &Dirs) -> Option<String> {
+    let why = std::fs::read_to_string(tailnet_off(dirs)).ok()?;
+    tailnet::to_allow(&why).map(str::to_owned)
 }
 
 /// Over SSH, or with no desktop here, the browser is on another machine.
@@ -164,14 +179,16 @@ const START_WAIT: Duration = Duration::from_secs(20);
 
 /// `/web` and `clio web`: a new one-time code in Clio's data folder, the page's service set up
 /// (`sc`, the person's service manager) and (re)started unless it already runs as Clio's own with
-/// the settings of now, and the words that show the person its address. No code is shown for a
-/// page that does not prove it is Clio's (`auth::proof`): a program that took the port gets none.
+/// the settings of now, and the words that show the person its address; on a `terminal`, also the
+/// tailnet address as a QR code, or how their phone gets one. No code is shown for a page that
+/// does not prove it is Clio's (`auth::proof`): a program that took the port gets none.
 pub(crate) fn open(
     dirs: &Dirs,
     exe: &std::path::Path,
     sc: Option<&std::path::Path>,
     path: Option<&str>,
     browser: bool,
+    terminal: bool,
     wait: Duration,
 ) -> Res<String> {
     let cfg = Config::load(dirs)?.web;
@@ -202,29 +219,41 @@ pub(crate) fn open(
             cfg.port
         ));
     };
-    // On the tailnet the person comes in as who they are there: no code is shown.
+    let url = format!("{}/login#{secret}", auth::origin(cfg.port));
+    if browser {
+        mcp_login::open_browser(&url);
+    }
+    // On the tailnet the person comes in as who they are there, with no code, but not from this
+    // machine itself (`from_another_device`): its own browser takes the code.
     if !dns.is_empty() {
-        let url = tailnet::origin(&dns);
-        if browser {
-            mcp_login::open_browser(&url);
-        }
+        let shared = tailnet::origin(&dns);
         let mut out = vec![
             tr!(
                 "La página de Clio, en tu tailnet:",
                 "Clio's page, on your tailnet:"
             ),
-            format!("  {url}"),
-            tr!(
-                "Ábrela en cualquiera de tus dispositivos: entras con tu cuenta de Tailscale, sin código. Sigue corriendo aparte, también tras un reinicio.",
-                "Open it on any of your devices: you come in with your Tailscale account, no code. It keeps running apart, also after a restart."
-            ),
+            format!("  {shared}"),
         ];
+        if terminal {
+            out.extend(super::qr::shown(&shared));
+            out.push(tr!(
+                "En tu celular necesitas la app de Tailscale, con la misma cuenta.",
+                "Your phone needs the Tailscale app, with the same account."
+            ));
+        }
+        out.push(tr!(
+            "Ábrela en cualquiera de tus dispositivos: entras con tu cuenta de Tailscale, sin código. Sigue corriendo aparte, también tras un reinicio.",
+            "Open it on any of your devices: you come in with your Tailscale account, no code. It keeps running apart, also after a restart."
+        ));
+        if browser {
+            out.push(tr!(
+                "En esta máquina se abrió en tu navegador. Si no, esta dirección, solo en tu pantalla (sirve una vez y durante 2 minutos):",
+                "On this machine it opened in your browser. If it did not, this address, on your screen only (it works once and for 2 minutes):"
+            ));
+            out.push(format!("  {url}"));
+        }
         out.extend(super::timer::web_after_logout());
         return Ok(out.join("\n"));
-    }
-    let url = format!("{}/login#{secret}", auth::origin(cfg.port));
-    if browser {
-        mcp_login::open_browser(&url);
     }
     let mut out = Vec::new();
     out.push(if browser {
@@ -250,8 +279,30 @@ pub(crate) fn open(
             "From another machine, on yours: ssh -L {port}:127.0.0.1:{port} <this machine>, then open the address there (another local port does not work)."
         ));
     }
+    if terminal && cfg.tailnet {
+        out.push(for_a_phone(dirs));
+    }
     out.extend(super::timer::web_after_logout());
     Ok(out.join("\n"))
+}
+
+/// What a page that is on this machine only needs to open on the person's phone.
+fn for_a_phone(dirs: &Dirs) -> String {
+    if let Some(at) = to_allow(dirs) {
+        return tr!(
+            "Para abrirla en tu celular falta un permiso en Tailscale: actívalo en {at} y, en un minuto, ejecuta «clio web».",
+            "To open it on your phone, Tailscale needs one more yes: turn it on at {at} and, in a minute, run `clio web`."
+        );
+    }
+    // Tailscale's own words, when it refused for something else.
+    if let Ok(why) = std::fs::read_to_string(tailnet_off(dirs)) {
+        return sanitize::line(why.trim());
+    }
+    let option = M::Phone.get(words::lang());
+    tr!(
+        "Para abrirla en tu celular, ejecuta «clio setup» y elige «{option}».",
+        "To open it on your phone, run `clio setup` and choose “{option}”."
+    )
 }
 
 /// The tailnet name (`""`: none) of the page's service on `cfg.port`, when it proves it is Clio's

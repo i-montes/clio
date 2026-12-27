@@ -3,7 +3,7 @@ import { type FormEvent, Fragment, memo, type ReactNode, useCallback, useEffect,
 import { flushSync } from "react-dom";
 import useSWR from "swr";
 
-import { events, ideaSent, readMessages, send, startNew, stop, useChannels } from "../api/channels";
+import { events, readMessages, send, startNew, stop, useChannels } from "../api/channels";
 import { ApiError, useClioState, useLive } from "../api/client";
 import { MAIN, type Msg } from "../api/contract";
 import { PendingSchema } from "../api/schemas";
@@ -15,8 +15,8 @@ import { SignInCard } from "../components/sign-in-card";
 import { useDictation } from "../components/voice/dictation";
 import { MicButton, MicDialog, MicPanel, MicWave } from "../components/voice/mic";
 import { toast } from "../components/ui/toast";
-import { useT } from "../i18n";
-import { advance, type Draft, ended, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, openDays, type Page, retried, settled, typed } from "../lib/chat";
+import { fill, useT } from "../i18n";
+import { advance, beginsText, type Draft, ended, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, openDays, type Page, type Reading, reading, retried, settled } from "../lib/chat";
 import { dayOf, hour } from "../lib/format";
 import { markdown, spoken } from "../lib/markdown";
 import { cn } from "../lib/utils";
@@ -54,32 +54,35 @@ function YesLeft({ ids }: { ids: string[] }) {
 
 const CLIO = "mb-4 w-fit max-w-full rounded-[20px_20px_20px_6px] bg-bubble px-4 py-[11px] break-words md:max-w-[90%]";
 
-/** What a bubble says and its hour, beside it where there is room, or under it. */
-function Said({ children, ms, className }: { children: ReactNode; ms?: number | null; className?: string }) {
+/** What a bubble says and its hour, beside it where there is room, or under it; with a `foot`, in its
+ * row. */
+function Said({ children, ms, className, foot }: { children: ReactNode; ms?: number | null; className?: string; foot?: ReactNode }) {
   return (
     <div className="flex flex-wrap items-end gap-x-3">
-      <div className="max-w-full min-w-0 [&>:first-child]:mt-0 [&>:last-child]:mb-0">{children}</div>
+      <div className={cn("max-w-full min-w-0 [&>:first-child]:mt-0 [&>:last-child]:mb-0", foot && "basis-full")}>{children}</div>
+      {foot}
       {!!ms && <time className={cn("-mb-0.5 ml-auto text-[11px] leading-5 whitespace-nowrap", className)}>{hour(ms)}</time>}
     </div>
   );
 }
 
-/** What Clio did with the message: 👍 once a turn has it, a clock until then. On the bubble's edge,
- * so nothing moves when it comes or goes. */
-function Mark({ taken }: { taken: boolean }) {
+/** On the message's bubble: the emoji Clio reacted with, or a clock while it waits for its turn (not
+ * at once: most wait for nothing). On its edge, so nothing moves when it comes or goes. */
+function Mark({ emoji }: { emoji?: string | null }) {
   const t = useT().web;
+  const label = emoji ? fill(t.reacted, { emoji }) : t.queued;
   return (
     <span
-      key={String(taken)}
+      key={emoji}
       role="img"
-      aria-label={taken ? t.taken : t.queued}
-      title={taken ? t.taken : t.queued}
+      aria-label={label}
+      title={label}
       className={cn(
-        "absolute -bottom-3 left-2.5 grid h-6 min-w-7 place-items-center rounded-full border bg-card text-[13px] leading-none text-ink2",
-        taken && "motion-safe:animate-pop",
+        "absolute -bottom-3 left-2.5 grid h-6 min-w-7 place-items-center rounded-full border bg-card px-1 text-[13px] leading-none text-ink2",
+        emoji ? "motion-safe:animate-pop" : "animate-late",
       )}
     >
-      {taken ? "👍" : <Clock3 className="size-3.5" strokeWidth={1.9} aria-hidden="true" />}
+      {emoji ?? <Clock3 className="size-3.5" strokeWidth={1.9} aria-hidden="true" />}
     </span>
   );
 }
@@ -99,7 +102,7 @@ const Line = memo(function Line({ m, channel, color, fresh }: { m: Item; channel
         {m.text}
       </p>
     );
-  if (m.sign_in) return <SignInCard name={m.sign_in} />;
+  if (m.sign_in) return <SignInCard name={m.sign_in} channel={channel} />;
   if (m.role === "card") return m.card ? <Card id={m.card.pending_id} /> : null;
   if (m.role === "person") {
     const { text, files } = filesOf(m.text ?? "");
@@ -119,7 +122,7 @@ const Line = memo(function Line({ m, channel, color, fresh }: { m: Item; channel
               {text}
             </Said>
           </div>
-          {!m.failed && (m.turn !== undefined || m.client_id) && <Mark taken={m.turn !== undefined} />}
+          {!m.failed && (m.reaction || (m.client_id && m.turn === undefined)) && <Mark emoji={m.reaction} />}
         </div>
         {m.failed && <span className="mt-1 px-1 text-[11px] text-seal">{t.notSent}</span>}
       </div>
@@ -129,7 +132,7 @@ const Line = memo(function Line({ m, channel, color, fresh }: { m: Item; channel
     <div className={CLIO}>
       <span className="sr-only">{t.clio}: </span>
       <div className={cn(fresh && "motion-safe:animate-arrive")}>
-        <Said ms={m.ts} className="text-muted-foreground">
+        <Said ms={m.ts} className="text-muted-foreground" foot={!!m.apps?.length && <From apps={m.apps} />}>
           {markdown(m.text ?? "")}
         </Said>
       </div>
@@ -137,15 +140,32 @@ const Line = memo(function Line({ m, channel, color, fresh }: { m: Item; channel
   );
 });
 
-/** Clio works: all the page shows of a turn until its answer comes, whole, in this same place. */
-function Working() {
+type AppKey = keyof ReturnType<typeof useT>["web"]["apps"]["names"];
+
+/** `apps` said in one line, as `words` calls each. */
+const listed = (apps: string[], words: Record<AppKey, string>, lang: string) =>
+  new Intl.ListFormat(lang, { type: "conjunction" }).format(apps.flatMap((a) => words[a as AppKey] ?? []));
+
+/** Under Clio's answer: the person's apps it came from. */
+function From({ apps }: { apps: string[] }) {
+  const t = useT().web.apps;
+  const lang = useUi((s) => s.lang);
+  return <p className="mt-1.5 -mb-0.5 text-[11px] leading-5 text-muted-foreground">{fill(t.from, { apps: listed(apps, t.names, lang) })}</p>;
+}
+
+/** Clio works: all the page shows of a turn until its answer comes, whole, in this same place. While
+ * she looks in the person's apps, which. */
+function Working({ apps, first }: Reading) {
   const t = useT().web;
+  const lang = useUi((s) => s.lang);
+  const things = listed(apps, t.apps.things, lang);
   return (
     <div role="status" className={cn(CLIO, "flex items-center gap-2 leading-relaxed text-ink2")}>
-      {t.thinking}
+      {things ? fill(first ? t.apps.knowing : t.apps.reading, { things }) : t.thinking}
       <span className="flex gap-1 pt-1" aria-hidden="true">
-        {["", "[animation-delay:160ms]", "[animation-delay:320ms]"].map((d) => (
-          <i key={d} className={cn("size-[5px] rounded-full bg-current opacity-50 motion-safe:animate-dot", d)} />
+        {/* A delay in a class would lose to `animate-dot`, whose `animation` sets it to 0. */}
+        {[0, 400, 800].map((d) => (
+          <i key={d} style={{ animationDelay: `${d}ms` }} className="size-[5px] rounded-full bg-current opacity-50 motion-safe:animate-dot" />
         ))}
       </span>
     </div>
@@ -185,6 +205,7 @@ function Conversation({ channel }: { channel: string }) {
     [channel],
   );
   const [far, setFar] = useState(false);
+  const [now, setNow] = useState<Reading>({ apps: [], first: false });
   const [options, setOptions] = useState(false);
   const color = colorOf(useChannels().data?.channels.find((c) => c.key === channel));
   const { files, setFiles, add, remove } = useAttached(channel);
@@ -210,7 +231,8 @@ function Conversation({ channel }: { channel: string }) {
   const poke = useRef(() => {});
   const ready = !!known;
   // Her first day opens with her own hello, before any message: the first one answers it.
-  const greets = !!useClioState().data?.first_day && channel === MAIN && ready && !known.before;
+  const firstDay = !!useClioState().data?.first_day && channel === MAIN;
+  const greets = firstDay && ready && !known.before;
   const setChannel = useUi((s) => s.setChannel);
 
   // Deleted (a notification of it tapped, or it was open here): the main chat.
@@ -229,6 +251,21 @@ function Conversation({ channel }: { channel: string }) {
     },
     [],
   );
+
+  // The person writes with no click first: the box has the focus as the channel opens (not on a
+  // phone, whose keyboard would cover the conversation), and takes it back with the first letter.
+  useEffect(() => {
+    const el = writing.current;
+    if (el && !window.matchMedia("(pointer: coarse)").matches) {
+      el.focus({ preventScroll: true });
+      el.setSelectionRange(el.value.length, el.value.length);
+    }
+    const key = (e: KeyboardEvent) => {
+      if (!e.defaultPrevented && beginsText(e, document.activeElement)) writing.current?.focus({ preventScroll: true });
+    };
+    document.addEventListener("keydown", key);
+    return () => document.removeEventListener("keydown", key);
+  }, []);
 
   // The channel's events: every second while a turn runs or messages wait (or one was just
   // sent), every 5 s if not, and at once back on the page or on the network.
@@ -260,7 +297,6 @@ function Conversation({ channel }: { channel: string }) {
           // It had gone, files too.
           if (left.text !== back.text || !left.text) {
             setFiles((fs) => fs.filter((f) => !f.name || !back.failed?.files.includes(f.name)));
-            if (back.idea) ideaSent(back.idea);
           }
         }
         more = !!r.more;
@@ -274,6 +310,7 @@ function Conversation({ channel }: { channel: string }) {
             void mutate(page, { revalidate: false });
           }
           setExtra((x) => advance(x, r, after));
+          setNow((x) => reading(x, r.events));
           setRunning(l.running);
         });
       } catch (e) {
@@ -376,7 +413,6 @@ function Conversation({ channel }: { channel: string }) {
     const words = draft.text.trim();
     const text = [words, names.map((n) => `[File: /Adjuntos/${n}]`).join("\n")].filter(Boolean).join("\n\n");
     const id = idOf(draft, words, names);
-    const idea = draft.idea;
     setDraft(() => EMPTY);
     setFiles([]);
     stick.current = true;
@@ -387,17 +423,13 @@ function Conversation({ channel }: { channel: string }) {
     sending.current = sent.catch(() => undefined);
     try {
       await sent;
-      if (idea) ideaSent(idea);
       live.current.sent = Date.now();
       poke.current();
     } catch (err) {
       // It had arrived: the conversation has it, and what came of it.
-      if (live.current.took.has(id)) {
-        if (idea) ideaSent(idea);
-        return;
-      }
+      if (live.current.took.has(id)) return;
       setExtra((x) => x.filter((m) => m.id !== `local:${id}`));
-      setDraft((d) => giveBack(d, { id, text: words, files: names }, idea));
+      setDraft((d) => giveBack(d, { id, text: words, files: names }));
       setFiles((fs) => [...files, ...fs]);
       const why = err instanceof Error ? err.message : String(err);
       // Another channel is open: nowhere to put its files back.
@@ -496,7 +528,7 @@ function Conversation({ channel }: { channel: string }) {
                 <Line m={m} channel={channel} color={color} fresh={said.some((s) => s.id === m.id)} />
               </Fragment>
             ))}
-            {running && <Working />}
+            {running && <Working {...now} first={now.first || firstDay} />}
           </div>
         </div>
       </div>
@@ -560,7 +592,7 @@ function Conversation({ channel }: { channel: string }) {
               placeholder={over ? t.files.drop : voice.busy ? t.voice[voice.step.is === "opening" ? "opening" : voice.ready ? "on" : "preparing"] : t.write}
               rows={1}
               value={draft.text}
-              onChange={(e) => setDraft((d) => typed(d, e.target.value))}
+              onChange={(e) => setDraft((d) => ({ ...d, text: e.target.value }))}
               onPaste={(e) => {
                 // A screenshot or copied files; text copied with a picture of it stays text.
                 const pasted = e.clipboardData;
@@ -575,10 +607,10 @@ function Conversation({ channel }: { channel: string }) {
               }}
               className={cn(
                 "block min-w-0 resize-none self-center bg-transparent px-1 py-1.5 outline-none [field-sizing:content] placeholder:text-muted-foreground",
-                // While it listens, and with an idea of Clio's, the text has the row for itself.
-                voice.busy || draft.idea ? "order-first basis-full" : "flex-1",
+                // While it listens the text has the row for itself.
+                voice.busy ? "order-first basis-full" : "flex-1",
                 // Clio's words, not the person's: as much of them in view as fits, before they are sent (S-85).
-                draft.idea ? "max-h-[60dvh]" : "max-h-40",
+                "max-h-40",
               )}
             />
             {voice.busy ? (

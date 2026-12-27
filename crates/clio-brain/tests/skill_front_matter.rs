@@ -29,6 +29,7 @@ const ACCEPTED: &[&str] = &[
     "---\nname: e\ndescription: Plain with a comment # here\nmeta:\n  name: not-this-one\nallowed-tools: [Read, Grep]\n---\n",
     "---\n# a comment\ndescription: No name, so the folder's.\n---\n",
     "---\ndescription: Spaces at the end   \n---\n",
+    "---\nname: f\ndescription: \"Says \\\"hi\\\" → a\\\\nb\\nTwo:\\tthree\\n\"\n---\n",
 ];
 
 #[test]

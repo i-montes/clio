@@ -915,6 +915,8 @@ fn web_taken(ids: &[&str], text: &str) -> crate::cli::web::chat::Taken {
                 sign_in: None,
                 answer: None,
                 quiet: false,
+                idea: None,
+                again: false,
             })
             .collect(),
     }

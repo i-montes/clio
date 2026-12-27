@@ -41,7 +41,7 @@ pub struct Question {
     pub ask: fn(&mut Run<'_>) -> Option<Record>,
 }
 
-pub const QUESTIONS: [Question; 4] = [
+pub const QUESTIONS: [Question; 5] = [
     Question {
         id: "vault",
         step: Step::Vault,
@@ -62,6 +62,14 @@ pub const QUESTIONS: [Question; 4] = [
                 && !vault_seal::sealed(d)
         },
         ask: |r| r.ask_sealed().map(Record::new),
+    },
+    Question {
+        id: "claude.own",
+        step: Step::Model,
+        pending: |d| {
+            unanswered(d, "claude.own") && crate::cli::own_claude::found(&d.home).is_some()
+        },
+        ask: |r| r.ask_own_claude().map(Record::new),
     },
     Question {
         id: "model",
@@ -135,6 +143,13 @@ pub fn phrase_unseen(dirs: &Dirs) -> bool {
     is("vault.phrase", "generated") && !is("vault.recovery", "seen")
 }
 
+/// Tailscale is here because the setup installed it for the page (`Run::ask_phone`).
+pub fn installed_tailscale(dirs: &Dirs) -> bool {
+    load(dirs)
+        .get("tailscale")
+        .is_some_and(|r| r.answer == "installed")
+}
+
 /// `answers.json` exists but cannot be read: what it says (a generated passphrase not yet seen)
 /// is unknown, so whoever guards the only copy must not take that for "nothing generated".
 pub fn answers_unreadable(dirs: &Dirs) -> bool {
@@ -149,6 +164,12 @@ pub fn first_day_pending(dirs: &Dirs) -> bool {
     load(dirs)
         .get("first_day")
         .is_some_and(|r| r.answer == "pending")
+}
+
+/// When the last answer was noted (`answers.json`'s own time).
+pub fn noted_ms(dirs: &Dirs) -> Option<i64> {
+    let at = std::fs::metadata(path(dirs)).ok()?.modified().ok()?;
+    i64::try_from(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis()).ok()
 }
 
 /// Whether this is the first look at `~/.agents/skills` on a new install (S-87): what it finds is

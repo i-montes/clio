@@ -34,7 +34,7 @@ const READS: [&str; 9] = [
     "/api/tasks",
 ];
 
-const WRITES: [&str; 19] = [
+const WRITES: [&str; 18] = [
     "/api/parts/mcp/srv/on",
     "/api/parts/mcp/srv/confirm",
     "/api/parts/mcp/srv/remove",
@@ -52,7 +52,6 @@ const WRITES: [&str; 19] = [
     "/api/tasks/t1/done",
     "/api/tasks/t1/cancel",
     "/api/tasks/ideas/1/start",
-    "/api/tasks/ideas/1/started",
     "/api/tasks/ideas/1/hide",
 ];
 
@@ -652,7 +651,6 @@ fn a_pasted_address_finishes_the_sign_in_from_another_device() {
         super::chat::ended(d, "principal", t, &away::Outcome::Done);
         Some((names, mcp_login::is_on(d, "notes")))
     };
-    let notes = |on: bool| Some((vec!["notes".to_owned()], on));
     let sign = "/api/parts/mcp/notes/login";
     let paste = format!("{sign}/address");
     let said = RefCell::new(String::new());
@@ -683,10 +681,11 @@ fn a_pasted_address_finishes_the_sign_in_from_another_device() {
     let kept = || vault::lets(d, "mcp-notes-access", "mcp", "notes.example.com");
 
     start();
-    // One at a time, as always; and an address is for the server whose sign-in waits.
-    let second = p.post(sign, &json!({ "pasted": true }));
-    assert_eq!(second.status, 422);
-    assert!(second.body.contains(r#""kind":"busy""#), "{}", second.body);
+    // Begun again (its page was loaded again), the open one is given up and the new one goes on.
+    start();
+    assert_eq!(told(), None, "its button is still in the chat");
+    assert_eq!(p.get(sign)["waits"], true);
+    // An address is for the server whose sign-in waits.
     let other = "/api/parts/mcp/other/login/address";
     assert_eq!(send(other, back("st-0123456789")), 422);
     assert_eq!(send(&paste, back("st-another")), 200);
@@ -696,14 +695,14 @@ fn a_pasted_address_finishes_the_sign_in_from_another_device() {
         "{s}"
     );
     assert_eq!(s["kind"], "wrong-address");
-    assert_eq!(told(), notes(false));
+    assert_eq!(told(), None);
     assert_eq!(send(&paste, back("st-0123456789")), 422, "it ended");
     start();
     assert_eq!(send(&paste, Value::Null), 200);
     let s = ended();
     assert!(s["error"].to_string().contains("nothing was pasted"), "{s}");
     assert_eq!(s["kind"], "", "none the page has words for");
-    assert_eq!(told(), notes(false));
+    assert_eq!(told(), None);
     assert_eq!(kept(), Ok(false));
     assert_eq!(*given.lock().unwrap(), "", "no code was redeemed");
 
@@ -713,7 +712,8 @@ fn a_pasted_address_finishes_the_sign_in_from_another_device() {
     assert!(s["said"].to_string().contains("signed in"), "{s}");
     assert_eq!(s["kind"], Value::Null);
     // Off still: these canned words list no tools of it.
-    assert_eq!((told(), told()), (notes(false), None));
+    assert_eq!(told(), Some((vec!["notes".to_owned()], false)));
+    assert_eq!(told(), None);
     assert_eq!(kept(), Ok(true));
     assert!(given.lock().unwrap().contains(code));
     assert!(!holds_part(&said.borrow(), code));
@@ -951,7 +951,8 @@ fn the_board_is_read_and_closed_from_the_page() {
     let board = p.get("/api/tasks");
     assert_eq!(
         board["suggestions"],
-        json!([{"id": 1, "title": "back up the photos", "why": "they are only here"}]),
+        json!([{"id": 1, "title": "back up the photos", "why": "they are only here",
+            "prompt": "back up the photos", "on": null}]),
         "{board}"
     );
     let all = board["tasks"].as_array().unwrap();
@@ -974,11 +975,12 @@ fn the_board_is_read_and_closed_from_the_page() {
     assert_eq!(p.post("/api/tasksx", &json!({})).status, 404);
 }
 
-// S-85: the page starts an idea as `/start N` does. It gets the text, cleaned, for the box of the
-// channel whose conversation left it (the main chat when that is gone), and nothing is sent nor
-// started; it is started when the person sent it. Hidden is `/hide N`, and a command is never given.
+// S-85: one tap leaves the idea for a turn of Clio's own in the channel whose conversation left it
+// (the main chat when that is gone), once. Until its words go to the model it is open, so one that
+// could not start is there to try again; the page has its text whole, cleaned, to read. Hidden is
+// `/hide N`, and a command is never started.
 #[test]
-fn an_idea_goes_to_the_box_of_its_channel_and_is_started_only_when_sent() {
+fn an_idea_waits_for_its_own_turn_in_its_channel() {
     let t = tempfile::tempdir().unwrap();
     let d = dirs_in(t.path());
     let channels = super::super::channels::dir(&d);
@@ -1007,23 +1009,36 @@ fn an_idea_goes_to_the_box_of_its_channel_and_is_started_only_when_sent() {
     let open = || p.get("/api/tasks")["suggestions"].clone();
     let said = "Busca cajas\ny pide <b>tres</b>.";
     let before = fs::read_to_string(&file).unwrap();
-    let got = p.ok("/api/tasks/ideas/1/start", &json!({}));
-    assert_eq!(got, json!({ "text": said, "channel": "casa" }));
+    assert_eq!(open()[0]["prompt"], said);
+    assert!(open()[0]["on"].is_null());
+    for _ in 0..2 {
+        let got = p.ok("/api/tasks/ideas/1/start", &json!({}));
+        assert_eq!(got, json!({ "channel": "casa" }));
+    }
     let got = p.ok("/api/tasks/ideas/2/start", &json!({}));
-    assert_eq!(got, json!({ "text": "dos", "channel": "principal" }));
-    assert_eq!(fs::read_to_string(&file).unwrap(), before, "not started");
-    assert!(!super::chat::any_waits(&d), "nothing is sent");
+    assert_eq!(got, json!({ "channel": "principal" }));
     assert_eq!(p.post("/api/tasks/ideas/3/start", &json!({})).status, 422);
+    assert_eq!(fs::read_to_string(&file).unwrap(), before, "still open");
+    assert!(!super::chat::any_waits(&d), "no word of the person's");
+    assert_eq!(
+        (&open()[0]["on"], &open()[1]["on"]),
+        (&json!("next"), &json!("next"))
+    );
 
-    p.ok("/api/tasks/ideas/1/started", &json!({}));
+    // Its turn takes it, and it is started once its words go.
+    let t = super::chat::take(&d, "casa").unwrap().unwrap();
+    assert_eq!((t.idea(), t.no_words()), (Some((1, false)), true));
+    assert!(super::chat::take(&d, "casa").unwrap().is_none(), "once");
+    super::super::suggestions::started(&d, 1);
+    let on = open();
+    let first = on.as_array().unwrap().iter().find(|i| i["id"] == 1);
+    assert_eq!(first.unwrap()["on"], "working");
+    super::chat::ended(&d, "casa", t, &super::super::away::Outcome::Done);
     assert_eq!(p.post("/api/tasks/ideas/1/start", &json!({})).status, 422);
     p.ok("/api/tasks/ideas/2/hide", &json!({}));
     let left = open();
     assert!(left.as_array().unwrap().len() == 1 && left[0]["id"] == 3);
-    let kept: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-    assert!(kept["items"][0]["started_ms"].is_i64() && kept["items"][0]["hidden_ms"].is_null());
-    assert!(kept["items"][1]["hidden_ms"].is_i64());
-    for (path, status) in [("2/hide", 422), ("x/started", 404), ("1/open", 404)] {
+    for (path, status) in [("2/hide", 422), ("1/started", 404), ("1/open", 404)] {
         let got = p.post(&format!("/api/tasks/ideas/{path}"), &json!({}));
         assert_eq!(got.status, status, "{path}");
     }

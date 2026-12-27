@@ -37,6 +37,10 @@ export const MsgSchema = z.object({
   /** Clio's is Markdown: drawn by `lib/markdown`, never as HTML. One a turn, the last she wrote. */
   text: z.string().nullish(),
   ts: z.number().nullish(),
+  /** The person's: the emoji Clio reacted to it with. */
+  reaction: z.string().nullish(),
+  /** Clio's: the person's apps that answered her in that turn, where what she says came from. */
+  apps: z.array(z.string()).nullish(),
   /** An approval card: its item, whole and with its digest, comes from `/api/pending`. */
   card: z.object({ pending_id: z.string() }).nullish(),
   /** A card too: the connection the person signs in to with its button. */
@@ -65,12 +69,14 @@ export const EventSchema = z.object({
   seq: z.number().int(),
   at_ms: z.number().nullish(),
   /** `text_delta` and `tool` are the terminal's to draw: the page shows a turn's answer whole. */
-  kind: z.enum(["turn_start", "text_delta", "tool", "card", "note", "turn_end", "error"]),
+  kind: z.enum(["turn_start", "text_delta", "tool", "reaction", "card", "note", "turn_end", "error"]),
   text: z.string().nullish(),
   turn: z.number().int().nullish(),
   client_ids: z.array(z.string()).nullish(),
   name: z.string().nullish(),
   state: z.enum(["start", "end"]).nullish(),
+  /** A tool's that begins: the app of the person's it looks in, if it is one the page names. */
+  app: z.string().nullish(),
   /** A tool that ended with an error. */
   error: z.boolean().nullish(),
   pending_id: z.string().nullish(),

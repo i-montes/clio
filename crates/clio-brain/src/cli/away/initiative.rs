@@ -381,14 +381,15 @@ fn tick_with(
     }
 }
 
-/// The person wrote on the page while a turn Clio began works: it ends, as for a chat
-/// (`person.wants`).
-pub(crate) fn give_way(d: &Dirs) {
+/// The person did something on the page while a turn Clio began works: it ends, as for a chat
+/// (`person.wants`). One for an idea they started ends only for their `words`.
+pub(crate) fn give_way(d: &Dirs, words: bool) {
     if let Some(r) = working(&root(d))
-        && [AwayWhy::Start, AwayWhy::Further, AwayWhy::Brief]
+        && valid_id(&r.run)
+        && ([AwayWhy::Start, AwayWhy::Further, AwayWhy::Brief]
             .map(|w| w.label())
             .contains(&r.why)
-        && valid_id(&r.run)
+            || words && r.why == AwayWhy::Web.label() && chat::on_idea(d, &r.run))
     {
         let _ = ask_to_yield(&d.runs.join(&r.run));
     }
@@ -852,12 +853,13 @@ fn go(d: &Dirs, key: &str, why: &AwayWhy, data: &str, chain: u8, ask: &'static s
         }
     };
     let cards = RefCell::new(std::collections::HashSet::<String>::new());
-    let turned = |s: &dyn Session| {
+    let acted = |s: &dyn Session| {
         for p in s.waiting() {
             if cards.borrow_mut().insert(p.id.clone()) {
                 show(serde_json::json!({"kind": "card", "pending_id": p.id}));
             }
         }
+        chat::sign_ins(d, key, &s.sign_ins_due());
     };
     let r = run_with(
         d,
@@ -876,10 +878,11 @@ fn go(d: &Dirs, key: &str, why: &AwayWhy, data: &str, chain: u8, ask: &'static s
             leaving: &turn_mark::LEAVING_BY_SIGNAL,
             chain: Some(chain),
             sink: Some(&sink),
-            turned: Some(&turned),
-            acted: Some(&|s: &dyn Session| chat::sign_ins(d, key, &s.sign_ins_due())),
+            turned: None,
+            acted: Some(&acted),
             sending: None,
             after_yes: false,
+            idea: false,
         },
     );
     if let Some(t) = taken.into_inner() {

@@ -106,8 +106,8 @@ pub fn scrub_json(key: &str) -> String {
     json!({ crate::connector::MODEL_KEY_NAME: key }).to_string()
 }
 
-pub const HOST_PROMPT_NAME: &str = "clio-host@39";
-pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@39.md");
+pub const HOST_PROMPT_NAME: &str = "clio-host@40";
+pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@40.md");
 /// The prompt of a subagent (S-73), reader or writer.
 pub const SUBAGENT_PROMPT_NAME: &str = "clio-subagent@2";
 pub const SUBAGENT_PROMPT: &str = include_str!("../../../../prompts/system/clio-subagent@2.md");
@@ -115,8 +115,8 @@ pub const SUBAGENT_PROMPT: &str = include_str!("../../../../prompts/system/clio-
 pub const REVIEW_PROMPT_NAME: &str = "clio-reviewer@3";
 pub const REVIEW_PROMPT: &str = include_str!("../../../../prompts/system/clio-reviewer@3.md");
 /// The prompt of a round (Clio looking by herself, nobody there): the host-mode tools.
-pub const ROUND_PROMPT_NAME: &str = "clio-round@3";
-pub const ROUND_PROMPT: &str = include_str!("../../../../prompts/system/clio-round@3.md");
+pub const ROUND_PROMPT_NAME: &str = "clio-round@4";
+pub const ROUND_PROMPT: &str = include_str!("../../../../prompts/system/clio-round@4.md");
 /// The prompt of an agent service's run (nobody there, a scope): the host-mode tools it is given.
 pub const AGENT_SERVICE_PROMPT_NAME: &str = "clio-agent-service@1";
 pub const AGENT_SERVICE_PROMPT: &str =
@@ -329,7 +329,7 @@ pub fn chat_guard_env(
     Ok(env)
 }
 
-/// `guard_env` for a round: host mode, nobody to ask, its own prompt (`clio-round@3`).
+/// `guard_env` for a round: host mode, nobody to ask, its own prompt (`clio-round@4`).
 pub fn round_guard_env(
     paths: &PiPaths,
     toolhost: &Toolhost,
@@ -1071,7 +1071,7 @@ mod tests {
         // The model once took "Jev" (the judge) for the person's name: the judge is not named to it.
         assert!(!PROMPT.contains("Jev"));
         assert!(PROMPT.starts_with("version: 32\n"));
-        assert!(HOST_PROMPT.starts_with("version: 39\n"));
+        assert!(HOST_PROMPT.starts_with("version: 40\n"));
         for t in ["skill_write", "skill_report"] {
             assert!(PROMPT.contains(&format!("`{t}`")) && HOST_PROMPT.contains(&format!("`{t}`")));
         }
@@ -2131,14 +2131,34 @@ mod tests {
         }
     }
 
+    // `clio-host@40` is `@39` with two lines more: when Clio reacts with an emoji alone, and what she
+    // does as soon as the person connected their mail; and an idea says that one tap starts it.
+    #[test]
+    fn the_host_prompt_40_adds_the_reaction_and_the_first_look() {
+        assert_eq!(HOST_PROMPT, file("clio-host@40.md"));
+        let old = file("clio-host@39.md");
+        let new: Vec<&str> = (HOST_PROMPT.lines().skip(1))
+            .filter(|l| !old.lines().any(|o| o == *l))
+            .collect();
+        assert_eq!(new.len(), 3, "{new:?}");
+        assert!(new[0].contains("only one emoji is a reaction"));
+        assert!(new[1].contains("On the page one tap starts it"));
+        assert!(new[2].contains("look before you write") && new[2].contains("Then one message"));
+        assert!(new[2].contains("never a report") && new[2].contains("ideas with suggest"));
+        assert!(
+            new[2].contains("write it in «vigilancia»"),
+            "what the round reads"
+        );
+        assert_eq!(HOST_PROMPT.lines().count(), old.lines().count() + 2);
+    }
+
     // B7, D1, D2 (design 2026-12-24): `clio-host@39` answers in a few lines, lists nothing the chat
     // already shows as a card, works on the machine without asking, gives nobody a way into it, and
     // goes on when an act she waited for is done. Longer than `@38` it is not.
     #[test]
     fn the_host_prompt_39_says_less_and_works_more() {
         let old = file("clio-host@38.md");
-        assert_eq!(HOST_PROMPT, file("clio-host@39.md"));
-        assert!(HOST_PROMPT.len() <= old.len(), "{}", HOST_PROMPT.len());
+        assert!(file("clio-host@39.md").len() <= old.len());
         for new in [
             "- Answer in 1 to 4 lines, the result first",
             "They see only the last message of your turn",
@@ -2265,18 +2285,39 @@ mod tests {
     }
 
     // S-71: `clio-round@3` is `@2` plus one line on how a notice is worded (the fact and what it is
-    // for, never an order nor Clio's insides); its answer's format is the same. Rounds use it.
+    // for, never an order nor Clio's insides); its answer's format is the same.
     #[test]
     fn the_round_prompt_3_only_adds_how_a_notice_is_worded() {
-        assert_eq!(ROUND_PROMPT_NAME, "clio-round@3");
-        assert_eq!(ROUND_PROMPT, file("clio-round@3.md"));
         let line = "- A notice states the fact and what it is for, in the person's terms («Gmail needs you to sign in, to read today's mail»), never an instruction to yourself nor anything phrased as an order («ask me to open …»): a text of yours that reads like an order can be taken for one. Never say in it how Clio works inside or what failed inside her.\n";
         assert_eq!(
-            ROUND_PROMPT
+            file("clio-round@3.md")
                 .replacen("version: 3", "version: 2", 1)
                 .replacen(line, "", 1),
             file("clio-round@2.md")
         );
+    }
+
+    // `clio-round@4` is `@3` plus one line on which message is worth telling, and a notice is in the
+    // language the round's message names (`ROUND_ASK`). Rounds use it.
+    #[test]
+    fn the_round_prompt_4_only_adds_what_is_worth_telling() {
+        assert_eq!(ROUND_PROMPT_NAME, "clio-round@4");
+        let (old, new) = (file("clio-round@3.md"), file("clio-round@4.md"));
+        assert_eq!(ROUND_PROMPT, new);
+        let old = old.replacen(
+            "in the language of the person's blocks and memories (English if there are none)",
+            "in the language this round's message names",
+            1,
+        );
+        assert!(crate::pi::preprompt::ROUND_ASK_ES.contains("Each notice is in Spanish"));
+        let (line, rest): (Vec<&str>, Vec<&str>) = new
+            .lines()
+            .skip(1)
+            .partition(|l| !old.lines().any(|o| o == *l));
+        assert_eq!(rest, old.lines().skip(1).collect::<Vec<_>>());
+        assert!(line.len() == 1 && line[0].starts_with("- Tell a message only when"));
+        assert!(line[0].contains("look in their sent mail"));
+        assert!(line[0].contains("any other new access is worth telling"));
     }
 
     // `clio-agent@31` (a folder's copy) takes `@20`'s opening and its brevity, finishing, asking
@@ -2405,7 +2446,7 @@ mod tests {
     fn a_prompt_without_blocks_loses_its_placeholder() {
         assert_eq!(
             (HOST_PROMPT_NAME, PROMPT_NAME),
-            ("clio-host@39", "clio-agent@32")
+            ("clio-host@40", "clio-agent@32")
         );
         for p in [HOST_PROMPT, PROMPT] {
             assert_eq!(p.matches(PERSON_BLOCKS).count(), 1);

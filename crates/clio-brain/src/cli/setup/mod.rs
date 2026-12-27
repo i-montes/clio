@@ -85,6 +85,17 @@ pub trait Ui {
     fn outside(&mut self, f: &mut dyn FnMut());
     /// Runs `f` while the screen keeps moving.
     fn busy(&mut self, f: &mut (dyn FnMut() + Send));
+    /// `link` until `done()`, asked every second, with no key to press; `false`: the person left
+    /// it for later, or there is no screen.
+    fn link(&mut self, link: Link, done: &mut dyn FnMut() -> bool) -> bool;
+}
+
+/// An address the person opens on this device or, by its QR code, on their phone.
+#[derive(Debug, Clone)]
+pub struct Link {
+    pub title: String,
+    pub url: String,
+    pub hint: String,
 }
 
 /// What the flags said, and where Clio is.
@@ -258,6 +269,23 @@ impl Sys {
 
     pub fn find(&self, name: &str) -> Option<PathBuf> {
         self.dirs.iter().map(|d| d.join(name)).find(|p| p.is_file())
+    }
+
+    /// `tailscale`: the system's on Linux; on a Mac the command its app installs, from the `PATH`
+    /// as the page runs it.
+    pub fn tailscale(&self) -> Option<PathBuf> {
+        if self.linux || self.fake {
+            return self.find("tailscale");
+        }
+        let path = std::env::var("PATH").unwrap_or_default();
+        clio_brain::pi::install::find_in_path("tailscale", &path)
+    }
+
+    /// Tailscale is here and connected.
+    pub fn on_tailnet(&self) -> bool {
+        use super::web::tailnet::{dns, status_at};
+        self.tailscale()
+            .is_some_and(|t| dns(&status_at(&t)).is_some())
     }
 
     /// systemd is there and lingering is off for this user (the timer stops at logout).
@@ -566,6 +594,10 @@ impl Ui for Plain {
 
     fn busy(&mut self, f: &mut (dyn FnMut() + Send)) {
         f();
+    }
+
+    fn link(&mut self, _: Link, _: &mut dyn FnMut() -> bool) -> bool {
+        false
     }
 }
 

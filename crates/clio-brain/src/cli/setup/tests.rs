@@ -13,10 +13,10 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use super::fetch::{self, Archive, Fail, MemoryPin, Release};
-use super::screen::{self, Page, View};
+use super::screen::{self, Page, Pages, View};
 use super::steps::{Action, Step};
 use super::text::{Lang, M};
-use super::{Answer, Ask, Opts, St, Sys, Ui};
+use super::{Answer, Ask, Link, Opts, St, Sys, Ui};
 use crate::cli::home::Dirs;
 use crate::cli::tui::theme::Theme;
 
@@ -88,6 +88,9 @@ struct FakeUi {
     pages: VecDeque<Page>,
     /// The wizard's pages that waited for something else, by title.
     waited: Vec<String>,
+    /// The addresses shown to open; `leaves`: each is left for later.
+    links: Vec<Link>,
+    leaves: bool,
 }
 
 fn page_title(p: &Page) -> String {
@@ -136,6 +139,10 @@ impl Ui for FakeUi {
     fn busy(&mut self, f: &mut (dyn FnMut() + Send)) {
         f();
     }
+    fn link(&mut self, link: Link, done: &mut dyn FnMut() -> bool) -> bool {
+        self.links.push(link);
+        !self.leaves && Pages::wait(self, Page::Doing, done)
+    }
 }
 
 fn fake_sys(dir: &Path) -> Sys {
@@ -155,6 +162,8 @@ fn fake_sys(dir: &Path) -> Sys {
 // ---- the screens -------------------------------------------------------------------------------
 
 const PASS: &str = "correct-horse-battery";
+/// As long as Tailscale's own.
+const ALLOW: &str = "https://login.tailscale.com/f/serve?node=n1234567890CNTRL";
 
 /// Every state of the gallery, in `lang`: (name, view).
 fn states(lang: Lang, home: &Path) -> Vec<(&'static str, View)> {
@@ -166,6 +175,13 @@ fn states(lang: Lang, home: &Path) -> Vec<(&'static str, View)> {
         let mut v = View::new(Some(lang));
         v.page = page;
         v
+    };
+    let link = |title: M, url: &str, hint: M| {
+        view(Page::Link(Link {
+            title: t(title),
+            url: url.into(),
+            hint: t(hint),
+        }))
     };
     let doing = |rows: Vec<(Step, St)>| {
         let mut v = view(Page::Doing);
@@ -284,6 +300,52 @@ fn states(lang: Lang, home: &Path) -> Vec<(&'static str, View)> {
             }),
         ),
         (
+            "phone",
+            view(Page::Choice {
+                title: t(M::PhoneTitle),
+                lines: vec![t(M::PhoneHint)],
+                options: vec![t(M::PhoneYes), t(M::PhoneNo)],
+                sel: 0,
+            }),
+        ),
+        (
+            "tailscale-sudo",
+            view(Page::Choice {
+                title: t(M::SudoTitle),
+                lines: vec![
+                    M::SudoBwrap.fill(lang, &["apt"]),
+                    t(M::SudoTailscale),
+                    t(M::SudoOperator),
+                    t(M::SudoRuns),
+                    "  sudo /usr/bin/apt-get -o DPkg::Lock::Timeout=300 update -qq".into(),
+                    "  sudo /usr/bin/apt-get -o DPkg::Lock::Timeout=300 install -y -qq bubblewrap"
+                        .into(),
+                    "  sudo /usr/bin/sh /run/user/1000/clio/tailscale-install.sh".into(),
+                    "  sudo /usr/bin/tailscale set --operator=someone".into(),
+                    t(M::SudoHow),
+                ],
+                options: vec![t(M::SudoGo), t(M::SudoSkip)],
+                sel: 0,
+            }),
+        ),
+        (
+            "tailscale-sign-in",
+            link(
+                M::TailscaleTitle,
+                "https://login.tailscale.com/a/1a2b3c4d5e6f7a",
+                M::TailscaleHint,
+            ),
+        ),
+        (
+            "tailscale-mac",
+            link(
+                M::TailscaleMacTitle,
+                "https://tailscale.com/download",
+                M::TailscaleMacHint,
+            ),
+        ),
+        ("tailscale-allow", link(M::AllowTitle, ALLOW, M::AllowHint)),
+        (
             "failed-step",
             doing(vec![
                 (Step::Folders, St::Done(t(M::NoteCreated))),
@@ -359,6 +421,39 @@ fn every_screen_fits_80x24_in_both_languages_and_secrets_are_masked() {
             }
         }
     }
+}
+
+// The address to open comes with its own code, whole. Without half blocks, in a narrow terminal,
+// or for an address whose code is taller than 24 rows leave, the address and the words alone.
+#[test]
+fn an_address_to_open_comes_with_its_code_only_where_it_fits() {
+    let page = |url: &str| {
+        let mut v = View::new(Some(Lang::Es));
+        v.page = Page::Link(Link {
+            title: "Entra".into(),
+            url: url.into(),
+            hint: "Sigo sola.".into(),
+        });
+        v
+    };
+    let shown = |url: &str, unicode: bool, w: usize| {
+        let body = screen::lines(&page(url), Theme::decide(true, unicode, "truecolor"), w);
+        let said: Vec<String> = body.iter().map(ToString::to_string).collect();
+        assert!(said.iter().any(|l| l.contains("Sigo sola.")), "{said:#?}");
+        // The code is every span on its own white.
+        let white = Some(ratatui::style::Color::Indexed(crate::cli::qr::WHITE));
+        let spans = body.iter().flat_map(|l| &l.spans);
+        spans
+            .filter(|s| s.style.bg == white)
+            .map(|s| s.content.to_string())
+            .collect::<Vec<_>>()
+    };
+    let code = shown(ALLOW, true, 80);
+    assert!(crate::cli::qr::tests::is_code_of(&code, ALLOW), "{code:#?}");
+    assert!(shown(ALLOW, false, 80).is_empty());
+    assert!(shown(ALLOW, true, 60).is_empty());
+    let long = format!("https://headscale.example.com/register/{}", "a".repeat(64));
+    assert!(shown(&long, true, 200).is_empty());
 }
 
 #[test]
@@ -997,7 +1092,10 @@ fn a_config_that_does_not_load_leaves_the_judge_and_says_why() {
 #[test]
 fn the_judge_is_no_longer_a_question() {
     let ids: Vec<&str> = super::questions::QUESTIONS.iter().map(|q| q.id).collect();
-    assert_eq!(ids, ["vault", "vault.unattended", "model", "mcp"]);
+    assert_eq!(
+        ids,
+        ["vault", "vault.unattended", "claude.own", "model", "mcp"]
+    );
 }
 
 // Away is always on: neither a fresh install nor an update asks about it, and none waits for it.
@@ -1221,6 +1319,7 @@ fn remove(
             voice: None,
             voice_here: None,
             browser: None,
+            tailscale: None,
         },
         opts,
         &mut ui,
@@ -1449,6 +1548,7 @@ fn run_on<'a>(home: &Path, sys: Sys, ui: &'a mut FakeUi) -> super::steps::Run<'a
         voice: None,
         voice_here: None,
         browser: None,
+        tailscale: None,
     };
     super::run_with(&dirs(home), Lang::En, sys, pins, opts, ui)
 }
@@ -1550,6 +1650,51 @@ fn claude_sign_in_comes_at_the_end_and_its_failure_points_back_to_the_installer(
     let en = |m: M| m.get(Lang::En).to_owned();
     assert_eq!(ui.asked, [en(M::VaultNewTitle), en(M::ModelTitle)]);
     assert_eq!(ui.rows[&0], St::Warn(en(M::NoteLater)));
+}
+
+// S-97: the person's own Claude Code is one question, before the model's: with a yes the model is not
+// asked and Clio thinks with its session; with a no, or none there, it is as before.
+#[test]
+fn the_persons_own_claude_code_is_one_question() {
+    let en = |m: M| m.get(Lang::En).to_owned();
+    let asked = |session: bool, answers: &[usize]| {
+        let t = tempfile::tempdir().unwrap();
+        let c = t.path().join(".claude");
+        write(
+            &c.join("skills/notes/SKILL.md"),
+            b"---\nname: notes\ndescription: Takes notes.\n---\n\nx\n",
+        );
+        if session {
+            let until = crate::cli::now_ms() + 3_600_000;
+            let v = serde_json::json!({"claudeAiOauth": {"accessToken": "a", "refreshToken": "r", "expiresAt": until}});
+            write(&c.join(".credentials.json"), v.to_string().as_bytes());
+        }
+        let mut ui = FakeUi {
+            answers: std::iter::once(Answer::Secret(SecretValue::new(PASS.into())))
+                .chain(answers.iter().map(|n| Answer::Choice(*n)))
+                .collect(),
+            ..FakeUi::default()
+        };
+        let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+        r.ask_all(&[Step::Vault, Step::Model]);
+        let said: Vec<_> = r
+            .answers
+            .said
+            .iter()
+            .map(|(id, a)| (*id, a.answer.clone()))
+            .collect();
+        drop(r);
+        (ui.asked[1..].to_vec(), said)
+    };
+    let own = en(M::OwnClaudeTitleOne);
+    let (titles, said) = asked(true, &[0]);
+    assert_eq!(titles, std::slice::from_ref(&own));
+    assert!(said.contains(&("claude.own", "yes".into())), "{said:?}");
+    let (titles, said) = asked(true, &[1, 3]);
+    assert_eq!(titles, [own.clone(), en(M::ModelTitle)]);
+    assert!(said.contains(&("claude.own", "no".into())), "{said:?}");
+    // Skills and no session: they are Clio's, and the model is asked.
+    assert_eq!(asked(false, &[0, 3]).0, [own, en(M::ModelTitle)]);
 }
 
 // The language screen starts on the saved language, else the locale's.
@@ -2090,6 +2235,7 @@ fn web_search_comes_ticked_and_its_token_is_asked_only_when_the_vault_lacks_it()
             voice: None,
             voice_here: None,
             browser: None,
+            tailscale: None,
         };
         let mut r = super::run_with(&dirs(t.path()), Lang::En, sys, pins, opts, &mut ui);
         r.ask_all(&[Step::Mcp]);
@@ -2590,6 +2736,227 @@ fn a_new_install_that_goes_on_in_the_page_leaves_the_rest_to_it() {
     }
 }
 
+/// The body of a `tailscale` that logs what changes something: nobody is signed in until `up`
+/// runs, then it says once where to sign in and, asked again, that the person did.
+const TAILSCALE: &str = r#"D=$(dirname "$0")
+case "$1" in
+status)
+  if [ -e "$D/in" ]; then
+    echo '{"BackendState":"Running","Self":{"DNSName":"vps.tail1234.ts.net."}}'
+  elif [ -e "$D/up.pid" ]; then
+    echo '{"BackendState":"NeedsLogin","AuthURL":"https://login.tailscale.com/a/1a2b3c"}'
+    touch "$D/in"
+  else
+    echo '{"BackendState":"NeedsLogin","AuthURL":""}'
+  fi ;;
+up)
+  echo "tailscale $*" >> "$D/calls.log"; echo $$ > "$D/up.pid"
+  while :; do sleep 0.05; done ;;
+*) echo "tailscale $*" >> "$D/calls.log" ;;
+esac"#;
+
+/// A new install of a machine with a service manager and `sudo`, whose person answers `answers`;
+/// `installer`: the body of Tailscale's. Gives what ran, the notes, and the screens.
+#[cfg(target_os = "linux")]
+fn phone_run(
+    here: bool,
+    installer: &str,
+    ui: FakeUi,
+) -> (tempfile::TempDir, String, Option<String>, FakeUi) {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path().join("sys");
+    let log = "echo \"$(basename \"$0\") $*\" >> \"$(dirname \"$0\")/calls.log\"";
+    script(&dir.join("sudo"), &format!("{log}\nexec \"$@\""));
+    script(&dir.join("systemctl"), "exit 0");
+    std::os::unix::fs::symlink("/bin/sh", dir.join("sh")).unwrap();
+    script(&t.path().join("tailscale"), TAILSCALE);
+    if here {
+        script(&dir.join("tailscale"), TAILSCALE);
+    }
+    let src = t.path().join("install.sh");
+    script(&src, installer);
+    let mut ui = ui;
+    {
+        let mut r = fresh_run(t.path(), fake_sys(&dir), &mut ui);
+        r.pins.tailscale = Some(src.display().to_string());
+        r.ask_all(&[]);
+        r.all(&[Step::Folders]);
+        assert!(r.page && !r.failed && r.blocked.is_none());
+    }
+    // Nothing of Clio's stays running, nor the installer it brought.
+    if let Ok(pid) = std::fs::read_to_string(dir.join("up.pid")) {
+        assert!(
+            !Path::new("/proc").join(pid.trim()).exists(),
+            "`up` runs on"
+        );
+    }
+    let d = dirs(t.path());
+    assert!(
+        !d.runtime
+            .as_ref()
+            .unwrap()
+            .join("tailscale-install.sh")
+            .exists()
+    );
+    let noted = super::questions::load(&d).remove("tailscale");
+    let calls = std::fs::read_to_string(dir.join("calls.log")).unwrap_or_default();
+    (t, calls, noted.map(|r| r.answer), ui)
+}
+
+/// An installer that puts `tailscale` where the setup looks for it (the fake system's folder).
+#[cfg(target_os = "linux")]
+const INSTALLS: &str =
+    r#"H=$(cd "$(dirname "$0")/../.." && pwd); cp "$H/tailscale" "$H/sys/tailscale""#;
+
+// The page on the phone too: a yes installs Tailscale with its own installer and makes the person
+// its operator in the one sudo moment, shown before it runs; then the address to sign in at, until
+// they are in. One that was there already is only signed in, and is not noted as Clio's.
+#[cfg(target_os = "linux")] // no sudo and no installer on a Mac
+#[test]
+fn a_yes_to_the_phone_installs_tailscale_and_signs_in() {
+    let en = |m: M| m.get(Lang::En).to_owned();
+    for here in [false, true] {
+        let ui = FakeUi {
+            // In the page, on the phone too, and the sudo moment.
+            answers: [Answer::Choice(0), Answer::Choice(0), Answer::Choice(0)].into(),
+            ..FakeUi::default()
+        };
+        let (t, calls, noted, ui) = phone_run(here, INSTALLS, ui);
+        assert_eq!(
+            ui.asked,
+            [en(M::WhereTitle), en(M::PhoneTitle), en(M::SudoTitle)]
+        );
+        let sys = t.path().join("sys");
+        let installer = t.path().join("run/clio/tailscale-install.sh");
+        let (sys, installer) = (sys.display(), installer.display());
+        let root = [
+            format!("sudo {sys}/sh {installer}"),
+            format!("sudo {sys}/tailscale set --operator=someone"),
+        ];
+        let root = &root[usize::from(here)..];
+        let mut want: Vec<String> = root.to_vec();
+        want.push("tailscale set --operator=someone".into());
+        want.push("tailscale up".into());
+        assert_eq!(calls.lines().collect::<Vec<_>>(), want);
+        // Every command was on the screen, with what it is for.
+        let Some(Ask::Choice { lines, .. }) = ui.qs.last() else {
+            panic!("{:?}", ui.qs)
+        };
+        for c in root {
+            assert!(lines.contains(&format!("  {c}")), "{lines:#?}");
+        }
+        assert_eq!(lines.contains(&en(M::SudoTailscale)), !here);
+        assert!(lines.contains(&en(M::SudoOperator)));
+        assert_eq!(ui.links.len(), 1);
+        assert_eq!(ui.links[0].url, "https://login.tailscale.com/a/1a2b3c");
+        assert!(
+            matches!(&ui.added[..], [(l, St::Done(n))] if l == "Tailscale" && *n == en(M::NoteConnected)),
+            "{:?}",
+            ui.added
+        );
+        let answer = if here { "yes" } else { "installed" };
+        assert_eq!(noted.as_deref(), Some(answer));
+        assert_eq!(
+            super::questions::installed_tailscale(&dirs(t.path())),
+            !here
+        );
+    }
+}
+
+// "Not now" runs nothing and is noted; so is a page left at the sign-in, whose row says later; a
+// "no" to the sudo moment and an installer that fails are said in the row. The install goes on.
+#[cfg(target_os = "linux")] // no sudo and no installer on a Mac
+#[test]
+fn without_tailscale_the_install_goes_on() {
+    let en = |m: M| m.get(Lang::En).to_owned();
+    let ui = |answers: &[usize], leaves: bool| FakeUi {
+        answers: answers.iter().map(|a| Answer::Choice(*a)).collect(),
+        leaves,
+        ..FakeUi::default()
+    };
+    let (_t, calls, noted, not_now) = phone_run(false, INSTALLS, ui(&[0, 1], false));
+    assert_eq!((calls.as_str(), noted.as_deref()), ("", Some("later")));
+    assert!(not_now.links.is_empty() && not_now.added.is_empty());
+
+    let row = |ui: &FakeUi| match &ui.added[..] {
+        [(l, St::Warn(n))] if l == "Tailscale" => n.clone(),
+        o => panic!("{o:?}"),
+    };
+    let (_t, _, noted, left) = phone_run(false, INSTALLS, ui(&[0, 0, 0], true));
+    assert_eq!((row(&left), left.links.len()), (en(M::NoteLater), 1));
+    assert_eq!(noted.as_deref(), Some("installed"));
+
+    let (_t, calls, _, no_sudo) = phone_run(false, INSTALLS, ui(&[0, 0, 1], false));
+    assert_eq!((calls.as_str(), row(&no_sudo)), ("", en(M::NoteSkipped)));
+
+    let (_t, calls, noted, broken) = phone_run(false, "exit 1", ui(&[0, 0, 0], false));
+    assert!(row(&broken).contains("tailscale-install.sh"));
+    assert!(!calls.contains("operator") && broken.links.is_empty());
+    assert_eq!(noted.as_deref(), Some("yes"));
+}
+
+// The phone is asked about only where it is a real question: not with Tailscale connected, nor for
+// a person with no `sudo`, who is told what to ask for; nor when they go on in the terminal.
+#[test]
+fn the_phone_is_asked_about_only_when_tailscale_is_missing() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path().join("sys");
+    let asks = |page: bool| {
+        let mut ui = FakeUi {
+            answers: [Answer::Choice(1)].into(),
+            ..FakeUi::default()
+        };
+        let mut r = run_on(t.path(), fake_sys(&dir), &mut ui);
+        r.page = page;
+        r.ask_all(&[]);
+        drop(r);
+        (ui.asked.len(), ui.added.len())
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    assert_eq!(asks(true), (0, 1), "no sudo");
+    script(&dir.join("sudo"), "exit 1");
+    assert_eq!(asks(true), (1, 0));
+    assert_eq!(asks(false), (0, 0), "in the terminal");
+    script(&dir.join("tailscale"), TAILSCALE);
+    assert_eq!(asks(true), (1, 0), "not signed in");
+    write(&dir.join("in"), b"");
+    assert_eq!(asks(true), (0, 0), "connected");
+}
+
+// On a Mac nothing is installed for the person and nothing runs as root: where Tailscale's app is,
+// and the setup goes on once its command says it is connected.
+#[test]
+fn on_a_mac_the_person_installs_tailscales_app() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path().join("sys");
+    let sys = mac_sys(&dir);
+    let there = dir.join("tailscale");
+    let app = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let new = there.with_extension("new");
+        script(&new, TAILSCALE);
+        write(&there.with_file_name("in"), b"");
+        std::fs::rename(new, there).unwrap();
+    });
+    let mut ui = FakeUi {
+        answers: [Answer::Choice(0)].into(),
+        ..FakeUi::default()
+    };
+    let mut r = run_on(t.path(), sys, &mut ui);
+    r.page = true;
+    r.ask_all(&[]);
+    drop(r);
+    app.join().unwrap();
+    assert_eq!(ui.asked, [M::PhoneTitle.get(Lang::En)]);
+    assert_eq!(ui.links[0].url, "https://tailscale.com/download");
+    assert!(
+        matches!(&ui.added[..], [(_, St::Done(_))]),
+        "{:?}",
+        ui.added
+    );
+    assert!(!dir.join("calls.log").exists(), "something ran as root");
+}
+
 // S-80: a new install's passphrase is generated, sealed to this machine and read back before any
 // vault is made with it; the vault step makes the vault with it. It never goes through a question,
 // a row, the answers or the tool's arguments.
@@ -2875,6 +3242,45 @@ fn a_new_install_starts_with_no_page_to_pass() {
         "{:?}",
         ui.shown
     );
+}
+
+// Tailscale later, on an installation that is there: one more choice, which touches no chat's files
+// and so waits for none to close.
+#[test]
+fn the_phone_is_a_choice_of_an_existing_install() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    write(&d.config_file(), b"{}");
+    let lock = d.runs.join("r1/session.lock");
+    write(&lock, b"");
+    let held = std::fs::File::open(&lock).unwrap();
+    assert!(crate::cli::lock_now(&held));
+    let Page::Choice {
+        title,
+        lines,
+        options,
+        ..
+    } = screen::found_page(&d, Lang::En)
+    else {
+        panic!("not a choice")
+    };
+    let sel = options
+        .iter()
+        .position(|o| o == M::Phone.get(Lang::En))
+        .unwrap();
+    let mut ui = FakeUi {
+        pages: [Page::Choice {
+            title,
+            lines,
+            options,
+            sel,
+        }]
+        .into(),
+        ..FakeUi::default()
+    };
+    let a = screen::choose(&mut ui, &d, Lang::En, false);
+    assert_eq!(a, Some(Action::Phone));
+    assert!(ui.waited.is_empty() && a.unwrap().steps().is_empty());
 }
 
 // An existing install asks what to do (a real choice); an open chat is then waited for with no key

@@ -66,6 +66,47 @@ fn run_due_starts_a_due_round_once_and_skips_while_one_runs() {
     assert_eq!(starts.get(), 2);
 }
 
+// A new Clio's first day: she may have no vault nor model yet, so no round comes, and nobody is told
+// of what she lacks.
+#[test]
+fn no_round_and_no_notice_on_a_new_clios_first_day() {
+    use crate::cli::setup::questions::{Record, note};
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let now = crate::cli::now_ms();
+    let none = |_: &Config| Err("the vault is not running".to_owned());
+    let start = |_: &Config| panic!("it started");
+    note(&d, vec![("first_day", Record::new("pending"))]);
+    assert!(run_due_with(&d, now, &|_| Ok(()), &start).is_empty());
+    assert!(next_ms(&d, now).is_none());
+    // Left half done, it holds them no more than a round's time; what she lacks is still not told.
+    let later = now + 8 * H + 60_000;
+    assert!(run_due_with(&d, later, &none, &start).is_empty());
+    assert!(take_notices(&d).is_empty() && next_ms(&d, later) == Some(later));
+    assert_eq!(run_due_with(&d, later, &|_| Ok(()), &|_| Ok(())).len(), 1);
+    note(&d, vec![("first_day", Record::new("done"))]);
+    assert_eq!(run_due_with(&d, now, &none, &start).len(), 1);
+}
+
+// The conversation looked at an account as soon as the person signed in: the first round is told
+// that what is new is what came after, and a later sign-in moves nothing.
+#[test]
+fn the_first_round_starts_where_the_first_look_ended() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let now = 1_800_000_000_000;
+    let st = || read_state(&root(&d));
+    assert_eq!(since(&st(), now), now - 24 * H);
+    first_look(&d, now);
+    first_look(&d, now + H);
+    assert_eq!(since(&st(), now + 2 * H), now);
+    let (data, _) = begin(&root(&d), &d, now + 2 * H).unwrap();
+    assert!(data.contains(&stamp(now)), "{data}");
+    with_state(&root(&d), |s| s.since_ms = None).unwrap();
+    first_look(&d, now + 3 * H);
+    assert_eq!(st().since_ms, None, "a round came already");
+}
+
 // No round without the judge, the vault or the key: nothing starts, and ONE notice says why, not
 // one per minute; a new reason is told again, and a round that runs clears it.
 #[test]

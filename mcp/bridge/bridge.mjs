@@ -115,6 +115,8 @@ function classify(e, mode) {
   if (e instanceof IssuerMismatchError || e instanceof AuthorizationServerMismatchError) {
     return new Fail('issuer-mismatch', 'the authorization server is not the one named');
   }
+  // Down for a while (RFC 6749 §4.1.2.1): not an answer about the sign-in, which may be good still.
+  if (e instanceof OAuthError && ['temporarily_unavailable', 'server_error'].includes(e.code)) return new Fail('unreachable', `the authorization server answered ${e.code}`);
   if (e instanceof OAuthError) return new Fail('refused', `the authorization server answered ${e.code}`);
   if (e instanceof RegistrationRejectedError) return new Fail('refused', `the registration was refused (HTTP ${e.status})`);
   if (unreachable(e)) return new Fail('unreachable', `could not reach it (${unreachable(e)})`);
@@ -289,7 +291,9 @@ const within = (hosts) => (u, init) => {
 
 const PROTOCOL_PARAMS = new Set(['client_id', 'redirect_uri', 'response_type', 'state', 'code_challenge', 'code_challenge_method', 'scope', 'resource']);
 
-async function signIn({ url, redirect_url, oauth, client }) {
+// `back`: where Clio's own redirect page sends the browser on (`remote::Shared`), told to
+// it in the `state`.
+async function signIn({ url, redirect_url, oauth, client, back }) {
   const md = approved(oauth);
   if (typeof redirect_url !== 'string') throw new Fail('bad-input', 'no redirect address');
   if (!md.code_challenge_methods_supported?.includes('S256')) throw new Fail('no-pkce', 'the authorization server does not offer PKCE with S256');
@@ -306,7 +310,7 @@ async function signIn({ url, redirect_url, oauth, client }) {
       grant_types: ['authorization_code', 'refresh_token'],
       token_endpoint_auth_method: 'none',
     },
-    state: () => (out.state = randomBytes(32).toString('base64url')),
+    state: () => (out.state = randomBytes(32).toString('base64url') + (typeof back === 'string' ? `.${Buffer.from(back).toString('base64url')}` : '')),
     clientInformation: () => info,
     saveClientInformation: (i) => (info = i),
     tokens: () => undefined,

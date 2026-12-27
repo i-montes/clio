@@ -19,7 +19,7 @@ import { General } from "./pages/general";
 import { KeysPage } from "./pages/keys";
 import { Login } from "./pages/login";
 import { AutoPage } from "./pages/parts/auto";
-import { McpPage } from "./pages/parts/mcp";
+import { McpPage, SignInBack } from "./pages/parts/mcp";
 import { SkillsPage } from "./pages/parts/skills";
 import { ConfigSection, Settings } from "./pages/settings";
 import { ActivityPage } from "./pages/state/activity";
@@ -127,6 +127,7 @@ function Shell() {
           }
         >
           <Route path="parts" element={<McpPage />} />
+          <Route path="parts/back/:name/:channel?" element={<SignInBack />} />
           <Route path="parts/skills" element={<SkillsPage />} />
           <Route path="parts/auto" element={<AutoPage />} />
           <Route path="usage" element={<UsagePage />} />

@@ -17,7 +17,7 @@ const has = (ids: ChatEvent["client_ids"], m: Item) => !!m.client_id && !!ids?.i
 
 /**
  * The channel's events on top of what is drawn. A turn draws no text nor tool as it works: only the
- * messages it took (`turn`), its cards and its notes. `error` marks the messages it carried as not
+ * messages it took (`turn`), Clio's reaction to the last one, its cards and its notes. `error` marks the messages it carried as not
  * sent. On `turn_end` the caller has read the history again, with its answer, so the turn's lines
  * go, and so do its messages, unless they failed or wait again.
  */
@@ -38,13 +38,19 @@ export function apply(items: Item[], events: ChatEvent[]): Item[] {
         if (e.text && !out.some((m) => has(e.client_ids, m)))
           out.push({ id, role: "person", text: e.text, ts, turn: e.turn ?? undefined, client_id: e.client_ids?.[0] });
         break;
+      case "reaction": {
+        const at = out.findLastIndex((m) => m.role === "person" && m.turn !== undefined);
+        out = out.map((m, n) => (n === at ? { ...m, reaction: e.text } : m));
+        break;
+      }
       case "card":
         if (e.pending_id) out.push({ id, role: "card", card: { pending_id: e.pending_id }, ts });
         // Once a turn: the yes to it on the page and the turn it came in may both say it.
         else if (e.sign_in && !out.some((m) => m.sign_in === e.sign_in)) out.push({ id, role: "card", sign_in: e.sign_in, ts });
         break;
       case "note":
-        out.push({ id, role: "note", text: e.text ?? "", ts });
+        // One with its turn is kept in the history too: it goes with the turn's lines.
+        out.push({ id, role: "note", text: e.text ?? "", ts, turn: e.turn ?? undefined });
         break;
       case "error":
         out = out.map((m) => (has(e.client_ids, m) ? { ...m, failed: true } : m));
@@ -53,12 +59,28 @@ export function apply(items: Item[], events: ChatEvent[]): Item[] {
       case "turn_end":
         out =
           e.outcome === "waiting"
-            ? out.map((m) => (m.turn === e.turn ? { ...m, turn: undefined } : m))
-            : out.filter((m) => m.role === "note" || (m.role === "person" && (m.failed || m.turn !== e.turn)));
+            ? out.map((m) => (m.turn === e.turn ? { ...m, turn: undefined, reaction: undefined } : m))
+            : out.filter((m) => (m.role === "note" || m.role === "person") && (m.failed || m.turn === undefined || m.turn !== e.turn));
         break;
     }
   }
   return out;
+}
+
+/** What Clio reads as she works: the person's apps she looked in, the last thing she did being that,
+ * and whether it is her first look at them (they have just signed in). */
+export type Reading = { apps: string[]; first: boolean };
+
+/** `r` after `events`. Anything else she sets to work on ends it, but for looking up a tool or her
+ * memory between one app and the next. */
+export function reading(r: Reading, events: ChatEvent[]): Reading {
+  for (const e of events) {
+    if (e.kind === "turn_start") r = { apps: [], first: !!e.client_ids?.some((id) => id.startsWith("signin:")) };
+    else if (e.kind === "turn_end") r = { apps: [], first: false };
+    else if (e.kind === "tool" && e.state === "start" && e.app) r = r.apps.includes(e.app) ? r : { ...r, apps: [...r.apps, e.app] };
+    else if (e.kind === "tool" && e.state === "start" && !/^(mcp_tools|memory_)/.test(e.name ?? "") && r.apps.length) r = { ...r, apps: [] };
+  }
+  return r;
 }
 
 /** The events of the turn still running: those after the last `turn_end`. */
@@ -81,13 +103,16 @@ export function ended(r: Events, after: number | null, now = Date.now()): boolea
 }
 
 /** What is drawn past the history once `r` is read. Of a first read, or with some events missing,
- * only a turn still running is drawn from its events. */
+ * only a turn still running is drawn from its events; the page's own messages go with the turns that
+ * took them, also one that began as the server was saying that none runs. */
 export function advance(items: Item[], r: Events, after: number | null): Item[] {
   if (!r.gap && after) return inLine(apply(items, r.events), r.waiting ?? []);
-  const now = r.running ? current(r.events) : [];
+  const now = current(r.events);
   const turn = now.find((e) => e.kind === "turn_start")?.turn;
   const mine = items.filter((m) => m.role === "person" && (m.failed || m.turn === undefined || m.turn === turn));
-  return inLine(apply(mine, now), r.waiting ?? []);
+  const own = (out: Item[]) => out.filter((m) => mine.some((x) => x.id === m.id));
+  const drawn = apply(own(apply(mine, r.events.slice(0, r.events.length - now.length))), now);
+  return inLine(r.running ? drawn : own(drawn), r.waiting ?? []);
 }
 
 /** The messages that wait, after all the rest and as the server has them: one sent from another
@@ -133,17 +158,17 @@ export function filesOf(text: string): { text: string; files: string[] } {
 export const lastSeq = (events: ChatEvent[], after: number) => events.reduce((m, e) => Math.max(m, e.seq), after);
 
 /** What is written in a channel's box. `failed`: the message that did not go and came back to it,
- * with its `client_id`: sent again as it was, it is the same message. `idea`: the idea of Clio's it
- * began as (S-85), started once it is sent. */
-export type Draft = { text: string; failed?: { id: string; text: string; files: string[] }; idea?: number };
+ * with its `client_id`: sent again as it was, it is the same message. */
+export type Draft = { text: string; failed?: { id: string; text: string; files: string[] } };
 
-/** The box with the text of idea `id`, to read, change and send. `null` when something else is
- * written there: nothing of the person's is thrown away. */
-export const withIdea = (d: Draft | undefined, id: number, text: string): Draft | null =>
-  !d?.text.trim() ? { text, idea: id } : d.idea === id ? d : null;
-
-/** The box as the person writes in it: emptied, it lets go of its idea. */
-export const typed = (d: Draft, text: string): Draft => ({ ...d, text, idea: text ? d.idea : undefined });
+/** Whether a key pressed with the focus at `at` (nowhere, a button) begins a message: a character or
+ * an accent's dead key, no shortcut, and not where the letters are already somebody's. The space
+ * stays the page's: it scrolls, and presses a button. */
+export const beginsText = (e: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "getModifierState">, at: Element | null): boolean =>
+  (e.key === "Dead" || (e.key !== " " && [...e.key].length === 1)) &&
+  // AltGr (the @ of a Spanish keyboard) comes as Ctrl + Alt in Windows.
+  (e.getModifierState("AltGraph") || !(e.ctrlKey || e.metaKey || e.altKey)) &&
+  !at?.closest("input, textarea, select, [contenteditable], dialog, [role=menu], [role=listbox]");
 
 /** The `client_id` a message goes with. */
 export const idOf = ({ failed }: Draft, text: string, files: string[]): string =>
@@ -153,10 +178,9 @@ export const idOf = ({ failed }: Draft, text: string, files: string[]): string =
 
 /** A message that did not go, back in the box: over what is being written, after one that came back
  * before it. */
-export const giveBack = (d: Draft, failed: NonNullable<Draft["failed"]>, idea = d.idea): Draft => ({
+export const giveBack = (d: Draft, failed: NonNullable<Draft["failed"]>): Draft => ({
   text: (d.failed ? [d.text, failed.text] : [failed.text, d.text]).filter((t) => t.trim()).join("\n\n"),
   failed,
-  idea,
 });
 
 /** The box once `events` say what came of its `failed` message. A turn has it (only the answer was

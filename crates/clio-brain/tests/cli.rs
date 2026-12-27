@@ -2102,6 +2102,44 @@ fn connect_claude_trims_stores_and_switches() {
     assert!(!seen["argv"].to_string().contains("sk-ant-oat01"));
 }
 
+// S-97: with the person's own Claude Code, Clio thinks with its session: nothing of it goes to the
+// vault or changes; a token of Clio's own, given later, is the one used from then on.
+#[test]
+fn connect_claude_own_uses_the_persons_session() {
+    let e = Env::new();
+    e.fake_bridge();
+    let _v = e.vault();
+    let before = e.config_bytes();
+    let o = e.with_stdin(&["connect", "claude", "--own"], "", &[]);
+    assert!(!o.status.success() && all_text(&o).contains("signed out"));
+    assert_eq!(e.config_bytes(), before);
+
+    let file = e.home().join(".claude/.credentials.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let oauth = json!({"accessToken": "decoy-session", "refreshToken": "r", "expiresAt": 4_000_000_000_000_i64});
+    std::fs::write(&file, json!({"claudeAiOauth": oauth}).to_string()).unwrap();
+    let session = std::fs::read(&file).unwrap();
+    let o = e.with_stdin(&["connect", "claude", "--own"], "", &[]);
+    let out = all_text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("Clio uses your Claude Code"), "{out}");
+    assert!(!out.contains("decoy-session"), "{out}");
+    let token = |e: &Env| e.claude_seen().unwrap()["env"]["CLAUDE_CODE_OAUTH_TOKEN"].clone();
+    assert_eq!(token(&e), "decoy-session");
+    assert!(!e.vault_list().contains("claude"));
+    assert_eq!(std::fs::read(&file).unwrap(), session);
+    let cfg: Value = serde_json::from_slice(&e.config_bytes()).unwrap();
+    assert_eq!(cfg["claude"], json!({"own": true, "session": true}));
+    assert_eq!(cfg["model"]["provider"], "claude");
+
+    let new = ["connect", "claude", "--new-key"];
+    let o = e.with_stdin(&new, "sk-ant-oat01-decoy-token\n", &[]);
+    assert!(o.status.success(), "{}", all_text(&o));
+    assert_eq!(token(&e), "sk-ant-oat01-decoy-token");
+    let cfg: Value = serde_json::from_slice(&e.config_bytes()).unwrap();
+    assert_eq!(cfg["claude"], json!({"own": true, "session": false}));
+}
+
 #[test]
 fn connect_claude_without_the_bridge_saves_nothing() {
     let e = Env::new();
@@ -2226,6 +2264,30 @@ fn connect_reuses_a_key_already_in_the_vault_and_still_probes() {
     assert_eq!(seen.len(), 2, "{seen:?}");
     assert_eq!(seen[1]["model"], "claude-opus-5-5");
     assert_eq!(seen[1]["headers"]["x_api_key_matches"], json!(true));
+}
+
+// A key its service refuses is no key: nothing is stored and nothing changes.
+#[test]
+fn connect_stores_no_key_that_is_refused() {
+    let e = Env::new();
+    let _v = e.vault();
+    let before = e.config_bytes();
+    let script = r#"[{"status":401,"body":"invalid"}]"#;
+    let fake = pi_support::FakeProvider::start(e.tmp.path(), script, None);
+    let o = e.with_stdin(
+        &["connect", "anthropic-api"],
+        "sk-ant-api03-decoy-key\n",
+        &[("LLM_BASE_URL", &fake.base_url)],
+    );
+    let out = all_text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("did not accept the key: nothing was stored"),
+        "{out}"
+    );
+    assert!(!out.contains("sk-ant-api03-decoy"), "{out}");
+    assert!(!e.vault_list().contains("api.anthropic.com"));
+    assert_eq!(e.config_bytes(), before);
 }
 
 #[test]

@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { REDIRECT, assertClean, runBridge, serveBridge, startAs, startMcp } from './servers.mjs';
 
 const T = { timeout: 60_000 };
@@ -65,6 +66,29 @@ test('sign-in with Dynamic Client Registration, token, serve with it, refresh', 
   assert.ok(as.tokens.has(rf.answer.access_token));
   assert.notEqual(rf.answer.access_token, access_token);
   assert.ok(!rf.stderr.includes(refresh_token));
+});
+
+// Clio's own redirect page reads where to send the browser on in the `state`.
+test('`back` goes in the state, and the state still is the one the callback brings', T, async (t) => {
+  const { url, oauth } = await setUp(t);
+  const back = 'https://ark.example.ts.net/parts/back/gmail';
+  const r = await runBridge('sign-in', { url, redirect_url: REDIRECT, oauth, client: null, back });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  const [random, to] = r.answer.state.split('.');
+  assert.ok(random.length >= 43);
+  assert.equal(Buffer.from(to, 'base64url').toString(), back);
+  assert.equal((await browse(r.answer.authorize_url)).get('state'), r.answer.state);
+});
+
+// A renewal refused only for now does not end the sign-in: `unreachable`, which is tried again.
+test('an authorization server down for a while is `unreachable`, not `refused`', T, async (t) => {
+  const { url, oauth } = await setUp(t);
+  const down = createServer((_, res) => res.writeHead(503, { 'content-type': 'application/json' }).end('{"error":"temporarily_unavailable"}'));
+  await new Promise((ok) => down.listen(0, '127.0.0.1', ok));
+  t.after(() => down.close());
+  oauth.discovery.authorizationServerMetadata.token_endpoint = `http://127.0.0.1:${down.address().port}/token`;
+  const r = await runBridge('token', { url, oauth, client: { id: 'x' }, refresh_token: 'rt-x' });
+  assert.equal(r.answer.error.kind, 'unreachable', r.stdout + r.stderr);
 });
 
 test('a callback from another issuer is `issuer-mismatch` and redeems nothing', T, async (t) => {

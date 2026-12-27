@@ -461,6 +461,34 @@ fn connector_report(o: &mut Report, dirs: &Dirs, c: &Connector) {
         );
         return;
     }
+    if name == "claude" && super::own_claude::session_on(dirs) {
+        let (level, text) = if super::own_claude::signed_in(&dirs.home) {
+            (
+                Level::Pass,
+                pick(
+                    "conector claude: usa la sesión de tu Claude Code",
+                    "connector claude: it uses your Claude Code's session",
+                ),
+            )
+        } else {
+            (
+                Level::Fail,
+                pick(
+                    "conector claude: tu Claude Code no tiene la sesión abierta, y Clio usa esa",
+                    "connector claude: your Claude Code is signed out, and Clio uses its session",
+                ),
+            )
+        };
+        let fix = (level == Level::Fail).then(|| {
+            pick(
+                "Ábrela con `claude`, o dale a Clio la suya: `clio connect claude --new-key`.",
+                "Sign in with `claude`, or give Clio her own: `clio connect claude --new-key`.",
+            )
+            .to_owned()
+        });
+        o.say(level, text.to_owned(), fix);
+        return;
+    }
     use clio_vault::VaultError as E;
     let stopped = || pick("el baúl no está en marcha", "the vault is not running").to_owned();
     let ready = super::vault::gateway_socket(dirs)

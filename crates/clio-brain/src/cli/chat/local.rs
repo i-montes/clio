@@ -142,9 +142,17 @@ pub fn fresh(d: &Dirs, key: &str) -> Target {
 /// (pi-claude-agent-sdk) found no capture for the session's system prompt, as Pi replays it from
 /// the file (a section that came in mid-session sits after the others there). Every turn of that
 /// session fails the same way: only a renewed one goes on.
+///
+/// Nor can one whose key was the session of the person's own Claude Code, once that ended (S-97):
+/// a renewed one starts with the next.
 pub fn stuck(error: &str) -> bool {
-    error.contains("prompt-capture:")
+    ["prompt-capture:", KEY_ENDED, "OAuth token has expired"]
+        .iter()
+        .any(|e| error.contains(e))
 }
+
+/// The session's key ended before this turn: nothing was sent.
+const KEY_ENDED: &str = "session-key: it ended";
 
 /// A new host run of channel `key` (its `meta.channel`), with no session yet: what
 /// `Target::Channel` opens, and `Target::First` opens later.
@@ -773,6 +781,11 @@ impl SessionSource for LocalSource {
             d,
             connector::by_provider(&cfg.model.provider).expect("a connector"),
         )?;
+        let key_until = (cfg.model.provider == "claude"
+            && std::env::var_os("CLAUDE_CODE_OAUTH_TOKEN").is_none()
+            && cfg.claude.session)
+            .then(|| crate::cli::own_claude::until_ms(&d.home))
+            .flatten();
         // 1. the working copy
         let (id, session, host) = match target {
             Target::Next { previous, clean } => {
@@ -995,11 +1008,14 @@ impl SessionSource for LocalSource {
         }
         // The person's `identidad` and `reglas` lead a chat's or a run's system prompt (S-09),
         // where the message's memories would have carried them: memory on, a vault to clean.
-        let blocks = if self.round || !cfg.jev.memory {
+        let mut blocks = if self.round || !cfg.jev.memory {
             Vec::new()
         } else {
             jev::prompt_entries(d, project.as_deref())
         };
+        if !self.round && self.agent.is_none() {
+            blocks.extend(jev::own_instructions(d));
+        }
         // 3. Pi
         let launch = Launch {
             guard: Some(ensure_guard(&install)?),
@@ -1186,6 +1202,7 @@ impl SessionSource for LocalSource {
             findings: Mutex::default(),
             skills,
             skills_seen,
+            key_until,
             install,
             reloading: Mutex::default(),
             skill_fails: Mutex::default(),
@@ -1374,6 +1391,8 @@ struct ChatSession {
     skills: Option<PathBuf>,
     /// The live skills as Pi last loaded them (`skills::stamp`).
     skills_seen: AtomicU64,
+    /// When its key ends, one of the person's own Claude Code's (S-97).
+    key_until: Option<i64>,
     /// Pi's install: its guard is checked again before a reload.
     install: clio_brain::pi::install::PiInstall,
     /// Held while Pi reloads its skills: a steer waits for it.
@@ -2961,6 +2980,12 @@ impl Session for ChatSession {
             locked(&self.onward).take();
             return Ok(RunSummary {
                 handled: true,
+                ..RunSummary::default()
+            });
+        }
+        if self.key_until.is_some_and(|t| t <= crate::cli::now_ms()) {
+            return Ok(RunSummary {
+                errors: vec![KEY_ENDED.into()],
                 ..RunSummary::default()
             });
         }

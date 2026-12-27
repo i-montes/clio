@@ -71,6 +71,7 @@ const USAGE: &str = "clio: a personal agent that works on your machine (or on a 
                                               the box asks for it); -- npx: an npm package at an exact version
   clio runs [--all] [--json] | clio show <id> [--json]
   clio connect opencode|claude|anthropic-api [--model M] [--new-key]
+  clio connect claude --own      with your own Claude Code: its session and its skills
                                               picks the model (opencode, your Claude subscription or the Anthropic API) and keeps its key in the vault
   clio vault start|stop|status|put NAME --dest TOOL:DOMAIN|list|revoke NAME
                                               (stop also stops Clio's ssh agent)

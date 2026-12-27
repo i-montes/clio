@@ -194,6 +194,10 @@ pub struct Pins {
     /// Chromium: `version` is its revision.
     #[serde(default)]
     pub browser: Option<Archive>,
+    /// Tailscale's own installer (Linux), which has no sum to pin: its address over https vouches
+    /// for it, as for the package repository it adds.
+    #[serde(default)]
+    pub tailscale: Option<String>,
 }
 
 impl Pins {
@@ -243,6 +247,7 @@ impl Pins {
             voice: Some(voice_pin()),
             voice_here: voice_here_pin(),
             browser,
+            tailscale: Some("https://tailscale.com/install.sh".into()),
         }
     }
 
@@ -364,8 +369,8 @@ pub fn name_of(src: &str) -> String {
     src.rsplit('/').next().unwrap_or(src).to_owned()
 }
 
-/// Kills and reaps the download when dropped: an early return never leaves one running.
-struct Reap(std::process::Child);
+/// Kills and reaps a program (a download) when dropped: an early return never leaves one running.
+pub(super) struct Reap(pub(super) std::process::Child);
 
 impl Drop for Reap {
     fn drop(&mut self) {

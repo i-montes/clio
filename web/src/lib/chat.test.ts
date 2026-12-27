@@ -23,7 +23,7 @@ import {
   WakesSchema,
   WatchOptionsSchema,
 } from "../api/schemas.ts";
-import { advance, apply, current, type Draft, ended, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, openDays, type Page, retried, settled, typed, withIdea } from "./chat.ts";
+import { advance, apply, beginsText, current, type Draft, ended, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, openDays, type Page, reading, retried, settled } from "./chat.ts";
 import { dayOf } from "./format.ts";
 
 // The browser's storage, before the store reads it.
@@ -74,13 +74,13 @@ const said = (id: string, role: Msg["role"], text: string): Msg => ({ id, role, 
 const MOMENTS: { events?: Omit<ChatEvent, "seq" | "at_ms">[]; waiting?: string[]; history?: Msg[] }[] = [
   { history: [said("h1", "person", "antes"), said("h2", "clio", "vale")] },
   { waiting: ["uno"] },
-  { events: [{ kind: "turn_start", turn: 1, client_ids: ["uno"], text: "uno" }, { kind: "text_delta", text: "Voy." }] },
+  { events: [{ kind: "turn_start", turn: 1, client_ids: ["uno"], text: "uno" }, { kind: "reaction", text: "👀" }] },
   { events: [{ kind: "tool", name: "bash", state: "start" }, { kind: "card", pending_id: "p1" }], waiting: ["dos"] },
   { events: [{ kind: "tool", name: "bash", state: "end" }, { kind: "text_delta", text: "Hecho." }], waiting: ["dos"] },
   {
     events: [{ kind: "turn_end", turn: 1, outcome: "done" }],
     waiting: ["dos"],
-    history: [said("u1", "person", "uno"), said("a1", "clio", "Hecho.")],
+    history: [{ ...said("u1", "person", "uno"), reaction: "👀" }, said("a1", "clio", "Hecho.")],
   },
   { events: [{ kind: "turn_start", turn: 2, client_ids: ["dos"], text: "dos" }, { kind: "text_delta", text: "Tam" }] },
   { events: [{ kind: "turn_end", turn: 2, outcome: "stopped" }], history: [said("u2", "person", "dos"), said("a2", "clio", "Tam")] },
@@ -122,26 +122,26 @@ async function page(moments: number[], { sent = false, cut = false } = {}) {
     after = lastSeq(r.events, after ?? 0);
     running = r.running;
   }
-  const mark = (m: Item) => (m.turn !== undefined ? " 👍" : m.client_id ? " waits" : "");
+  const mark = (m: Item) => (m.reaction ? ` ${m.reaction}` : m.client_id && m.turn === undefined ? " waits" : "");
   const lines = [...(known?.items ?? []), ...extra].map((m) => `${m.role} ${m.text ?? m.card?.pending_id}${mark(m)}`);
   return [...lines, ...(running ? ["working"] : [])];
 }
 
 const upTo = (at: number, from = 0) => Array.from({ length: at - from + 1 }, (_, n) => from + n);
 
-test("a turn is a thumb on its message and «working», then one answer", async () => {
+test("a turn is «working», with Clio's reaction on its message if she reacted, then one answer", async () => {
   const live = await Promise.all(MOMENTS.map((_, at) => page(upTo(at), { sent: true })));
-  const [before, one] = [["person antes", "clio vale"], ["person uno", "clio Hecho.", "card p1"]];
+  const [before, one] = [["person antes", "clio vale"], ["person uno 👀", "clio Hecho.", "card p1"]];
   assert.deepEqual(live, [
     before,
     [...before, "person uno waits", "working"],
-    [...before, "person uno 👍", "working"],
-    [...before, "person uno 👍", "card p1", "person dos waits", "working"],
-    [...before, "person uno 👍", "card p1", "person dos waits", "working"],
+    [...before, "person uno 👀", "working"],
+    [...before, "person uno 👀", "card p1", "person dos waits", "working"],
+    [...before, "person uno 👀", "card p1", "person dos waits", "working"],
     [...before, ...one, "person dos waits", "working"],
-    [...before, ...one, "person dos 👍", "working"],
+    [...before, ...one, "person dos", "working"],
     // Its card goes at the end, as the server gives it.
-    [...before, "person uno", "clio Hecho.", "person dos", "clio Tam", "card p1"],
+    [...before, "person uno 👀", "clio Hecho.", "person dos", "clio Tam", "card p1"],
   ]);
 });
 
@@ -164,12 +164,44 @@ test("a turn that ended as the page opened has its answer read; one long over is
   assert.ok(!ended(r(50_000), null, 65_000));
 });
 
+test("the first message of a channel is not left waiting, however its first events come", () => {
+  const start: ChatEvent = { seq: 1, kind: "turn_start", turn: 1, client_ids: ["a"], text: "hola" };
+  const end: ChatEvent = { seq: 2, kind: "turn_end", turn: 1, outcome: "done" };
+  const r = (events: ChatEvent[]): Events => ({ events, gap: false, running: false, queued: 0, waiting: [] });
+  // The turn began while the server was answering that none runs.
+  const begun = advance([mine("a")], r([start]), 0);
+  assert.deepEqual(shown(begun), [["person", "hola", 1, false]]);
+  assert.deepEqual(advance(begun, r([end]), 1), []);
+  // All of it between two looks: the history has it.
+  assert.deepEqual(advance([mine("a")], r([start, end]), 0), []);
+  assert.deepEqual(advance([mine("a")], { ...r([start, end]), gap: true }, 5), []);
+  // One another device sent, of a turn that does not run, is the history's.
+  assert.deepEqual(advance([], r([start]), 0), []);
+});
+
 test("a message stopped in another tab leaves the line; one still on its way to the server stays", () => {
   const none: Events = { events: [], gap: false, running: false, queued: 0, waiting: [] };
   const waits = [{ client_id: "a", text: "hola", at_ms: 1 }];
   const drawn = advance([mine("a"), mine("b", "otra")], { ...none, waiting: waits }, 1);
   assert.equal(drawn[0]?.id, "local:a", "the same line, not another");
   assert.deepEqual(shown(advance(drawn, none, 1)), [["person", "otra", null, false]]);
+});
+
+test("a letter with the focus out of the box begins a message; a shortcut or another box's does not", () => {
+  const key = (key: string, held: string[] = []) => ({
+    key,
+    ctrlKey: held.includes("Control"),
+    metaKey: held.includes("Meta"),
+    altKey: held.includes("Alt"),
+    getModifierState: (k: string) => held.includes(k),
+  });
+  for (const k of ["a", "Ñ", "?", "1", "Dead"]) assert.ok(beginsText(key(k), null), k);
+  assert.ok(beginsText(key("@", ["Control", "Alt", "AltGraph"]), null));
+  for (const k of [" ", "Enter", "Tab", "Escape", "ArrowUp", "F5", "Backspace"]) assert.ok(!beginsText(key(k), null), k);
+  for (const m of ["Control", "Meta", "Alt"]) assert.ok(!beginsText(key("c", [m]), null), m);
+  const at = (inside: boolean) => ({ closest: () => (inside ? {} : null) }) as unknown as Element;
+  assert.ok(beginsText(key("a"), at(false)));
+  assert.ok(!beginsText(key("a"), at(true)));
 });
 
 test("each day opens once, with the first message of the person or Clio in it", () => {
@@ -316,6 +348,7 @@ test("the mock connects a server: its proposal, the yes to it, and its sign-in",
   const needs = async () => (await list()).servers.find((s) => s.name === "stripe")?.needs;
   assert.equal(await needs(), "sign_in");
   const sign = "/api/parts/mcp/stripe/login";
+  await post(sign, {});
   await get(sign);
   assert.equal(await needs(), null);
   // From another device: the address the browser stopped at, and nothing else, finishes it.
@@ -351,13 +384,13 @@ test("the mock tells of new tasks: what there is to choose, then what it looks a
 test("the mock takes the file of the Google client: then its connections only need their sign-in", async () => {
   const google = async () => {
     const { servers, catalog } = McpListSchema.parse(await get("/api/parts/mcp"));
-    return [servers, catalog].map((l) => l.find((x) => x.name === "gmail")?.needs);
+    return [servers, catalog].map((l) => l.find((x) => x.name === "google-drive")?.needs);
   };
   const path = "/api/parts/mcp/client";
   assert.equal((await post(path, { file: "" })).kind, "client-file");
-  assert.deepEqual(await google(), ["chat", "chat"]);
+  assert.deepEqual(await google(), [undefined, "chat"]);
   await post(path, { file: "{}" });
-  assert.deepEqual(await google(), ["sign_in", "sign_in"]);
+  assert.deepEqual(await google(), [undefined, "sign_in"]);
 });
 
 test("a message sent through the mock works out of sight and ends in the messages", async () => {
@@ -493,20 +526,31 @@ test("words drawn from their turn_start are their message: a turn that waits or 
   assert.deepEqual(shown(failed)[0], ["person", "desde el celular", 1, true]);
 });
 
-test("an idea goes to an empty box alone, and stays its message's until it is sent or let go of", () => {
-  const idea = withIdea(undefined, 3, "Busca cajas");
-  assert.deepEqual(idea, { text: "Busca cajas", idea: 3 });
-  assert.deepEqual(withIdea({ text: " " }, 3, "Busca cajas"), idea);
-  // What the person has written is never replaced.
-  assert.equal(withIdea({ text: "a medias" }, 3, "Busca cajas"), null);
-  const mine = { text: "Busca cajas grandes", idea: 3 };
-  assert.equal(withIdea(mine, 3, "Busca cajas"), mine);
-  assert.equal(withIdea(mine, 4, "otra"), null);
-  assert.equal(typed(idea ?? { text: "" }, "Busca tres cajas").idea, 3);
-  assert.equal(typed(typed(idea ?? { text: "" }, ""), "otra cosa").idea, undefined);
-  // It did not go: it is still that idea's.
-  assert.equal(giveBack({ text: "" }, { id: "a", text: "Busca cajas", files: [] }, 3).idea, 3);
-  assert.equal(giveBack({ text: "x", idea: 4 }, { id: "a", text: "hola", files: [] }).idea, 4);
+test("what she reads is said while it is the last she did, and the first look says why", () => {
+  const app = (seq: number, app: string): ChatEvent => ({ seq, kind: "tool", name: "mcp_call", state: "start", app });
+  const tool = (seq: number, name: string): ChatEvent => ({ seq, kind: "tool", name, state: "start" });
+  const none = { apps: [], first: false };
+  const first = reading(none, [{ seq: 1, kind: "turn_start", turn: 1, client_ids: ["signin:gmail"] }, tool(2, "mcp_tools"), app(3, "gmail")]);
+  assert.deepEqual(first, { apps: ["gmail"], first: true });
+  // What came before the page read again, once; looking up her memory does not end it.
+  const more = reading(first, [app(4, "gmail"), tool(5, "memory_search"), app(6, "google-calendar")]);
+  assert.deepEqual(more, { apps: ["gmail", "google-calendar"], first: true });
+  assert.deepEqual(reading(more, [tool(7, "exec")]).apps, []);
+  assert.deepEqual(reading(more, [{ seq: 8, kind: "turn_end", turn: 1 }]), none);
+  assert.deepEqual(reading(none, [{ seq: 9, kind: "turn_start", turn: 2, client_ids: ["idea:3"] }, app(10, "google-drive")]), {
+    apps: ["google-drive"],
+    first: false,
+  });
+});
+
+test("a note of the turn goes with its lines, for the history has it too", () => {
+  const start: ChatEvent[] = [
+    { seq: 1, kind: "turn_start", turn: 4, client_ids: ["idea:3"], text: "" },
+    { seq: 2, kind: "note", turn: 4, text: "Ya empecé: una" },
+    { seq: 3, kind: "note", text: "otra" },
+  ];
+  assert.deepEqual(apply([], start).map((m) => m.text), ["Ya empecé: una", "otra"]);
+  assert.deepEqual(apply([], [...start, { seq: 4, kind: "turn_end", turn: 4, outcome: "done" }]).map((m) => m.text), ["otra"]);
 });
 
 test("each channel keeps its draft, with the id of a message that did not go, in the browser", async () => {

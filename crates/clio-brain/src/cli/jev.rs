@@ -617,6 +617,13 @@ pub fn prompt_entries(dirs: &Dirs, project: Option<&str>) -> Vec<(String, String
     }
 }
 
+/// The `CLAUDE.md` of the person's own Claude Code (S-97), as `prompt_entries` gives an entry.
+pub fn own_instructions(dirs: &Dirs) -> Option<(String, String)> {
+    let t = super::own_claude::instructions(dirs)?;
+    let clean = scrubber(dirs)(&t).ok()?;
+    Some((t, clean))
+}
+
 /// Everything that goes in front of a message in this chat.
 #[allow(clippy::too_many_arguments)]
 pub fn preprompt(

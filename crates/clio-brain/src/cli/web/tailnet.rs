@@ -19,7 +19,7 @@ pub(crate) use linux::{opener_in, tailscaled_in};
 #[cfg(target_os = "macos")]
 use macos as os;
 
-use std::io::Read;
+use std::io::{BufRead, Read};
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -39,23 +39,43 @@ pub(crate) type Run = fn(&[&str]) -> Result<String, String>;
 
 /// The real `tailscale`, from `PATH`, killed after [`TIMEOUT`].
 pub(crate) fn tailscale(args: &[&str]) -> Result<String, String> {
+    run_at(Path::new("tailscale"), args)
+}
+
+/// `program`, a `tailscale`, killed after [`TIMEOUT`].
+pub(crate) fn run_at(program: &Path, args: &[&str]) -> Result<String, String> {
     use std::process::Stdio;
-    let mut child = clio_core::child::command("tailscale")
+    let mut child = clio_core::child::command(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("tailscale: {e}"))?;
-    let out = child.stdout.take().map(drain);
+    let mut out = child.stdout.take().map(drain);
     let err = child.stderr.take().map(drain);
     let text = |h: Option<std::thread::JoinHandle<String>>| {
         h.and_then(|h| h.join().ok()).unwrap_or_default()
     };
     let deadline = Instant::now() + TIMEOUT;
+    let mut said = None;
     loop {
-        match child.try_wait() {
-            Ok(Some(st)) if st.success() => return Ok(text(out)),
+        let ended = child.try_wait();
+        let whole = matches!(ended, Ok(Some(_)))
+            || out
+                .as_ref()
+                .is_some_and(std::thread::JoinHandle::is_finished);
+        if said.is_none() && whole {
+            said = Some(text(out.take()));
+        }
+        // It did nothing: it says where the person allows it, and waits there or ends well.
+        if let Some(s) = said.as_deref().filter(|s| to_allow(s).is_some()) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(s.split_whitespace().collect::<Vec<_>>().join(" "));
+        }
+        match ended {
+            Ok(Some(st)) if st.success() => return Ok(said.unwrap_or_default()),
             Ok(Some(st)) => {
                 let said = text(err).trim().to_owned();
                 return Err(if said.is_empty() {
@@ -78,12 +98,31 @@ pub(crate) fn tailscale(args: &[&str]) -> Result<String, String> {
     }
 }
 
-fn drain(mut p: impl Read + Send + 'static) -> std::thread::JoinHandle<String> {
+/// What `p` says until it ends, or until it names where the person allows something.
+fn drain(p: impl Read + Send + 'static) -> std::thread::JoinHandle<String> {
     std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = p.read_to_string(&mut s);
+        let (mut p, mut s) = (std::io::BufReader::new(p), String::new());
+        while p.read_line(&mut s).is_ok_and(|n| n > 0) && to_allow(&s).is_none() {}
         s
     })
+}
+
+/// Where the person allows their tailnet what Tailscale was asked, when `said` names it: a new
+/// tailnet serves nothing over HTTPS until they do, once.
+pub(crate) fn to_allow(said: &str) -> Option<&str> {
+    let at = said.find("https://login.tailscale.com/f/")?;
+    said[at..]
+        .split(|c: char| !c.is_ascii_graphic() || c == ')')
+        .next()
+}
+
+/// Where the person signs in, or makes their account, while Tailscale waits for it (`AuthURL` of
+/// `tailscale status --json`).
+pub(crate) fn sign_in_at(status: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(status).ok()?;
+    let url = v["AuthURL"].as_str()?;
+    (url.starts_with("https://") && url.bytes().all(|b| b.is_ascii_graphic()))
+        .then(|| url.to_owned())
 }
 
 /// The machine's tailnet name, from `tailscale status --json`, when Tailscale is running.
@@ -227,9 +266,16 @@ pub(crate) fn origin(dns: &str) -> String {
     format!("https://{dns}:{PORT}")
 }
 
+const STATUS: [&str; 3] = ["status", "--json", "--peers=false"];
+
 /// Tailscale's own status, when it answers.
 pub(crate) fn status(run: Run) -> Result<String, String> {
-    run(&["status", "--json", "--peers=false"])
+    run(&STATUS)
+}
+
+/// The same from `program`, a `tailscale`; empty when it does not answer.
+pub(crate) fn status_at(program: &Path) -> String {
+    run_at(program, &STATUS).unwrap_or_default()
 }
 
 /// The tailnet name, Tailscale's status and what its port 8443 serves, or why Tailscale gave

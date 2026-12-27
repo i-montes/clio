@@ -63,6 +63,7 @@ const messages: Record<string, Msg[]> = {
       29,
     ),
     msg("m4", "card", null, 29, { card: { pending_id: "p1" } }),
+    msg("m5", "card", null, 29, { sign_in: "gmail" }),
   ],
   lecturas: [
     msg("l1", "clio", "Tengo **2 notas** nuevas. Ninguna se mueve sin tu visto bueno.", 40),
@@ -74,7 +75,14 @@ const messages: Record<string, Msg[]> = {
 };
 
 /** A channel's events (`seq` per channel) and the turn working in it, if one is. */
-type Live = { events: ChatEvent[]; seq: number; turn: number; queue: { id: string; text: string; at: number }[]; words: string[] };
+type Live = {
+  events: ChatEvent[];
+  seq: number;
+  turn: number;
+  queue: { id: string; text: string; at: number; idea?: (typeof tasks.suggestions)[number] }[];
+  words: string[];
+  apps?: string[];
+};
 const live: Record<string, Live> = {};
 const liveOf = (key: string) => (live[key] ??= { events: [], seq: 0, turn: 0, queue: [], words: [] });
 const push = (l: Live, e: Omit<ChatEvent, "seq" | "at_ms">) => l.events.push({ ...e, seq: ++l.seq, at_ms: Date.now() });
@@ -87,12 +95,27 @@ const reply = (text: string) =>
 /** One more piece of the channel's turn, as the server would write it while the model talks. */
 function step(key: string, l: Live) {
   if (!l.words.length && l.queue.length) {
-    const q = l.queue.splice(0);
+    // An idea goes alone, after what the person wrote.
+    const said = l.queue.filter((x) => !x.idea);
+    const q = said.length ? said : l.queue.slice(0, 1);
+    l.queue = l.queue.filter((x) => !q.includes(x));
     l.turn++;
     const text = q.map((x) => x.text).join("\n\n");
     push(l, { kind: "turn_start", turn: l.turn, client_ids: q.map((x) => x.id), text });
     l.words = reply(text);
-    push(l, { kind: "text_delta", text: "Voy a mirarlo." });
+    l.apps = [];
+    const idea = q[0]?.idea;
+    if (idea) {
+      idea.on = "working";
+      const note = `Ya empecé: ${idea.title}`;
+      messages[key]?.push(msg(`n${l.seq}`, "note", note, 0));
+      push(l, { kind: "note", turn: l.turn, text: note });
+      l.words = `Ya está: **${idea.title}**. Dejé el resultado listo en tus archivos.\n\n¿Lo comparto con el equipo o lo dejo solo para ti? Yo lo dejaría para ti hasta que lo leas.`.split(" ");
+      l.apps = ["gmail", "google-calendar"];
+      for (const app of l.apps) push(l, { kind: "tool", name: "mcp_call", state: "start", app });
+      return;
+    }
+    push(l, { kind: "reaction", text: "👍" });
     push(l, { kind: "tool", name: "memory_search", state: "start" });
     push(l, { kind: "tool", name: "memory_search", state: "end" });
     return;
@@ -111,8 +134,10 @@ function over(key: string, l: Live, outcome: ChatEvent["outcome"]) {
   const texts = its.map((e) => (e.kind === "tool" ? "\0" : e.kind === "text_delta" ? e.text : "")).join("").split("\0");
   const text = texts.findLast((t) => t.trim())?.trim();
   const at = its[0]?.at_ms ?? Date.now();
-  messages[key]?.push({ ...msg(`u${l.seq}`, "person", its[0]?.text ?? "", 0), ts: at });
-  if (text) messages[key]?.push({ ...msg(`c${l.seq}`, "clio", text, 0), ts: Date.now() });
+  const reaction = its.find((e) => e.kind === "reaction")?.text;
+  if (its[0]?.text) messages[key]?.push({ ...msg(`u${l.seq}`, "person", its[0].text, 0), ts: at, reaction });
+  if (text) messages[key]?.push({ ...msg(`c${l.seq}`, "clio", text, 0), ts: Date.now(), apps: l.apps });
+  tasks.suggestions = tasks.suggestions.filter((s) => s.on !== "working");
   push(l, { kind: "turn_end", turn: l.turn, outcome });
 }
 
@@ -207,11 +232,11 @@ const tasks = {
       id: 1,
       title: "Un índice para tus notas",
       why: "Hoy buscas a mano",
-      text: "Haz un índice de mis notas de lectura,\npor tema y por fecha.",
+      prompt: "Haz un índice de mis notas de lectura,\npor tema y por fecha.",
       channel: "lecturas",
     },
-    { id: 2, title: "Limpiar las descargas", why: "Hay 40 archivos viejos", text: "Dime qué archivos de Descargas ya no uso.", channel: "principal" },
-  ],
+    { id: 2, title: "Limpiar las descargas", why: "Hay 40 archivos viejos", prompt: "Dime qué archivos de Descargas ya no uso.", channel: "principal" },
+  ] as { id: number; title: string; why: string; prompt: string; channel: string; on?: "next" | "working" }[],
 };
 
 // The connections: the catalog's own words, and made up servers of it in each state.
@@ -257,6 +282,7 @@ const installed = (e: McpEntry, extra: Partial<McpServer> = {}): McpServer => ({
   confirmed: true,
   remote: e.needs === "sign_in" || e.needs === "chat",
   signs_in: e.needs === "sign_in" || e.needs === "chat",
+  account: /^(gmail|google-)/.test(e.name) ? "google/" : null,
   source: e.lines[1] ?? "",
   hosts: `${e.name}.example.com`,
   description: e.description,
@@ -295,14 +321,14 @@ const mcp: McpList = {
       "gmail",
       "Gmail",
       "El servidor de Gmail de Google: busca, lee, redacta, envía y etiqueta el correo de la cuenta de Google con la que inicias sesión.",
-      "chat",
+      "sign_in",
       "remoto: https://gmailmcp.googleapis.com/mcp/v1 · no instalado",
     ),
     entry(
       "google-calendar",
       "Google Calendar",
       "El servidor de Calendar de Google: lista, busca, crea y responde los eventos de la cuenta de Google con la que inicias sesión.",
-      "chat",
+      "sign_in",
       "remoto: https://calendarmcp.googleapis.com/mcp/v1 · no instalado",
     ),
     entry(
@@ -388,6 +414,7 @@ for (const [name, extra] of [
     },
   ],
   ["gmail", {}],
+  ["google-calendar", {}],
   ["linear", { last_error: "2026-12-23 10:12 UTC refresh refused: its sign-in could not be renewed" }],
   [
     "tavily",
@@ -409,7 +436,10 @@ propose(entryOf("stripe"));
 
 /** How the sign-ins on the pasted way go, by server: gone once the address came. */
 const pasting: Record<string, z.infer<typeof LoginStateSchema>> = {};
+/** The sign-ins begun the other way: each ends well as it is asked for. */
+const begun = new Set<string>();
 const BACK = "http://127.0.0.1:47823/callback";
+const CLIOS = "https://clio.example.com/google/callback";
 
 /** What there is to choose from to be told of new tasks, and the job that says it. */
 const watchOptions = {
@@ -472,8 +502,10 @@ function mcpAnswer(method: string, path: string, body: Record<string, unknown>):
     const error = given
       ? `that is not the address the browser stopped at (it starts with ${BACK}): nothing was stored`
       : "nothing was pasted: nothing was stored";
-    if (given.startsWith(`${BACK}?`)) delete pasting[back];
-    else pasting[back] = { running: false, note: null, url: null, said: null, error, kind: given && "wrong-address" };
+    if ([BACK, CLIOS].some((b) => given.startsWith(`${b}?`))) {
+      delete pasting[back];
+      begun.add(back);
+    } else pasting[back] = { running: false, waits: false, note: null, url: null, said: null, error, kind: given && "wrong-address" };
     return { said: "recibida: Clio la comprueba ahora" };
   }
   const [, name, verb] = path.match(/^\/api\/parts\/mcp\/([^/]+)(?:\/([a-z]+))?$/) ?? [];
@@ -504,19 +536,22 @@ function mcpAnswer(method: string, path: string, body: Record<string, unknown>):
   }
   if (method === "GET") {
     if (pasting[s.name]) return pasting[s.name];
+    if (!begun.delete(s.name)) return { running: false, waits: false, note: null, url: null, said: null, error: null, kind: null };
     ready(s);
-    return { running: false, note: null, url: null, said: `«${s.name}» está activo.`, error: null, kind: null };
+    return { running: false, waits: false, note: null, url: null, said: `«${s.name}» está activo.`, error: null, kind: null };
   }
   if (verb === "login" && s.needs === "key") {
     const id = `key-${s.name}`;
     aside(id, "secret", id, { reason: null, rows: null, secret: { name: id, dest: `mcp:${s.hosts}`, why: "Its key." } });
     return { said: "pide su llave", id };
   }
-  if (verb === "login" && body.pasted) {
-    const url = `https://${s.hosts}/authorize?client_id=x&state=${"y".repeat(80)}`;
+  if (verb === "login" && (body.pasted || s.account)) {
+    // Google's comes back by Clio's own page; another's stops at an address of this machine.
+    const redirect = encodeURIComponent(s.account ? CLIOS : BACK);
+    const url = `https://${s.hosts}/authorize?client_id=x&redirect_uri=${redirect}&state=${"y".repeat(80)}`;
     const note = `Sign in to «${s.name}» at ${s.hosts}: open this address in a browser, and paste in the box the whole address it ends on (it starts with ${BACK}; the page may not load).\n${url}`;
-    pasting[s.name] = { running: true, note, url, said: null, error: null, kind: null };
-  }
+    pasting[s.name] = { running: true, waits: true, note, url, said: null, error: null, kind: null };
+  } else if (verb === "login") begun.add(s.name);
   if (verb === "remove") {
     mcp.servers.splice(mcp.servers.indexOf(s), 1);
     entryOf(s.name).installed = false;
@@ -605,6 +640,8 @@ const fixed: Record<string, unknown> = {
     provider: "mock",
     model: "modelo-de-prueba",
     vault: true,
+    own: { session: true, skills: 12 },
+    own_on: false,
     connectors: [
       {
         name: "prueba",
@@ -772,13 +809,18 @@ export async function mockFetch(input: RequestInfo | URL, init: RequestInit = {}
     return json(422, { error: "client_file: it is not JSON", kind: "client-file" });
   const connection = mcpAnswer(method, path, body);
   if (connection) return json(200, connection);
-  const idea = path.match(/^\/api\/tasks\/ideas\/(\d+)\/(start|started|hide)$/);
+  const idea = path.match(/^\/api\/tasks\/ideas\/(\d+)\/(start|hide)$/);
   if (method === "POST" && idea) {
     const at = tasks.suggestions.findIndex((s) => s.id === Number(idea[1]));
     if (at < 0) return json(422, { error: "no existe" });
-    if (idea[2] === "start") return json(200, tasks.suggestions[at]);
+    const its = tasks.suggestions[at];
+    if (its && idea[2] === "start") {
+      if (!its.on) liveOf(its.channel).queue.push({ id: `idea:${its.id}`, text: "", at: Date.now(), idea: its });
+      its.on ??= "next";
+      return json(200, { channel: its.channel });
+    }
     tasks.suggestions.splice(at, 1);
-    return json(200, { said: idea[2] === "hide" ? "la idea quedó oculta" : "" });
+    return json(200, { said: "la idea quedó oculta" });
   }
   // `window.notice(channel, text)` in the console: as if Clio notified it.
   if (path === "/api/notices") return json(200, { notices: notices.splice(0) });

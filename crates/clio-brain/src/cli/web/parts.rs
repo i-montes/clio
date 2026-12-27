@@ -69,13 +69,19 @@ impl Live {
 }
 
 /// A sign-in the page started: its server, the address to open, and how it ended.
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Login {
+    /// Which one it is: its worker writes in no other.
+    id: Arc<()>,
     name: String,
     note: Option<String>,
     url: Option<String>,
     /// Where the address the person pastes goes, once (`None`: Clio listens, or it went already).
     address: Option<Sender<Option<SecretValue>>>,
+    /// Gives it up; none where Clio listens for the browser, which ends by itself.
+    leave: Option<Sender<Option<SecretValue>>>,
+    /// Closed when its worker ends.
+    over: Option<Receiver<()>>,
     /// What it said, or its failure's kind and words (`mcp_login::from_page`).
     done: Option<Result<String, (String, String)>>,
 }
@@ -267,9 +273,10 @@ fn mcp_list(d: &Dirs) -> Value {
                 .collect();
             let mf = m::current_manifest(&root, &l.name);
             let entry = mf.as_ref().and_then(|mf| entry_of(&entries, mf));
-            let account = mf
+            let family = mf
                 .as_ref()
-                .and_then(|mf| mf.remote.as_ref()?.family.as_ref()?.profile.as_deref());
+                .and_then(|mf| mf.remote.as_ref()?.family.as_ref());
+            let account = family.and_then(|f| f.profile.as_deref());
             if let (Some(e), None) = (entry, account) {
                 have.extend([e.name.clone(), l.name.clone()]);
             }
@@ -292,6 +299,8 @@ fn mcp_list(d: &Dirs) -> Value {
                 "confirmed": l.confirmed,
                 "remote": l.remote,
                 "signs_in": l.signs_in,
+                // One sign-in turns on every server with the same.
+                "account": family.map(|f| [&f.name, account.unwrap_or_default()].join("/")),
                 "source": sanitize::line(&l.source),
                 "hosts": sanitize::line(&l.hosts),
                 "description": sanitize::line(
@@ -304,8 +313,8 @@ fn mcp_list(d: &Dirs) -> Value {
         })
         .collect();
     let waiting = proposed(d);
-    // Their client is there: a Google server connects as any that signs in.
-    let client = mcp_client_file::kept(d, "google");
+    // Their client is there, or Clio's own: a Google server connects as any that signs in.
+    let client = mcp_client_file::shared("google").is_some() || mcp_client_file::kept(d, "google");
     let catalog: Vec<Value> = entries
         .iter()
         .map(|e| {
@@ -395,7 +404,7 @@ fn mcp_act(live: &Live, d: &Dirs, n: &str, verb: &str, body: &Value) -> Out {
         }
         "logout" => said(mcp_login::logout(d, n)),
         "watch" => watch_act(live, d, n, body),
-        "login" => ask_key(d, n).unwrap_or_else(|| login_start(live, d, n, body["pasted"] == true)),
+        "login" => ask_key(d, n).unwrap_or_else(|| login_start(live, d, n, body)),
         _ => not_found(),
     }
 }
@@ -523,13 +532,20 @@ pub(crate) fn keep_client(d: &Dirs, file: &SecretValue) -> Out {
 
 /// A sign-in starts on a worker; the page asks `GET .../login` for the address to open and how
 /// it ended. `pasted`: the person's browser is on another device, so it cannot come back to Clio;
-/// the address it stopped at comes through `login_address`.
-fn login_start(live: &Live, d: &Dirs, n: &str, pasted: bool) -> Out {
+/// the address it stopped at comes through `login_address`, from the person or from the page's own
+/// `back`, where Clio's redirect page sends the browser on.
+fn login_start(live: &Live, d: &Dirs, n: &str, body: &Value) -> Out {
+    let back = body["back"].as_str().filter(|b| b.len() <= 512);
+    let pasted = body["pasted"] == true || (back.is_some() && mcp_login::returns(d, n));
+    let back = back.map(str::to_owned);
     let (d, name) = (d.clone(), n.to_owned());
     sign_in(live, n, pasted, move |show, answer| {
         let waited = chat::waiting_on(&d, &name);
-        let done = mcp_login::from_page(&d, &name, show, pasted.then_some(answer));
-        chat::signed(&d, &name, waited);
+        let done = mcp_login::from_page(&d, &name, show, pasted.then_some(answer), back);
+        // One not finished starts no turn of Clio's: its button is still in the chat, and says so.
+        if done.is_ok() {
+            chat::signed(&d, &name, waited);
+        }
         done
     })
 }
@@ -538,16 +554,17 @@ fn login_start(live: &Live, d: &Dirs, n: &str, pasted: bool) -> Out {
 pub(crate) const CLAUDE: &str = "model:claude";
 
 /// The sign-in with the person's Claude account (`connect::claude_from_page`), told as a server's
-/// is (`login_state`); its token goes to `keep`, which stores it and says whether the model answers.
+/// is (`login_state`); its token goes to `keep`, which stores it and says whether the model answers
+/// (else the kind and the words, as the sign-in's own).
 pub(crate) fn claude_start(
     live: &Live,
     d: &Dirs,
-    keep: impl FnOnce(&Dirs, SecretValue) -> Result<String, String> + Send + 'static,
+    keep: impl FnOnce(&Dirs, SecretValue) -> Result<String, (String, String)> + Send + 'static,
 ) -> Out {
     let d = d.clone();
     sign_in(live, CLAUDE, true, move |show, answer| {
         let token = connect::claude_from_page(&d, &mut |url| show("", url), answer)?;
-        keep(&d, token).map_err(|e| ("not-answered".to_owned(), e))
+        keep(&d, token)
     })
 }
 
@@ -555,7 +572,8 @@ pub(crate) fn claude_start(
 type Show<'a> = &'a mut dyn FnMut(&str, &str);
 
 /// `work` on a worker as the sign-in of `n`, one at a time; `pasted`: the person brings something
-/// back (`login_address`).
+/// back (`login_address`). A pasted one that is still open is given up for this one, which begins
+/// once it ended: the person closed its page, or loaded it again.
 fn sign_in(
     live: &Live,
     n: &str,
@@ -565,24 +583,39 @@ fn sign_in(
     + 'static,
 ) -> Out {
     let (tx, answer) = channel();
+    let (working, over) = channel::<()>();
+    let id = Arc::new(());
+    let mut before = None;
     {
         let mut l = live.login.lock().unwrap_or_else(PoisonError::into_inner);
-        if l.as_ref().is_some_and(|l| l.done.is_none()) {
-            return (
-                422,
-                json!({ "error": mcp_login::ONE_AT_A_TIME, "kind": "busy" }),
-            );
+        if let Some(open) = l.as_mut().filter(|l| l.done.is_none()) {
+            let Some(leave) = open.leave.take() else {
+                return (
+                    422,
+                    json!({ "error": mcp_login::one_at_a_time(), "kind": "busy" }),
+                );
+            };
+            let _ = leave.send(None);
+            before = open.over.take();
         }
         *l = Some(Login {
+            id: Arc::clone(&id),
             name: n.to_owned(),
-            address: pasted.then_some(tx),
+            address: pasted.then(|| tx.clone()),
+            leave: pasted.then_some(tx),
+            over: Some(over),
             ..Login::default()
         });
     }
     let slot = Arc::clone(&live.login);
     std::thread::spawn(move || {
+        let _working = working;
+        if let Some(before) = before {
+            let _ = before.recv();
+        }
         let set = |f: &dyn Fn(&mut Login)| {
-            if let Some(l) = slot.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            let mut l = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(l) = l.as_mut().filter(|l| Arc::ptr_eq(&l.id, &id)) {
                 f(l);
             }
         };
@@ -625,12 +658,14 @@ pub(crate) fn login_address(live: &Live, n: &str, address: Option<SecretValue>) 
 pub(crate) fn login_state(live: &Live, n: &str) -> Value {
     let l = live.login.lock().unwrap_or_else(PoisonError::into_inner);
     match l.as_ref().filter(|l| l.name == n) {
-        None => json!({ "running": false, "note": null, "url": null, "said": null, "error": null,
-            "kind": null }),
+        None => json!({ "running": false, "waits": false, "note": null, "url": null, "said": null,
+            "error": null, "kind": null }),
         Some(l) => {
             let failed = l.done.as_ref().and_then(|d| d.as_ref().err());
             json!({
                 "running": l.done.is_none(),
+                // For what the person brings back.
+                "waits": l.done.is_none() && l.address.is_some(),
                 "note": l.note,
                 // Only a web address: the page opens it in a tab of its own.
                 "url": l.url.as_deref().filter(|u| u.starts_with("https://") || u.starts_with("http://")),
@@ -824,9 +859,8 @@ fn service_run(live: &Live, d: &Dirs, n: &str) -> Out {
 
 /// `GET /api/tasks` (the open ones; `?all=1` is not offered: the page shows the board) and
 /// `POST /api/tasks/:id/{done,cancel}`, which close a task as `clio tasks` does; and Clio's ideas
-/// (S-85), `POST /api/tasks/ideas/:id/{start,started,hide}`, as the chat's `/start` and `/hide`:
-/// `start` gives the text for the message box of its channel and changes nothing, `started` is told
-/// once the person sent it. `None`: not one of them.
+/// (S-85), `POST /api/tasks/ideas/:id/{start,hide}`: `start` leaves it for a turn of Clio's own in
+/// its channel (`chat::begin_idea`), `hide` is the chat's. `None`: not one of them.
 pub(crate) fn tasks_route(d: &Dirs, method: &str, path: &str, query: &str) -> Option<Out> {
     let rest = path
         .strip_prefix("/api/tasks")
@@ -844,6 +878,28 @@ pub(crate) fn tasks_route(d: &Dirs, method: &str, path: &str, query: &str) -> Op
     } else {
         tasks::open(d)
     };
+    // Clio's ideas (S-85): the open ones and those the person started that are not done.
+    let ideas = || {
+        let on = chat::ideas(d);
+        let mut all = suggestions::open(d);
+        all.extend(
+            (on.keys())
+                .filter_map(|n| suggestions::get(d, *n))
+                .filter(|s| s.started_ms.is_some()),
+        );
+        (all.iter())
+            .map(|s| {
+                json!({
+                    "id": s.id,
+                    "title": sanitize::line(&s.title),
+                    "why": sanitize::line(&s.why),
+                    // What she would do, whole: the person reads it before they start it.
+                    "prompt": sanitize::multiline(s.prompt.trim()),
+                    "on": on.get(&s.id).map(|now| if *now { "working" } else { "next" }),
+                })
+            })
+            .collect::<Vec<_>>()
+    };
     Some(match (w.as_slice(), method) {
         ([], "GET") => (
             200,
@@ -853,29 +909,14 @@ pub(crate) fn tasks_route(d: &Dirs, method: &str, path: &str, query: &str) -> Op
                     .filter(|t| channel.is_none_or(|c| t.channel == c))
                     .map(tasks::json_of)
                     .collect::<Vec<_>>(),
-                // Clio's ideas (S-85): not tasks until the person starts one.
-                "suggestions": suggestions::open(d).iter().map(|s| json!({
-                    "id": s.id,
-                    "title": sanitize::line(&s.title),
-                    "why": sanitize::line(&s.why),
-                })).collect::<Vec<_>>(),
+                "suggestions": ideas(),
             }),
         ),
         ([id, "done"], "POST") => said(tasks::close(d, id, true)),
         ([id, "cancel"], "POST") => said(tasks::close(d, id, false)),
-        (["ideas", id, "start"], "POST") => match suggestions::start(d, id) {
-            Ok((n, text)) => (
-                200,
-                json!({ "text": text, "channel": suggestions::channel(d, n) }),
-            ),
+        (["ideas", id, "start"], "POST") => match chat::begin_idea(d, id) {
+            Ok(channel) => (200, json!({ "channel": channel })),
             Err(e) => said(Err(e)),
-        },
-        (["ideas", id, "started"], "POST") => match id.parse() {
-            Ok(n) => {
-                suggestions::started(d, n);
-                said(Ok(String::new()))
-            }
-            Err(_) => not_found(),
         },
         (["ideas", id, "hide"], "POST") => said(suggestions::hide(d, id)),
         _ => not_found(),

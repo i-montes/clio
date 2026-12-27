@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use clio_brain::connector::{self, CONNECTORS, Connector};
-use clio_brain::pi::launch::Secret;
 use clio_toolhost::tasks::TaskState;
 use clio_vault::{Scrubber, SecretValue};
 use serde_json::{Value, json};
@@ -203,7 +202,8 @@ pub(crate) fn delicate(
         ("GET", ["keys" | "vault"] | ["keys", "claude", "login"])
             | (
                 "POST",
-                ["pending", ..]
+                ["keys", "claude", "own"]
+                    | ["pending", ..]
                     | ["bypass"]
                     | ["grant", "off"]
                     | ["learned", "forget"]
@@ -277,6 +277,7 @@ pub(crate) fn delicate(
             let key = take_secret(&mut v, "key");
             set_model(d, &s, &str_of(&v["connector"]), &str_of(&v["model"]), key)
         }
+        ("POST", ["keys", "claude", "own"]) => own_claude(d, &s),
         ("GET", ["keys", "claude", "login"]) => (200, parts::login_state(live, parts::CLAUDE)),
         ("POST", ["keys", "claude", "login"]) => claude_login(d, live, &str_of(&v["model"])),
         ("POST", ["keys", "claude", "login", "address"]) => {
@@ -481,6 +482,9 @@ fn keys(d: &Dirs) -> Value {
         "model": cfg.as_ref().map(|c| &c.model.model),
         "vault": vault::unlocked(d).is_ok(),
         "connectors": list,
+        // The person's own Claude Code (S-97): what it has, and whether Clio uses it.
+        "own": super::super::own_claude::found(&d.home),
+        "own_on": cfg.as_ref().is_some_and(|c| c.claude.own && c.claude.session),
     })
 }
 
@@ -509,6 +513,20 @@ fn set_model(d: &Dirs, s: &Scrubber, name: &str, model: &str, key: Option<Secret
     store_model(d, s, c, model, key)
 }
 
+/// `POST /api/keys/claude/own`: the person's yes to their own Claude Code (S-97).
+fn own_claude(d: &Dirs, s: &Scrubber) -> Out {
+    let tried = match vault::unlocked(d).and_then(|()| connect::use_own(d, true)) {
+        Ok(t) => t,
+        Err(e) => return said(s, Err(e)),
+    };
+    let answered = tried.is_none();
+    let line = tried
+        .unwrap_or_else(|| crate::tr!("Clio usa tu Claude Code", "Clio uses your Claude Code"));
+    let mut out = said(s, Ok(line));
+    out.1["answered"] = json!(answered);
+    out
+}
+
 /// `POST /api/keys/claude/login`: the sign-in with the person's Claude account starts, for `model`
 /// (empty: the last one chosen); the page asks how it goes, and brings the code back. Its token
 /// goes where a typed key goes.
@@ -535,7 +553,8 @@ fn claude_login(d: &Dirs, live: &parts::Live, model: &str) -> Out {
             v["error"].as_str(),
         ) {
             (Some(true), Some(said), _) => Ok(said.to_owned()),
-            (_, said, error) => Err(error.or(said).unwrap_or_default().to_owned()),
+            (_, Some(said), None) => Err(("not-answered".into(), said.to_owned())),
+            (.., error) => Err(("not-kept".into(), error.unwrap_or_default().to_owned())),
         }
     })
 }
@@ -577,40 +596,35 @@ fn store_model(
             ),
         );
     }
-    let done = (|| {
+    let tried = (|| {
         vault::unlocked(d)?;
         let cfg = Config::load_with_provider(d, c.provider)?;
-        match &key {
-            Some(k) => connect::store_key(d, c, k)?,
-            None if !vault::has_model_key(d, c) => {
-                return Err(crate::tr!(
-                    "{} aún no tiene llave: escríbela",
-                    "{} has no key yet: write it",
-                    c.name
-                ));
-            }
-            None => {}
+        if let Some(k) = &key {
+            return connect::keep(d, cfg, c, model, k);
+        }
+        if !vault::has_model_key(d, c) {
+            return Err(crate::tr!(
+                "{} aún no tiene llave: escríbela",
+                "{} has no key yet: write it",
+                c.name
+            ));
         }
         connect::switch_config(d, c, model)?;
-        Ok(cfg)
+        let k = vault::model_key(d, c);
+        Ok(k.and_then(|k| connect::probe(d, cfg, c, model, &k)).err())
     })();
-    let cfg = match done {
-        Ok(cfg) => cfg,
+    let tried = match tried {
+        Ok(t) => t,
         Err(e) => return said(s, Err(e)),
     };
-    let probe = match &key {
-        Some(k) => Ok(Secret::new(k.expose())),
-        None => vault::model_key(d, c),
-    }
-    .and_then(|k| connect::probe(d, cfg, c, model, &k).map_err(|e| e.replace(k.expose(), "***")));
-    let answered = probe.is_ok();
-    let line = match probe {
-        Ok(()) => crate::tr!(
+    let answered = tried.is_none();
+    let line = match tried {
+        None => crate::tr!(
             "conectado: {} / {model} respondió",
             "connected: {} / {model} answered",
             c.name
         ),
-        Err(e) => crate::tr!(
+        Some(e) => crate::tr!(
             "guardada, pero {} / {model} no respondió: {e}",
             "saved, but {} / {model} did not answer: {e}",
             c.name

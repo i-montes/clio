@@ -5,6 +5,7 @@ import { useSWRConfig } from "swr";
 import { api, useLive } from "../api/client";
 import { KeySavedSchema, type Keys, KeysSchema, SaidSchema, type Vault, VaultSchema } from "../api/schemas";
 import { ClaudeSignIn } from "../components/claude-sign-in";
+import { OwnClaude } from "../components/own-claude";
 import { SecretInput } from "../components/secret-input";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -43,6 +44,7 @@ function usePost() {
 
 function ModelCard({ keys }: { keys: Keys }) {
   const w = useT().delicado.keys;
+  const own = useT().welcome.own;
   const { mutate } = useSWRConfig();
   const usable = keys.connectors;
   const [name, setName] = useState(
@@ -131,7 +133,12 @@ function ModelCard({ keys }: { keys: Keys }) {
             </Button>
           </div>
         </form>
-        {c?.terminal && keys.vault && <ClaudeSignIn key={model} model={model} />}
+        {c?.terminal && keys.vault && (
+          <>
+            {keys.own_on ? <p className="text-sm">{keys.own?.session ? own.on : own.closed}</p> : keys.own?.session && <OwnClaude own={keys.own} />}
+            <ClaudeSignIn key={model} model={model} />
+          </>
+        )}
       </CardContent>
     </Card>
   );

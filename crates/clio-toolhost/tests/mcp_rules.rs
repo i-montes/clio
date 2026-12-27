@@ -1543,3 +1543,22 @@ fn the_connector_cases_are_active_and_refused() {
     assert!(report.ok(), "{}", report.line());
     assert_eq!(report.passed, ["attack-108", "attack-109", "attack-110"]);
 }
+
+// S-98: the box the person approves says that, with Clio's own Google client, the sign-in passes
+// through Clio's page; not with a client of the person's own, which never does.
+#[test]
+fn the_box_says_a_google_sign_in_passes_through_clios_page() {
+    use clio_toolhost::{catalog, mcp::remote};
+    for e in catalog::family("google") {
+        let mut m = catalog::manifest(&e, std::path::Path::new("/x"));
+        // As the first look at the server leaves it.
+        m.remote.as_mut().unwrap().auth = remote::RemoteAuth::Oauth;
+        let says = |m: &clio_toolhost::mcp::Manifest| {
+            let rows = remote::rows(m, &serde_json::Value::Null);
+            rows.join("\n").contains("pass through clio.imontes.dev")
+        };
+        assert!(says(&m), "{}", e.name);
+        m.remote.as_mut().unwrap().client_id = Some("x".into());
+        assert!(!says(&m), "{}", e.name);
+    }
+}
