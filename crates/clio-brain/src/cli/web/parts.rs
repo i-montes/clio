@@ -859,9 +859,8 @@ fn service_run(live: &Live, d: &Dirs, n: &str) -> Out {
 
 /// `GET /api/tasks` (the open ones; `?all=1` is not offered: the page shows the board) and
 /// `POST /api/tasks/:id/{done,cancel}`, which close a task as `clio tasks` does; and Clio's ideas
-/// (S-85), `POST /api/tasks/ideas/:id/{start,started,hide}`, as the chat's `/start` and `/hide`:
-/// `start` gives the text for the message box of its channel and changes nothing, `started` is told
-/// once the person sent it. `None`: not one of them.
+/// (S-85), `POST /api/tasks/ideas/:id/{start,hide}`: `start` leaves it for a turn of Clio's own in
+/// its channel (`chat::begin_idea`), `hide` is the chat's. `None`: not one of them.
 pub(crate) fn tasks_route(d: &Dirs, method: &str, path: &str, query: &str) -> Option<Out> {
     let rest = path
         .strip_prefix("/api/tasks")
@@ -879,6 +878,28 @@ pub(crate) fn tasks_route(d: &Dirs, method: &str, path: &str, query: &str) -> Op
     } else {
         tasks::open(d)
     };
+    // Clio's ideas (S-85): the open ones and those the person started that are not done.
+    let ideas = || {
+        let on = chat::ideas(d);
+        let mut all = suggestions::open(d);
+        all.extend(
+            (on.keys())
+                .filter_map(|n| suggestions::get(d, *n))
+                .filter(|s| s.started_ms.is_some()),
+        );
+        (all.iter())
+            .map(|s| {
+                json!({
+                    "id": s.id,
+                    "title": sanitize::line(&s.title),
+                    "why": sanitize::line(&s.why),
+                    // What she would do, whole: the person reads it before they start it.
+                    "prompt": sanitize::multiline(s.prompt.trim()),
+                    "on": on.get(&s.id).map(|now| if *now { "working" } else { "next" }),
+                })
+            })
+            .collect::<Vec<_>>()
+    };
     Some(match (w.as_slice(), method) {
         ([], "GET") => (
             200,
@@ -888,29 +909,14 @@ pub(crate) fn tasks_route(d: &Dirs, method: &str, path: &str, query: &str) -> Op
                     .filter(|t| channel.is_none_or(|c| t.channel == c))
                     .map(tasks::json_of)
                     .collect::<Vec<_>>(),
-                // Clio's ideas (S-85): not tasks until the person starts one.
-                "suggestions": suggestions::open(d).iter().map(|s| json!({
-                    "id": s.id,
-                    "title": sanitize::line(&s.title),
-                    "why": sanitize::line(&s.why),
-                })).collect::<Vec<_>>(),
+                "suggestions": ideas(),
             }),
         ),
         ([id, "done"], "POST") => said(tasks::close(d, id, true)),
         ([id, "cancel"], "POST") => said(tasks::close(d, id, false)),
-        (["ideas", id, "start"], "POST") => match suggestions::start(d, id) {
-            Ok((n, text)) => (
-                200,
-                json!({ "text": text, "channel": suggestions::channel(d, n) }),
-            ),
+        (["ideas", id, "start"], "POST") => match chat::begin_idea(d, id) {
+            Ok(channel) => (200, json!({ "channel": channel })),
             Err(e) => said(Err(e)),
-        },
-        (["ideas", id, "started"], "POST") => match id.parse() {
-            Ok(n) => {
-                suggestions::started(d, n);
-                said(Ok(String::new()))
-            }
-            Err(_) => not_found(),
         },
         (["ideas", id, "hide"], "POST") => said(suggestions::hide(d, id)),
         _ => not_found(),

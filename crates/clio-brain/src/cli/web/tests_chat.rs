@@ -1207,6 +1207,121 @@ fn an_emoji_alone_is_a_reaction_to_the_message() {
     assert_eq!(end("Listo 👍"), None);
 }
 
+/// Suggestion `n`, open, left by run `run`.
+fn left_idea(d: &Dirs, n: u32, run: &str) {
+    let s = json!({"next": n + 1, "items": [{"id": n, "title": "una", "why": "ayuda",
+        "prompt": "Busca cajas", "at_ms": 1, "run": run, "hidden_ms": null, "started_ms": null}]});
+    std::fs::write(super::super::suggestions::file(d), s.to_string()).unwrap();
+}
+
+// S-85: an idea goes alone, after the person's words, in whatever order they came. When they write
+// while she works on it, it waits again after them, begun already: the chat says once that she
+// began. One that could not start says so and is still open; one the judge does not let through is
+// hidden.
+#[test]
+fn an_idea_gives_way_to_the_persons_words_and_goes_on() {
+    use super::super::away::Outcome;
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    left_idea(&d, 3, "r1");
+    assert_eq!(chat::begin_idea(&d, "3").unwrap(), "principal");
+    chat::queue(&d, "principal", "hola", "a").unwrap();
+    let take = || chat::take(&d, "principal").unwrap().unwrap();
+    let words = take();
+    assert_eq!((words.text().as_str(), words.idea()), ("hola", None));
+    assert_eq!(chat::ideas(&d), [(3, false)].into());
+    chat::ended(&d, "principal", words, &Outcome::Done);
+
+    let idea = take();
+    assert_eq!(idea.idea(), Some((3, false)));
+    assert_eq!(chat::ideas(&d), [(3, true)].into());
+    for _ in 0..2 {
+        chat::sent(&d, "principal", &idea).unwrap();
+    }
+    chat::queue(&d, "principal", "espera", "b").unwrap();
+    chat::ended(&d, "principal", idea, &Outcome::Yielded);
+    let words = take();
+    assert_eq!(words.text(), "espera");
+    chat::ended(&d, "principal", words, &Outcome::Done);
+    let again = take();
+    assert_eq!(again.idea(), Some((3, true)), "she goes on");
+    chat::sent(&d, "principal", &again).unwrap();
+    let events = std::fs::read_to_string(d.data.join("web/chat/principal.events.jsonl")).unwrap();
+    let notes = || events.lines().filter(|l| l.contains("\"note\""));
+    assert_eq!(notes().count(), 1, "{events}");
+    assert!(notes().all(|l| l.contains("una")));
+
+    chat::ended(&d, "principal", again, &Outcome::NotRun("no key".into()));
+    assert!(chat::ideas(&d).is_empty());
+    chat::begin_idea(&d, "3").unwrap();
+    chat::ended(
+        &d,
+        "principal",
+        take(),
+        &Outcome::Withheld("flagged".into()),
+    );
+    assert!(chat::begin_idea(&d, "3").is_err(), "hidden");
+    let state = std::fs::read_to_string(d.data.join("web/chat/principal.json")).unwrap();
+    let state: Value = serde_json::from_str(&state).unwrap();
+    assert_eq!(state["notes"].as_array().unwrap().len(), 3, "{state}");
+}
+
+// The person's apps that answered in a turn go with its message, a second account's as the same app;
+// a call that failed, another server and the turn before do not. A tool's start names its app too.
+#[test]
+fn an_answer_says_the_apps_it_came_from() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    let call = |id: &str, server: &str| {
+        json!({"role": "assistant", "content": [{"type": "toolCall", "id": id, "name": "mcp_call",
+            "arguments": {"server": server, "tool": "list", "arguments": {}}}]})
+    };
+    let result = |id: &str, bad: bool| {
+        json!({"role": "toolResult", "toolCallId": id, "toolName": "mcp_call", "isError": bad,
+            "content": [{"type": "text", "text": "x"}]})
+    };
+    let file = session(&d, "20261201-aaaa", None, None, &[("user", "mira")]);
+    let said =
+        |role: &str, text: &str| json!({"role": role, "content": [{"type": "text", "text": text}]});
+    let all = [
+        call("c1", "google-calendar"),
+        result("c1", false),
+        call("c2", "gmail-trabajo"),
+        result("c2", false),
+        call("c3", "google-drive"),
+        result("c3", true),
+        call("c4", "gmailito"),
+        result("c4", false),
+        said("assistant", "Esto vi."),
+        said("user", "gracias"),
+        said("assistant", "Con gusto."),
+    ];
+    for (n, m) in all.into_iter().enumerate() {
+        append(&file, &format!("e{n}"), m);
+    }
+    let path = "/api/channels/principal/messages";
+    let got = chat::route(&d, "GET", path, "", &Value::Null).unwrap().1;
+    let all = got["items"].as_array().unwrap();
+    let apps = |text: &str| all.iter().find(|m| m["text"] == text).unwrap()["apps"].clone();
+    assert_eq!(apps("Esto vi."), json!(["gmail", "google-calendar"]));
+    assert_eq!(
+        (apps("Con gusto."), apps("mira")),
+        (Value::Null, Value::Null)
+    );
+    let start = |name: &str| {
+        let e = clio_brain::pi::rpc::Event::ToolStart {
+            id: "c".into(),
+            name: name.into(),
+            args: json!({"server": "gmail-trabajo", "arguments": {"q": "secreto"}}),
+        };
+        chat::event_of(&e, &clio_vault::Scrubber::default()).unwrap()
+    };
+    assert_eq!(start("mcp_call")["app"], "gmail");
+    assert!(start("exec")["app"].is_null() && !start("mcp_call").to_string().contains("secreto"));
+}
+
 // What Clio starts to go on with a turn is that turn's: one message, the last. A line about the
 // board does not take the answer's place. Two turns of her own are two messages, also when the
 // second carries the compaction's request.

@@ -39,6 +39,8 @@ export const MsgSchema = z.object({
   ts: z.number().nullish(),
   /** The person's: the emoji Clio reacted to it with. */
   reaction: z.string().nullish(),
+  /** Clio's: the person's apps that answered her in that turn, where what she says came from. */
+  apps: z.array(z.string()).nullish(),
   /** An approval card: its item, whole and with its digest, comes from `/api/pending`. */
   card: z.object({ pending_id: z.string() }).nullish(),
   /** A card too: the connection the person signs in to with its button. */
@@ -73,6 +75,8 @@ export const EventSchema = z.object({
   client_ids: z.array(z.string()).nullish(),
   name: z.string().nullish(),
   state: z.enum(["start", "end"]).nullish(),
+  /** A tool's that begins: the app of the person's it looks in, if it is one the page names. */
+  app: z.string().nullish(),
   /** A tool that ended with an error. */
   error: z.boolean().nullish(),
   pending_id: z.string().nullish(),

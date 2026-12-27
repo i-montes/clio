@@ -23,7 +23,7 @@ import {
   WakesSchema,
   WatchOptionsSchema,
 } from "../api/schemas.ts";
-import { advance, apply, beginsText, current, type Draft, ended, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, openDays, type Page, retried, settled, typed, withIdea } from "./chat.ts";
+import { advance, apply, beginsText, current, type Draft, ended, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, openDays, type Page, reading, retried, settled } from "./chat.ts";
 import { dayOf } from "./format.ts";
 
 // The browser's storage, before the store reads it.
@@ -526,20 +526,31 @@ test("words drawn from their turn_start are their message: a turn that waits or 
   assert.deepEqual(shown(failed)[0], ["person", "desde el celular", 1, true]);
 });
 
-test("an idea goes to an empty box alone, and stays its message's until it is sent or let go of", () => {
-  const idea = withIdea(undefined, 3, "Busca cajas");
-  assert.deepEqual(idea, { text: "Busca cajas", idea: 3 });
-  assert.deepEqual(withIdea({ text: " " }, 3, "Busca cajas"), idea);
-  // What the person has written is never replaced.
-  assert.equal(withIdea({ text: "a medias" }, 3, "Busca cajas"), null);
-  const mine = { text: "Busca cajas grandes", idea: 3 };
-  assert.equal(withIdea(mine, 3, "Busca cajas"), mine);
-  assert.equal(withIdea(mine, 4, "otra"), null);
-  assert.equal(typed(idea ?? { text: "" }, "Busca tres cajas").idea, 3);
-  assert.equal(typed(typed(idea ?? { text: "" }, ""), "otra cosa").idea, undefined);
-  // It did not go: it is still that idea's.
-  assert.equal(giveBack({ text: "" }, { id: "a", text: "Busca cajas", files: [] }, 3).idea, 3);
-  assert.equal(giveBack({ text: "x", idea: 4 }, { id: "a", text: "hola", files: [] }).idea, 4);
+test("what she reads is said while it is the last she did, and the first look says why", () => {
+  const app = (seq: number, app: string): ChatEvent => ({ seq, kind: "tool", name: "mcp_call", state: "start", app });
+  const tool = (seq: number, name: string): ChatEvent => ({ seq, kind: "tool", name, state: "start" });
+  const none = { apps: [], first: false };
+  const first = reading(none, [{ seq: 1, kind: "turn_start", turn: 1, client_ids: ["signin:gmail"] }, tool(2, "mcp_tools"), app(3, "gmail")]);
+  assert.deepEqual(first, { apps: ["gmail"], first: true });
+  // What came before the page read again, once; looking up her memory does not end it.
+  const more = reading(first, [app(4, "gmail"), tool(5, "memory_search"), app(6, "google-calendar")]);
+  assert.deepEqual(more, { apps: ["gmail", "google-calendar"], first: true });
+  assert.deepEqual(reading(more, [tool(7, "exec")]).apps, []);
+  assert.deepEqual(reading(more, [{ seq: 8, kind: "turn_end", turn: 1 }]), none);
+  assert.deepEqual(reading(none, [{ seq: 9, kind: "turn_start", turn: 2, client_ids: ["idea:3"] }, app(10, "google-drive")]), {
+    apps: ["google-drive"],
+    first: false,
+  });
+});
+
+test("a note of the turn goes with its lines, for the history has it too", () => {
+  const start: ChatEvent[] = [
+    { seq: 1, kind: "turn_start", turn: 4, client_ids: ["idea:3"], text: "" },
+    { seq: 2, kind: "note", turn: 4, text: "Ya empecé: una" },
+    { seq: 3, kind: "note", text: "otra" },
+  ];
+  assert.deepEqual(apply([], start).map((m) => m.text), ["Ya empecé: una", "otra"]);
+  assert.deepEqual(apply([], [...start, { seq: 4, kind: "turn_end", turn: 4, outcome: "done" }]).map((m) => m.text), ["otra"]);
 });
 
 test("each channel keeps its draft, with the id of a message that did not go, in the browser", async () => {

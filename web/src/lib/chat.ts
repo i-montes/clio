@@ -49,7 +49,8 @@ export function apply(items: Item[], events: ChatEvent[]): Item[] {
         else if (e.sign_in && !out.some((m) => m.sign_in === e.sign_in)) out.push({ id, role: "card", sign_in: e.sign_in, ts });
         break;
       case "note":
-        out.push({ id, role: "note", text: e.text ?? "", ts });
+        // One with its turn is kept in the history too: it goes with the turn's lines.
+        out.push({ id, role: "note", text: e.text ?? "", ts, turn: e.turn ?? undefined });
         break;
       case "error":
         out = out.map((m) => (has(e.client_ids, m) ? { ...m, failed: true } : m));
@@ -59,11 +60,27 @@ export function apply(items: Item[], events: ChatEvent[]): Item[] {
         out =
           e.outcome === "waiting"
             ? out.map((m) => (m.turn === e.turn ? { ...m, turn: undefined, reaction: undefined } : m))
-            : out.filter((m) => m.role === "note" || (m.role === "person" && (m.failed || m.turn !== e.turn)));
+            : out.filter((m) => (m.role === "note" || m.role === "person") && (m.failed || m.turn === undefined || m.turn !== e.turn));
         break;
     }
   }
   return out;
+}
+
+/** What Clio reads as she works: the person's apps she looked in, the last thing she did being that,
+ * and whether it is her first look at them (they have just signed in). */
+export type Reading = { apps: string[]; first: boolean };
+
+/** `r` after `events`. Anything else she sets to work on ends it, but for looking up a tool or her
+ * memory between one app and the next. */
+export function reading(r: Reading, events: ChatEvent[]): Reading {
+  for (const e of events) {
+    if (e.kind === "turn_start") r = { apps: [], first: !!e.client_ids?.some((id) => id.startsWith("signin:")) };
+    else if (e.kind === "turn_end") r = { apps: [], first: false };
+    else if (e.kind === "tool" && e.state === "start" && e.app) r = r.apps.includes(e.app) ? r : { ...r, apps: [...r.apps, e.app] };
+    else if (e.kind === "tool" && e.state === "start" && !/^(mcp_tools|memory_)/.test(e.name ?? "") && r.apps.length) r = { ...r, apps: [] };
+  }
+  return r;
 }
 
 /** The events of the turn still running: those after the last `turn_end`. */
@@ -141,17 +158,8 @@ export function filesOf(text: string): { text: string; files: string[] } {
 export const lastSeq = (events: ChatEvent[], after: number) => events.reduce((m, e) => Math.max(m, e.seq), after);
 
 /** What is written in a channel's box. `failed`: the message that did not go and came back to it,
- * with its `client_id`: sent again as it was, it is the same message. `idea`: the idea of Clio's it
- * began as (S-85), started once it is sent. */
-export type Draft = { text: string; failed?: { id: string; text: string; files: string[] }; idea?: number };
-
-/** The box with the text of idea `id`, to read, change and send. `null` when something else is
- * written there: nothing of the person's is thrown away. */
-export const withIdea = (d: Draft | undefined, id: number, text: string): Draft | null =>
-  !d?.text.trim() ? { text, idea: id } : d.idea === id ? d : null;
-
-/** The box as the person writes in it: emptied, it lets go of its idea. */
-export const typed = (d: Draft, text: string): Draft => ({ ...d, text, idea: text ? d.idea : undefined });
+ * with its `client_id`: sent again as it was, it is the same message. */
+export type Draft = { text: string; failed?: { id: string; text: string; files: string[] } };
 
 /** Whether a key pressed with the focus at `at` (nowhere, a button) begins a message: a character or
  * an accent's dead key, no shortcut, and not where the letters are already somebody's. The space
@@ -170,10 +178,9 @@ export const idOf = ({ failed }: Draft, text: string, files: string[]): string =
 
 /** A message that did not go, back in the box: over what is being written, after one that came back
  * before it. */
-export const giveBack = (d: Draft, failed: NonNullable<Draft["failed"]>, idea = d.idea): Draft => ({
+export const giveBack = (d: Draft, failed: NonNullable<Draft["failed"]>): Draft => ({
   text: (d.failed ? [d.text, failed.text] : [failed.text, d.text]).filter((t) => t.trim()).join("\n\n"),
   failed,
-  idea,
 });
 
 /** The box once `events` say what came of its `failed` message. A turn has it (only the answer was

@@ -275,6 +275,7 @@ pub(super) fn ctx<'a>(open: &'a dyn Fn() -> Result<Arc<dyn Session>, String>) ->
         acted: None,
         sending: None,
         after_yes: false,
+        idea: false,
     }
 }
 
@@ -3621,6 +3622,34 @@ fn a_sign_in_due_after_the_pages_turn_reaches_its_events() {
     assert_eq!(shown[0]["sign_in"], "gmail-trabajo");
 }
 
+// The page draws a card only for what waits once bypass answered what it answers (`act`): one it
+// approves a moment later never shows. A turn cut before that leaves its cards all the same.
+#[test]
+fn cards_come_after_what_bypass_answers_and_after_a_cut() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let looks = |stopped: Option<Stop>| {
+        let mut fake = Fake::new(Box::new(move |_, _, _| RunSummary {
+            stopped,
+            ..said("listo")
+        }));
+        fake.person = true;
+        let fake = Arc::new(fake);
+        let look = |_: &dyn Session| fake.say("cards".into());
+        let f = fake.clone();
+        let open = move || Ok(f.clone() as Arc<dyn Session>);
+        let mut c = ctx(&open);
+        c.acted = Some(&look);
+        run_with(&d, "r1", &AwayWhy::Web, Some("hola"), "", &c).unwrap();
+        let did = fake.said();
+        let at = |what: &str| did.iter().position(|s| s == what);
+        (at("manage_news"), at("cards").expect("no cards"))
+    };
+    let (acted, cards) = looks(None);
+    assert!(acted.is_some_and(|a| a < cards));
+    assert_eq!(looks(Some(Stop::Steps)).0, None);
+}
+
 // The page's turn (plan 2026-12-21, fase 6a): the person's words are the first turn's prompt,
 // never judged as outside text, and Clio's own turns after it carry none; each event goes to the
 // page and each turn's end to its look; the turn is told to the tool host as the person's own,
@@ -3692,6 +3721,42 @@ fn the_turn_a_yes_on_the_page_starts_is_clios_own() {
     let no = Arc::new(no);
     let o = drive_web(&d, &no, "", after_yes);
     assert!(matches!(o, Outcome::NotRun(_)) && no.turns() == 0, "{o:?}");
+}
+
+// S-85: the turn of an idea the person started is Clio's own and no more (what it sends, and `sudo`,
+// waits for them), its text goes as outside text, read by the judge under Clio's fixed words, and
+// none of it is the person's word. What the judge does not let through starts nothing.
+#[test]
+fn the_turn_of_an_idea_is_clios_own_and_its_text_is_judged() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let run = |fake: &Arc<Fake>| {
+        let f = fake.clone();
+        let open = move || Ok(f.clone() as Arc<dyn Session>);
+        let mut c = ctx(&open);
+        c.idea = true;
+        let text = Some("una\n\nBusca cajas");
+        run_with(&d, "r1", &AwayWhy::Web, text, IDEA_ASK, &c).unwrap()
+    };
+    let fake = Arc::new(Fake::new(Box::new(|_, _, _| said("listo"))));
+    assert_eq!(run(&fake), Outcome::Done);
+    let did = fake.said();
+    let at = |what: &str| did.iter().position(|s| s.starts_with(what));
+    let queued = format!("queued judged judged {IDEA_ASK}");
+    assert!(
+        at("own_turn true") < at("judged una\n\nBusca cajas"),
+        "{did:?}"
+    );
+    assert!(
+        at(&queued).is_some() && at(&queued) < at("turn 1"),
+        "{did:?}"
+    );
+    assert_eq!((at("ordered_turn"), at("own_turn false")), (None, None));
+    assert!(at("words Busca").is_none() && at("words una").is_none());
+    let mut no = Fake::new(Box::new(|_, _, _| said("listo")));
+    no.judged = Err("the judge flagged it".into());
+    let no = Arc::new(no);
+    assert!(matches!(run(&no), Outcome::Withheld(_)) && no.turns() == 0);
 }
 
 // A turn the machine's restart cut waits for the chat or the resume, never for a wake; but what the

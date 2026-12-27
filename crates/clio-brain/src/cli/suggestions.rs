@@ -1,6 +1,7 @@
 //! The chat's `/suggestions`, `/start N` and `/hide N` (S-85): the ideas Clio left the person
 //! (`clio_toolhost::suggest`). `/start N` puts the prompt in the person's message line and sends
-//! nothing: the text is the model's, so it goes out only when the person sends it.
+//! nothing: the text is the model's, so it goes out only when the person sends it. On the page one
+//! tap starts it, in a turn of Clio's own (`web::chat::begin_idea`).
 
 use std::path::PathBuf;
 
@@ -40,6 +41,11 @@ fn lines(d: &Dirs) -> Vec<String> {
         return vec!["no suggestions".into()];
     }
     all.iter().map(line).collect()
+}
+
+/// Suggestion `n`, open or not, while it is kept.
+pub(crate) fn get(d: &Dirs, n: u32) -> Option<suggest::Suggestion> {
+    suggest::get(&file(d), n)
 }
 
 fn number(n: &str) -> Result<u32, String> {

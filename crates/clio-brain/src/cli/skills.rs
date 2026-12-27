@@ -2047,7 +2047,7 @@ description: "What Clio can do and cannot do, what the person sees and can do on
         for said in [
             "One step per message. Wait for the answer before the next step.",
             "`gmail`, `google-calendar` and `google-drive` are three proposals",
-            "At most 15 calls.",
+            "At most 20 calls.",
             "Skip a step the memory already answers, and a step whose tool you do not have.",
             "to create events (create_event of `google-calendar`) without asking each time",
             "moving, cancelling or answering an event, and anything with guests, always asks",

@@ -316,12 +316,21 @@ export const TasksSchema = z.object({
       log: z.array(z.object({ at_ms: Ms, text: z.string() })),
     }),
   ),
-  /** Clio's open ideas (S-85): no task until the person sends one. */
-  suggestions: z.array(z.object({ id: z.number(), title: z.string(), why: z.string() })),
+  /** Clio's ideas (S-85): the open ones, and those the person started (`on`) until they are done. */
+  suggestions: z.array(
+    z.object({
+      id: z.number(),
+      title: z.string(),
+      why: z.string(),
+      /** What she would do, whole. */
+      prompt: z.string(),
+      on: z.enum(["next", "working"]).nullish(),
+    }),
+  ),
 });
 
-/** What an idea puts in the message box, and the channel of that box. */
-export const IdeaSchema = z.object({ text: z.string(), channel: z.string() });
+/** The channel where a started idea's answer comes. */
+export const IdeaSchema = z.object({ channel: z.string() });
 
 export type Task = z.infer<typeof TasksSchema>["tasks"][number];
 export type Idea = z.infer<typeof TasksSchema>["suggestions"][number];

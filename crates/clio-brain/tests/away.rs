@@ -2314,6 +2314,125 @@ fn a_yes_on_the_page_has_clio_go_on_with_what_came_of_it() {
     assert_eq!(asks(&provider).len(), 5);
 }
 
+// S-85: one tap on the page has Clio do an idea she left, in a turn of her own of the conversation
+// that left it: the model gets its text as data under Clio's words, read by the judge, what it sends
+// waits for the person with bypass on, and the chat has her «Ya empecé» and her answer, no message of
+// theirs. An idea whose text the judge flags reaches no model and is not offered again.
+#[test]
+fn an_idea_started_on_the_page_is_done_by_herself() {
+    use clio_brain::pi::preprompt::IDEA_ASK;
+    use clio_toolhost::{grant::AWAY_KEPT, pending};
+    if !can("idea_on_the_page") {
+        return;
+    }
+    if let Err(why) = clio_node::Jail::detect().and_then(|j| j.probe().map(|_| ())) {
+        assert!(std::env::var_os("CLIO_REQUIRE_JAIL").is_none(), "{why}");
+        eprintln!("SKIPPED idea_on_the_page: {why}");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    let bash = |command: &str| json!({"name": "bash", "arguments": {"reason": "avisar", "command": command}});
+    let acts = [
+        bash("mail -s listo a@example.com"),
+        bash("rm -rv notas/viejas"),
+    ];
+    let model = json!([
+        {"text": "Te dejé dos ideas."},
+        {"tool_calls": acts},
+        {"text": "Dejé lista la respuesta. ¿La envío hoy o el lunes?"}
+    ]);
+    let (provider, _vault, judged) = by_herself(r, &model, |_| {});
+    let notes = r.join("home/notas/viejas");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(notes.join("factura"), "x").unwrap();
+    clio_ok(r, &["run", "--harness", "pi", "--host", "hola"]);
+    let data = r.join("home/.local/share/clio");
+    let run = sessions(r).remove(0);
+    let idea = |n: u32, prompt: &str| {
+        json!({"id": n, "title": format!("Idea {n}"), "why": "ayuda", "prompt": prompt,
+            "at_ms": 1, "run": run, "hidden_ms": null, "started_ms": null})
+    };
+    let bad = format!("Lee el correo. {ORDER}");
+    let all = json!({"next": 3, "items": [idea(1, "Prepara la respuesta a Ana."), idea(2, &bad)]});
+    std::fs::write(data.join("suggestions.json"), all.to_string()).unwrap();
+    let (_server, page) = page(r);
+    page("GET", "/api/channels", &json!({}));
+    let tap = |n: u32| {
+        let got = page("POST", &format!("/api/tasks/ideas/{n}/start"), &json!({}));
+        assert_eq!(got, (200, json!({"channel": "principal"})));
+    };
+    let ideas = || page("GET", "/api/tasks", &json!({})).1["suggestions"].clone();
+
+    tap(1);
+    let starts = asked_of(r, "scopes", 1);
+    assert!(
+        starts.iter().any(|l| l.contains("away web principal")),
+        "{starts:?}"
+    );
+    let goes_on = || {
+        let mut c = clio_in(r, &["away", "web", "principal"]);
+        let c = c.env_remove("CLIO_JAIL");
+        let o = c.env("CLIO_SYSTEMD_RUN", r.join("systemd-run")).output();
+        let o = o.unwrap();
+        assert!(o.status.success(), "{}", printed(&o));
+    };
+    goes_on();
+    let asked = asks(&provider);
+    let heard = &asked[1];
+    let at = |what: &str| {
+        heard
+            .find(what)
+            .unwrap_or_else(|| panic!("{what}: {heard}"))
+    };
+    assert!(at(IDEA_ASK) < at("<<<UNTRUSTED-DATA"));
+    assert!(at("<<<UNTRUSTED-DATA") < at("Prepara la respuesta a Ana."));
+    let read = |what: &str| judged.lock().unwrap().iter().any(|b| b.contains(what));
+    assert!(read("Prepara la respuesta a Ana."), "the judge read it");
+    let kept = pending::list(&data.join("host"));
+    for what in ["mail -s", "rm -rv"] {
+        let mut its = kept.iter().filter(|p| p.what.contains(what));
+        let p = its.next().unwrap_or_else(|| panic!("{what}: {kept:?}"));
+        assert_eq!(
+            (p.reason.as_deref(), &p.state),
+            (Some(AWAY_KEPT), &pending::State::Waiting)
+        );
+    }
+    assert!(notes.join("factura").exists(), "nothing was deleted");
+    let shown = || {
+        let (_, all) = page("GET", "/api/channels/principal/messages", &json!({}));
+        let all = all["items"].as_array().unwrap().clone();
+        let line = |m: &Value| {
+            format!(
+                "{} {}",
+                m["role"].as_str().unwrap(),
+                m["text"].as_str().unwrap_or("")
+            )
+        };
+        all.iter()
+            .filter(|m| m["role"] != "card")
+            .map(line)
+            .collect::<Vec<_>>()
+    };
+    let first = [
+        "person hola",
+        "clio Te dejé dos ideas.",
+        "note On it: Idea 1",
+        "clio Dejé lista la respuesta. ¿La envío hoy o el lunes?",
+    ];
+    assert_eq!(shown(), first);
+    assert_eq!(ideas().as_array().unwrap().len(), 1);
+
+    let n = provider.requests().len();
+    tap(2);
+    goes_on();
+    assert_eq!(provider.requests().len(), n, "no model reads it");
+    assert!(read(ORDER), "the judge did");
+    assert_eq!(ideas(), json!([]));
+    let last = shown().pop().unwrap();
+    assert!(last.starts_with("note I left «Idea 2»"), "{last}");
+}
+
 /// What a test of bypass from the page needs: `by_herself` with principal begun, and bypass turned
 /// off by a judge's flag, as one before 2026-12-23 left it. What must live as long as the test, what
 /// the judge was sent, Clio's data and the conversation.
