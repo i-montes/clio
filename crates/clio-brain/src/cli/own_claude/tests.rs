@@ -70,6 +70,34 @@ fn the_session_is_read_and_renewed_only_by_its_own_program() {
     assert!(!signed_in(home) && key(Some(&claude)).is_err());
 }
 
+// S-97: before the person's yes a Mac's keychain is not touched: with no file of it, its session is
+// taken to be there when its own settings name an account. The keychain's double says if it is asked.
+#[test]
+fn before_the_yes_the_keychain_is_not_asked() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path();
+    #[cfg(target_os = "macos")]
+    let asked = {
+        let (bin, asked) = (home.join("security"), home.join("asked"));
+        put(&bin, &format!("#!/bin/sh\ntouch '{}'\n", asked.display()));
+        crate::cli::set_mode(&bin, 0o700).unwrap();
+        crate::cli::vault_seal::macos::use_double(&bin);
+        asked
+    };
+    let mac = cfg!(target_os = "macos");
+    let session = || found(home).is_some_and(|f| f.session);
+    assert!(!session());
+    put(&home.join(".claude.json"), "{\"oauthAccount\": {}}");
+    assert_eq!(session(), mac);
+    // A file of it says it better: this one's session ended.
+    signed(home, "old", now_ms() - 1, "");
+    assert!(!session());
+    signed(home, "old", now_ms() - 1, "r");
+    assert!(session());
+    #[cfg(target_os = "macos")]
+    assert!(!asked.exists());
+}
+
 // S-97: the person's skills, their account's and their plugins', each once and from an origin that
 // does not change with a plugin's version; not another project's, a plugin turned off, what only
 // Claude's apps can use, nor what is taken from the shared folder already.

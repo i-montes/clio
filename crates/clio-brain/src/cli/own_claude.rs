@@ -37,8 +37,13 @@ pub struct Found {
 }
 
 pub fn found(home: &Path) -> Option<Found> {
+    // Before their yes the keychain is not touched: there, only whether an account is named.
+    let session = match on_file(home) {
+        Some(text) => parsed(&text).is_some_and(|s| s.works()),
+        None => super::vault_seal::CLAUDE_CODE_ELSEWHERE && names_account(home),
+    };
     let f = Found {
-        session: signed_in(home),
+        session,
         skills: skill_dirs(home).len(),
     };
     (f.session || f.skills > 0).then_some(f)
@@ -56,12 +61,32 @@ struct Session {
     renews: bool,
 }
 
+impl Session {
+    /// It works, or its own program renews it.
+    fn works(&self) -> bool {
+        self.renews || self.until_ms > now_ms()
+    }
+}
+
+fn on_file(home: &Path) -> Option<String> {
+    std::fs::read_to_string(home.join(".claude/.credentials.json")).ok()
+}
+
+/// Claude Code's own settings name the account it is signed in with.
+fn names_account(home: &Path) -> bool {
+    std::fs::read_to_string(home.join(".claude.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|v| v["oauthAccount"].is_object())
+}
+
 /// Where Claude Code keeps it: a file, or macOS's keychain.
 fn session(home: &Path) -> Option<Session> {
-    let text = std::fs::read_to_string(home.join(".claude/.credentials.json"))
-        .ok()
-        .or_else(super::vault_seal::claude_code)?;
-    let v: Value = serde_json::from_str(&text).ok()?;
+    parsed(&on_file(home).or_else(super::vault_seal::claude_code)?)
+}
+
+fn parsed(text: &str) -> Option<Session> {
+    let v: Value = serde_json::from_str(text).ok()?;
     let v = &v["claudeAiOauth"];
     Some(Session {
         token: v["accessToken"].as_str().filter(|t| !t.is_empty())?.into(),
@@ -72,7 +97,7 @@ fn session(home: &Path) -> Option<Session> {
 
 /// It has a session that works, or that its own program renews.
 pub fn signed_in(home: &Path) -> bool {
-    session(home).is_some_and(|s| s.renews || s.until_ms > now_ms())
+    session(home).is_some_and(|s| s.works())
 }
 
 /// When the session's present token ends.

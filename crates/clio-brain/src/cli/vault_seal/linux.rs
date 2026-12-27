@@ -11,6 +11,7 @@ use crate::cli::home::Dirs;
 use crate::cli::{Res, io_err, mkdir_private, set_mode};
 
 /// A file, on Linux.
+pub const CLAUDE_CODE_ELSEWHERE: bool = false;
 pub fn claude_code() -> Option<String> {
     None
 }

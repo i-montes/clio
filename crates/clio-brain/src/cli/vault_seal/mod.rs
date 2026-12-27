@@ -21,8 +21,8 @@ use os::forget_item;
 /// `available`: whether this machine can seal. `seal`: seals `pass` (a failed seal never leaves
 /// half of one where a good one was). `unseal`: the passphrase sealed here, `None` when nothing
 /// was. `claude_code`: what the person's own Claude Code keeps its session in, where that is not a
-/// file (S-97).
-pub use os::{available, claude_code, seal, unavailable, unseal};
+/// file (S-97); `CLAUDE_CODE_ELSEWHERE`: whether that may be so here, said without looking.
+pub use os::{CLAUDE_CODE_ELSEWHERE, available, claude_code, seal, unavailable, unseal};
 
 pub const UNSEAL_FAILED: &str = "the sealed passphrase does not open on this machine";
 

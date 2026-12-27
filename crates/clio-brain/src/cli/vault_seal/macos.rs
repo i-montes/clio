@@ -156,6 +156,7 @@ fn unseal_with(bin: &Path, dirs: &Dirs) -> Res<Option<SecretValue>> {
     }
 }
 
+pub const CLAUDE_CODE_ELSEWHERE: bool = true;
 pub fn claude_code() -> Option<String> {
     let line = "find-generic-password -s \"Claude Code-credentials\" -w\n";
     let (ok, out) = run(&tool(), line).ok()?;
