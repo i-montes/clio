@@ -9,6 +9,7 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
+use clio_toolhost::mcp::remote::Shared;
 use clio_toolhost::mcp::{Manifest, remote};
 use clio_vault::SecretValue;
 use serde_json::{Value, json};
@@ -22,6 +23,15 @@ const TOKEN_HOST: &str = "oauth2.googleapis.com";
 /// A client file is a few hundred bytes.
 const MAX_FILE: u64 = 16 * 1024;
 const NOT_ONE: &str = "client_file: not a client file Google's console downloads";
+
+/// Clio's own client of `family`, if she has one (`remote::shared`; a test's own, where it gives one).
+pub fn shared(family: &str) -> Option<Shared> {
+    #[cfg(test)]
+    if let Some(s) = tests::SHARED.get() {
+        return (family == "fam").then_some(s);
+    }
+    remote::shared(family).filter(|_| !cfg!(test))
+}
 
 /// A client read from its file: its id (not secret) and the vault's value (`{"id", "secret"}`,
 /// as a sign-in keeps a client).
@@ -112,15 +122,16 @@ pub fn kept(d: &Dirs, family: &str) -> bool {
 }
 
 /// Whether installed or proposed server `mf` of `family` has no client to sign in with: none in
-/// its manifest, nor its own or the family's in the vault; one that is not running does not say it
-/// lacks it. By the vault's list, not `vault::lets`: the page asks every 5 s, and each no would be
-/// audited.
+/// its manifest, nor its own or the family's in the vault, nor one of Clio's (`shared`); a vault
+/// that is not running does not say it lacks it. By the vault's list, not `vault::lets`: the page
+/// asks every 5 s, and each no would be audited.
 pub fn lacks_of(d: &Dirs, mf: &Manifest, family: &str) -> bool {
     let kept = [
         remote::vault_name(&mf.name, "client"),
         remote::family_client_name(family),
     ];
-    mf.remote.as_ref().is_some_and(|r| r.client_id.is_none())
+    shared(family).is_none()
+        && mf.remote.as_ref().is_some_and(|r| r.client_id.is_none())
         && super::vault::names(d)
             .is_ok_and(|l| !l.iter().any(|(s, _, active)| *active && kept.contains(s)))
 }
@@ -138,10 +149,15 @@ pub fn installed_lacks(d: &Dirs, name: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     const ID: &str = "1-x.apps.googleusercontent.com";
+
+    thread_local! {
+        /// Clio's own client of the tests' family «fam», where a test gives it one.
+        pub static SHARED: std::cell::Cell<Option<Shared>> = const { std::cell::Cell::new(None) };
+    }
 
     fn installed(token_uri: &str) -> String {
         json!({"installed": {"client_id": ID, "client_secret": "GOCSPX-s3cr3t",

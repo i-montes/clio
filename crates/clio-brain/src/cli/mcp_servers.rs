@@ -1674,7 +1674,16 @@ pub(crate) fn catalog_line(e: &clio_toolhost::catalog::Entry, root: &Path) -> Ve
                 "  remoto: {} · inicias sesión en {} · {have}",
                 "  remote: {} · you sign in at {} · {have}",
                 r.url,
-                r.sign_in_hosts.join(", ")
+                r.sign_in_hosts
+                    .iter()
+                    .map(String::as_str)
+                    // Clio's own client is redeemed on her page: its host is said too.
+                    .chain(r.family.as_ref().and_then(|f| {
+                        let s = super::mcp_client_file::shared(&f.name)?;
+                        s.token.split('/').nth(2)
+                    }))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
         },
         None => tr!(

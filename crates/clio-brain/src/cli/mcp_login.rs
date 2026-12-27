@@ -70,6 +70,9 @@ pub struct Person<'a> {
     /// The kind of the sign-in's failure (`bridge`'s, or `wrong-address`; empty: another), for the
     /// page, which says each in words of its own: Clio's are for the terminal and the chat.
     pub kind: String,
+    /// The page's address for a sign-in that comes back by Clio's own redirect page
+    /// (`remote::Shared`), when nothing listens; none: the person pastes it.
+    pub back: Option<String>,
 }
 
 /// `login`'s words (`mcp_args::parse_login`) signed in through `person`: what the person is told
@@ -190,7 +193,14 @@ fn oauth(
 ) -> Res<String> {
     let (d, name) = (&port.dirs, mf.name.as_str());
     let r = mf.remote.as_ref().ok_or("it is not a remote server")?;
-    let o = r.oauth.as_ref().ok_or(NOT_APPROVED)?;
+    let shared = match given {
+        Some(_) => None,
+        None => with_shared(d, mf)?,
+    };
+    let o = match &shared {
+        Some((_, o)) => o,
+        None => r.oauth.as_ref().ok_or(NOT_APPROVED)?,
+    };
     let end = |k: &str| o[k].as_str().filter(|e| !e.is_empty());
     let (authorize, token_end) = end("authorization_endpoint")
         .zip(end("token_endpoint"))
@@ -200,8 +210,8 @@ fn oauth(
     let auth_host = remote::network_of(authorize).unwrap_or_default();
     let server_host = host_of(mf.network.first().ok_or(NOT_APPROVED)?).to_owned();
     let client_name = remote::vault_name(name, "client");
-    // The client: the one the person registered, else the registration kept, else none (the
-    // bridge registers one).
+    // The client: the one the person registered, else the registration kept, else Clio's own of
+    // its family, else none (the bridge registers one).
     let (client, kept) = match given {
         Some(id) => {
             let why = format!(
@@ -216,6 +226,7 @@ fn oauth(
             }
             (c, false)
         }
+        None if let Some((s, _)) = &shared => (json!({ "id": s.id }), true),
         None => match kept_client(d, &client_name, r.family.as_ref(), &token_host)? {
             Some(v) => (
                 serde_json::from_str::<Value>(v.expose())
@@ -236,7 +247,17 @@ fn oauth(
         .as_ref()
         .and_then(|l| l.local_addr().ok())
         .map_or(at, |a| a.port());
-    let redirect = redirect_url(at);
+    // By Clio's own redirect page, the browser is sent on to the listener, or to the page.
+    let (redirect, back) = match &shared {
+        Some((s, _)) => (
+            s.redirect.to_owned(),
+            match way {
+                Way::Listen => Some(redirect_url(at)),
+                Way::Pasted => person.back.clone(),
+            },
+        ),
+        None => (redirect_url(at), None),
+    };
     // A registration reaches the approved registration endpoint's host; with a client, nothing.
     let network: Vec<String> = if client.is_null() {
         end("registration_endpoint")
@@ -273,7 +294,8 @@ fn oauth(
         asked["scopes"] = json!(scopes);
         asked["authorize_params"] = params;
     }
-    let req = json!({"url": r.url, "redirect_url": redirect, "oauth": asked, "client": client});
+    let req = json!({"url": r.url, "redirect_url": redirect, "oauth": asked, "client": client,
+        "back": back});
     let signed = bridge(
         port,
         name,
@@ -383,7 +405,7 @@ fn oauth(
     act(
         d,
         ("person", "done"),
-        &format!("{name} (hosts: {})", hosts(mf)),
+        &format!("{name} (hosts: {})", hosts(mf, Some(o))),
     );
     // The rest of the profile signed in with it: each turns on with its own copy of the tokens.
     let mut others = String::new();
@@ -405,6 +427,38 @@ fn oauth(
         ),
     };
     Ok(said + &others)
+}
+
+/// Clio's own client of `mf`'s family (`mcp_client_file::shared`) and what was approved of its
+/// sign-in with the token endpoint of that client, when neither `mf` nor its family has one of the
+/// person's: theirs always goes first.
+fn with_shared(d: &Dirs, mf: &Manifest) -> Res<Option<(remote::Shared, Value)>> {
+    let Some((r, f)) = mf
+        .remote
+        .as_ref()
+        .and_then(|r| Some((r, r.family.as_ref()?)))
+    else {
+        return Ok(None);
+    };
+    let Some(s) = super::mcp_client_file::shared(&f.name).filter(|_| r.client_id.is_none()) else {
+        return Ok(None);
+    };
+    let mut o = r.oauth.clone().ok_or(NOT_APPROVED)?;
+    let host = |u: &str| remote::network_of(u).map(|n| host_of(&n).to_owned());
+    let own = o["token_endpoint"]
+        .as_str()
+        .and_then(host)
+        .ok_or(NOT_APPROVED)?;
+    let client_name = remote::vault_name(&mf.name, "client");
+    if kept_client(d, &client_name, Some(f), &own)?.is_some() {
+        return Ok(None);
+    }
+    o["token_endpoint"] = json!(s.token);
+    o["discovery"]["authorizationServerMetadata"]["token_endpoint"] = json!(s.token);
+    if let Some(hosts) = o["hosts"].as_array_mut() {
+        hosts.push(json!(host(s.token).ok_or(NOT_APPROVED)?));
+    }
+    Ok(Some((s, o)))
 }
 
 /// The client server `name` signs in with: its own kept registration, else its family's (the one
@@ -439,6 +493,8 @@ fn adopt(port: &Port, mf: &Manifest) -> Res<Option<String>> {
     else {
         return Ok(None);
     };
+    let shared = with_shared(d, mf)?;
+    let o = shared.as_ref().map_or(o, |(_, o)| o);
     let Some(token_host) = o["token_endpoint"]
         .as_str()
         .and_then(remote::network_of)
@@ -483,7 +539,7 @@ fn adopt(port: &Port, mf: &Manifest) -> Res<Option<String>> {
     act(
         d,
         ("person", "done"),
-        &format!("{name} (hosts: {})", hosts(mf)),
+        &format!("{name} (hosts: {})", hosts(mf, Some(o))),
     );
     Ok(Some(
         match super::mcp_look::turn_on(port, mf, remote::SIGN_IN_FAILED) {
@@ -555,11 +611,11 @@ pub fn on_with(d: &Dirs, name: &str) -> Vec<String> {
     all
 }
 
-/// The hosts of remote server `mf`'s sign-in, for the action log: its own, and its authorization
-/// server's (none for a fixed key).
-fn hosts(mf: &Manifest) -> String {
+/// The hosts of remote server `mf`'s sign-in, for the action log: its own, and those of `oauth`,
+/// its authorization server's (none for a fixed key).
+fn hosts(mf: &Manifest, oauth: Option<&Value>) -> String {
     let mut hosts: Vec<String> = mf.network.iter().map(|n| host_of(n).to_owned()).collect();
-    if let Some(o) = mf.remote.as_ref().and_then(|r| r.oauth.as_ref()) {
+    if let Some(o) = oauth {
         hosts.extend(
             o["hosts"]
                 .as_array()
@@ -890,7 +946,11 @@ fn renewal_lock(root: &Path, name: &str) -> Res<std::fs::File> {
 fn renew(port: &Port, mf: &Manifest) -> Res<Option<String>> {
     let (d, name) = (&port.dirs, mf.name.as_str());
     let r = mf.remote.as_ref().ok_or("it is not a remote server")?;
-    let o = r.oauth.as_ref().ok_or(NOT_APPROVED)?;
+    let shared = with_shared(d, mf).map_err(|e| not_now(&root(d), name, &e))?;
+    let o = match &shared {
+        Some((_, o)) => o,
+        None => r.oauth.as_ref().ok_or(NOT_APPROVED)?,
+    };
     let token_net = o["token_endpoint"]
         .as_str()
         .and_then(remote::network_of)
@@ -907,11 +967,14 @@ fn renew(port: &Port, mf: &Manifest) -> Res<Option<String>> {
         return signed_out("no refresh token is kept");
     };
     let client_name = remote::vault_name(name, "client");
-    let Some(client) = kept_client(d, &client_name, r.family.as_ref(), &token_host)
-        .map_err(|e| not_now(&root, name, &e))?
-        .and_then(|v| serde_json::from_str::<Value>(v.expose()).ok())
-        .filter(|c| c["id"].is_string())
-    else {
+    let client = match &shared {
+        Some((s, _)) => Some(json!({ "id": s.id })),
+        None => kept_client(d, &client_name, r.family.as_ref(), &token_host)
+            .map_err(|e| not_now(&root, name, &e))?
+            .and_then(|v| serde_json::from_str::<Value>(v.expose()).ok())
+            .filter(|c| c["id"].is_string()),
+    };
+    let Some(client) = client else {
         return signed_out("no registration is kept");
     };
     let req =
@@ -1226,6 +1289,7 @@ pub fn cli(d: &Dirs, words: &[&str]) -> Res<()> {
             show: &mut show,
             ask: &mut ask,
             kind: String::new(),
+            back: None,
         },
     )?;
     println!("{}", sanitize::multiline(&done));
@@ -1266,13 +1330,14 @@ pub(super) static ON_WORKER: std::sync::Mutex<Option<OnWorker>> = std::sync::Mut
 /// to open (the page opens it in a tab of its own); a key's box is not the page's, so a server
 /// that signs in with a key is told to sign in at the terminal or in the chat. With `pasted` (the
 /// person's browser is on another device) nothing listens: the address it stopped at comes there,
-/// within `WAIT`. One at a time, as the chat's. A failure: its kind (`Person::kind`, or `busy`) and
+/// within `WAIT`, by hand or from the page's own `back` (`Person::back`). One at a time, as the chat's. A failure: its kind (`Person::kind`, or `busy`) and
 /// Clio's words.
 pub(crate) fn from_page(
     d: &Dirs,
     name: &str,
     show: &mut dyn FnMut(&str, &str),
     pasted: Option<&Answer>,
+    back: Option<String>,
 ) -> Result<String, (String, String)> {
     let _one = match ONE.try_lock() {
         Ok(g) => g,
@@ -1298,6 +1363,7 @@ pub(crate) fn from_page(
             answer.recv_timeout(WAIT).ok().flatten()
         },
         kind: String::new(),
+        back,
     };
     #[cfg(test)]
     {
@@ -1344,7 +1410,10 @@ pub(super) fn open_at(
     act(
         d,
         ("model", "opened"),
-        &format!("{name} (hosts: {})", hosts(&mf)),
+        &format!(
+            "{name} (hosts: {})",
+            hosts(&mf, mf.remote.as_ref().and_then(|r| r.oauth.as_ref()))
+        ),
     );
     let mut words = vec![name];
     let r = mf.remote.as_ref()?;
@@ -1390,6 +1459,7 @@ fn in_chat<S: AsRef<str>>(
             show: &mut show,
             ask: &mut ask,
             kind: String::new(),
+            back: None,
         },
         (at, wait),
     )
@@ -1608,6 +1678,7 @@ mod tests {
                 show: &mut show,
                 ask: &mut ask,
                 kind: String::new(),
+                back: None,
             },
             (0, Duration::from_secs(120)),
         )
@@ -1715,6 +1786,7 @@ mod tests {
                 show: &mut show,
                 ask: &mut ask,
                 kind: String::new(),
+                back: None,
             },
             (port, Duration::from_secs(5)),
         )
@@ -1777,6 +1849,7 @@ mod tests {
             show: &mut show,
             ask: &mut ask,
             kind: String::new(),
+            back: None,
         };
         let err = login_at(
             &e.port,
@@ -1812,6 +1885,7 @@ mod tests {
             show: &mut show,
             ask: &mut ask,
             kind: String::new(),
+            back: None,
         };
         let err = login_at(
             &e.port,
@@ -1889,6 +1963,7 @@ mod tests {
                 show: &mut show,
                 ask: &mut ask,
                 kind: String::new(),
+                back: None,
             },
             (0, Duration::from_secs(5)),
         )
@@ -1919,6 +1994,7 @@ mod tests {
                 show: &mut show,
                 ask: &mut ask,
                 kind: String::new(),
+                back: None,
             },
             (1, Duration::from_secs(5)),
         )
@@ -1946,6 +2022,7 @@ mod tests {
                 show: &mut show,
                 ask: &mut ask,
                 kind: String::new(),
+                back: None,
             },
             (1, Duration::from_secs(5)),
         )
@@ -2031,6 +2108,7 @@ mod tests {
             show: &mut show,
             ask: &mut ask,
             kind: String::new(),
+            back: None,
         };
         let said = login_at(
             &e.port,
@@ -2346,6 +2424,7 @@ mod tests {
                 show: &mut show,
                 ask: &mut ask,
                 kind: String::new(),
+                back: None,
             },
             (REDIRECT_PORT, Duration::from_secs(5)),
         )
@@ -2396,6 +2475,7 @@ mod tests {
                 show: &mut show,
                 ask: &mut ask,
                 kind: String::new(),
+                back: None,
             },
             (REDIRECT_PORT, Duration::from_secs(5)),
         )
@@ -2654,6 +2734,7 @@ mod tests {
             show: &mut show,
             ask: &mut ask,
             kind: String::new(),
+            back: None,
         };
         assert!(
             login_at(
@@ -2759,6 +2840,7 @@ mod tests {
             show: &mut show,
             ask: &mut ask,
             kind: String::new(),
+            back: None,
         };
         assert!(
             login_at(
@@ -3897,6 +3979,7 @@ mod tests {
             show: &mut show,
             ask: &mut ask,
             kind: String::new(),
+            back: None,
         };
         let said = login_at(
             &e.port,
@@ -3965,6 +4048,7 @@ mod tests {
             show: &mut show,
             ask: &mut ask,
             kind: String::new(),
+            back: None,
         };
         let r = login_at(
             &e.port,
@@ -3988,6 +4072,7 @@ mod tests {
             show: &mut show,
             ask: &mut ask,
             kind: String::new(),
+            back: None,
         };
         let said = login_at(
             &e.port,
@@ -4016,5 +4101,90 @@ mod tests {
             super::super::mcp_servers::remove(e.d(), gone).unwrap();
             assert_eq!(kept().is_some(), left, "{gone}");
         }
+    }
+    // S-98: with no client of the person's, a family signs in with Clio's own: nothing is asked or
+    // registered, the code comes back to its redirect with the page's address in the `state`, and
+    // the code and each renewal go to its token endpoint's host only, where the tokens are bound.
+    // A client of the person's own, once kept, goes first.
+    #[test]
+    fn a_family_signs_in_with_clios_own_client_when_the_person_has_none() {
+        let Some(e) = bridge_env() else { return };
+        let Some(dir) = repo_bridge(&e) else { return };
+        vault_up(&e);
+        let srv = fixture(&e.port.node, &dir, "oauth-by-hand");
+        let id = srv.info["client"]["id"].as_str().unwrap().to_owned();
+        let base = oauth_manifest(&e, &dir, "x", &srv.info);
+        let o = base.remote.as_ref().unwrap().oauth.clone().unwrap();
+        let own = remote::network_of(o["token_endpoint"].as_str().unwrap()).unwrap();
+        // The same server by another name: what goes to Clio's token endpoint is told apart.
+        let token = o["token_endpoint"]
+            .as_str()
+            .unwrap()
+            .replace("127.0.0.1", "localhost");
+        super::super::mcp_client_file::tests::SHARED.set(Some(remote::Shared {
+            id: id.clone().leak(),
+            redirect: "http://127.0.0.1:5/callback",
+            token: token.clone().leak(),
+        }));
+        for name in ["mail", "drive"] {
+            let mut mf = base.clone();
+            mf.name = name.into();
+            add_remote(&e, &in_family(mf, "uno", "uno@example.com", &["tools"])).unwrap();
+        }
+        assert!(can_start(e.d(), "mail"), "it lacks no client");
+        let starts = launch(e.port.node.clone(), &dir, &srv.info["proxy"]);
+        let address = RefCell::new(String::new());
+        let mut show = |_: &str, a: &str| *address.borrow_mut() = a.to_owned();
+        let mut ask = |a: Asked| {
+            assert!(!a.0.starts_with("client"), "no client is asked for: {a:?}");
+            Some(SecretValue::new(get(&address.borrow()).1.unwrap()))
+        };
+        let mut person = Person {
+            show: &mut show,
+            ask: &mut ask,
+            kind: String::new(),
+            back: Some("https://ark.example.ts.net/parts/back/mail".into()),
+        };
+        let at = (1, Duration::from_secs(5));
+        let said = login_at(&e.port, "mail", None, None, Way::Pasted, &mut person, at).unwrap();
+        assert!(said.contains("«drive», signed in with it"), "{said}");
+        let find = |mode: &str| {
+            let s = starts.borrow();
+            s.iter().rev().find(|s| s.mode == mode).cloned().unwrap()
+        };
+        let (sign, redeemed) = (find("sign-in"), find("token"));
+        assert!(sign.network.is_empty(), "{:?}", sign.network);
+        let sign = first_line(&sign);
+        assert_eq!(sign["client"], json!({ "id": id }));
+        assert_eq!(sign["redirect_url"], "http://127.0.0.1:5/callback");
+        assert_eq!(sign["back"], "https://ark.example.ts.net/parts/back/mail");
+        let clios = remote::network_of(&token).unwrap();
+        assert_eq!(redeemed.network, std::slice::from_ref(&clios));
+        let refresh_name = remote::vault_name("mail", "refresh");
+        for (host, bound) in [(&clios, true), (&own, false)] {
+            let lets = vault::lets(e.d(), &refresh_name, "mcp", host_of(host));
+            assert_eq!(lets, Ok(bound), "{host}");
+        }
+        // No client is kept: there is nothing of the person's.
+        let client = remote::vault_name("mail", "client");
+        assert_eq!(
+            vault::lets(e.d(), &client, "mcp", host_of(&clios)),
+            Ok(false)
+        );
+        refresh(&e.port, "drive", mcp_look::mark(&e.root(), "drive")).unwrap();
+        assert_eq!(find("token").network, std::slice::from_ref(&clios));
+        assert_eq!(first_line(&find("token"))["client"], json!({ "id": id }));
+        // The person's own, once there: the next sign-in is with it, at the family's own host.
+        let secret = srv.info["client"]["secret"].as_str().unwrap();
+        vault::replace(
+            e.d(),
+            &remote::family_client_name("fam"),
+            &format!("mcp:{}", host_of(&own)),
+            &SecretValue::new(json!({"id": id, "secret": secret}).to_string()),
+        )
+        .unwrap();
+        login_at(&e.port, "mail", None, None, Way::Pasted, &mut person, at).unwrap();
+        assert_eq!(find("token").network, [own]);
+        assert_eq!(first_line(&find("sign-in"))["client"]["secret"], secret);
     }
 }
