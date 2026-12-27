@@ -74,13 +74,13 @@ const said = (id: string, role: Msg["role"], text: string): Msg => ({ id, role, 
 const MOMENTS: { events?: Omit<ChatEvent, "seq" | "at_ms">[]; waiting?: string[]; history?: Msg[] }[] = [
   { history: [said("h1", "person", "antes"), said("h2", "clio", "vale")] },
   { waiting: ["uno"] },
-  { events: [{ kind: "turn_start", turn: 1, client_ids: ["uno"], text: "uno" }, { kind: "text_delta", text: "Voy." }] },
+  { events: [{ kind: "turn_start", turn: 1, client_ids: ["uno"], text: "uno" }, { kind: "reaction", text: "👀" }] },
   { events: [{ kind: "tool", name: "bash", state: "start" }, { kind: "card", pending_id: "p1" }], waiting: ["dos"] },
   { events: [{ kind: "tool", name: "bash", state: "end" }, { kind: "text_delta", text: "Hecho." }], waiting: ["dos"] },
   {
     events: [{ kind: "turn_end", turn: 1, outcome: "done" }],
     waiting: ["dos"],
-    history: [said("u1", "person", "uno"), said("a1", "clio", "Hecho.")],
+    history: [{ ...said("u1", "person", "uno"), reaction: "👀" }, said("a1", "clio", "Hecho.")],
   },
   { events: [{ kind: "turn_start", turn: 2, client_ids: ["dos"], text: "dos" }, { kind: "text_delta", text: "Tam" }] },
   { events: [{ kind: "turn_end", turn: 2, outcome: "stopped" }], history: [said("u2", "person", "dos"), said("a2", "clio", "Tam")] },
@@ -122,26 +122,26 @@ async function page(moments: number[], { sent = false, cut = false } = {}) {
     after = lastSeq(r.events, after ?? 0);
     running = r.running;
   }
-  const mark = (m: Item) => (m.turn !== undefined ? " 👍" : m.client_id ? " waits" : "");
+  const mark = (m: Item) => (m.reaction ? ` ${m.reaction}` : m.client_id && m.turn === undefined ? " waits" : "");
   const lines = [...(known?.items ?? []), ...extra].map((m) => `${m.role} ${m.text ?? m.card?.pending_id}${mark(m)}`);
   return [...lines, ...(running ? ["working"] : [])];
 }
 
 const upTo = (at: number, from = 0) => Array.from({ length: at - from + 1 }, (_, n) => from + n);
 
-test("a turn is a thumb on its message and «working», then one answer", async () => {
+test("a turn is «working», with Clio's reaction on its message if she reacted, then one answer", async () => {
   const live = await Promise.all(MOMENTS.map((_, at) => page(upTo(at), { sent: true })));
-  const [before, one] = [["person antes", "clio vale"], ["person uno", "clio Hecho.", "card p1"]];
+  const [before, one] = [["person antes", "clio vale"], ["person uno 👀", "clio Hecho.", "card p1"]];
   assert.deepEqual(live, [
     before,
     [...before, "person uno waits", "working"],
-    [...before, "person uno 👍", "working"],
-    [...before, "person uno 👍", "card p1", "person dos waits", "working"],
-    [...before, "person uno 👍", "card p1", "person dos waits", "working"],
+    [...before, "person uno 👀", "working"],
+    [...before, "person uno 👀", "card p1", "person dos waits", "working"],
+    [...before, "person uno 👀", "card p1", "person dos waits", "working"],
     [...before, ...one, "person dos waits", "working"],
-    [...before, ...one, "person dos 👍", "working"],
+    [...before, ...one, "person dos", "working"],
     // Its card goes at the end, as the server gives it.
-    [...before, "person uno", "clio Hecho.", "person dos", "clio Tam", "card p1"],
+    [...before, "person uno 👀", "clio Hecho.", "person dos", "clio Tam", "card p1"],
   ]);
 });
 

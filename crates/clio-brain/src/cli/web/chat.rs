@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use clio_brain::pi::envelope;
 use clio_brain::pi::preprompt::{
     CLOSING_ASK, COMPACTED_ASK, ONWARD_ASK, ONWARD_REPEATS_ASK, TASK_MISSING_ASK, is_nothing,
+    is_reaction,
 };
 use clio_brain::pi::rpc::Event;
 use clio_brain::pi::sessions::{parse_iso_ms, read_history, read_turns};
@@ -956,7 +957,7 @@ fn trim(d: &Dirs, key: &str) {
 }
 
 /// What a turn's event is for the page (`None`: nothing it shows): Clio's words as they come, a
-/// tool by its name only (its arguments may hold anything), scrubbed of keys.
+/// tool by its name only (its arguments may hold anything), scrubbed of keys, and her reaction.
 pub(crate) fn event_of(e: &Event, s: &Scrubber) -> Option<Value> {
     match e {
         Event::MessageUpdate {
@@ -970,6 +971,9 @@ pub(crate) fn event_of(e: &Event, s: &Scrubber) -> Option<Value> {
         Event::ToolEnd { name, is_error, .. } => Some(json!({
             "kind": "tool", "name": sanitize::line(name), "state": "end", "error": is_error,
         })),
+        Event::MessageEnd(m) if m.role == "assistant" && is_reaction(&m.text) => {
+            Some(json!({"kind": "reaction", "text": m.text.trim()}))
+        }
         _ => None,
     }
 }
@@ -1832,10 +1836,12 @@ fn begins_turn(e: &Value) -> bool {
 /// A page's entries as the chat shows them: the person's words (no envelope, nothing Clio
 /// appended) and one message of Clio's a turn, the last text she wrote in it, as Markdown the page
 /// renders safely. What she wrote between steps, the tools she called and what they gave are never
-/// there (S-88).
+/// there (S-88). An emoji alone is no message: it is her `reaction` to the person's.
 fn shown(entries: &[Value], s: &Scrubber) -> Vec<Value> {
     let mut out = vec![];
     let mut answer = None::<Value>;
+    // Where the person's message of the turn is, if it has one.
+    let mut theirs = None;
     // She is only putting the work on the board: a line about that does not take the answer's place.
     let mut board = false;
     for e in entries.iter().filter(|e| e["type"] == "message") {
@@ -1847,10 +1853,14 @@ fn shown(entries: &[Value], s: &Scrubber) -> Vec<Value> {
                 if begins_turn(e) {
                     out.extend(answer.take());
                     let words = person_words(&text);
-                    if !words.is_empty() {
+                    theirs = (!words.is_empty()).then_some(out.len());
+                    if theirs.is_some() {
                         out.push(line("person", words));
                     }
                 }
+            }
+            Some("assistant") if let Some(i) = theirs.filter(|_| is_reaction(&text)) => {
+                out[i]["reaction"] = json!(text.trim());
             }
             Some("assistant") if !(text.trim().is_empty() || board && answer.is_some()) => {
                 answer = Some(line("clio", &s.scrub(text.trim())));

@@ -143,6 +143,17 @@ pub fn is_nothing(said: &str) -> bool {
         .iter()
         .any(|w| word.eq_ignore_ascii_case(w))
 }
+/// Whether `said` is only an emoji: Clio's reaction to the person's message, drawn on it, and no
+/// message of hers (the host prompt says when she reacts).
+pub fn is_reaction(said: &str) -> bool {
+    let said = said.trim();
+    let emoji = |c| matches!(c, '\u{2300}'..='\u{23FF}' | '\u{2600}'..='\u{27BF}' | '\u{2B00}'..='\u{2BFF}' | '\u{1F000}'..='\u{1FAFF}');
+    // What joins two in one, and what asks for the form in colour.
+    let joins = |c| matches!(c, '\u{200D}' | '\u{FE0F}');
+    said.starts_with(emoji)
+        && said.chars().count() <= 8
+        && said.chars().all(|c| emoji(c) || joins(c))
+}
 /// What Clio asks in the turn a wake she set starts, with nobody at the chat: the wake follows,
 /// as data. Fixed: it quotes nothing of the note, which is outside text in every path.
 pub const WAKE_ASK: &str = concat!(
@@ -1808,6 +1819,28 @@ mod tests {
             "nothing failed",
         ] {
             assert!(!is_nothing(said), "{said:?}");
+        }
+    }
+
+    // S-88: only an emoji is a reaction; one with words is a message.
+    #[test]
+    fn an_emoji_alone_is_a_reaction() {
+        for said in ["👍", " 👀\n", "❤️", "👍🏽", "👨‍💻", "✅", "🇨🇴", "🙌🎉"]
+        {
+            assert!(is_reaction(said), "{said:?}");
+        }
+        for said in [
+            "",
+            " ",
+            "Listo 👍",
+            "👍 Listo",
+            "ok",
+            ":)",
+            "1",
+            "—",
+            "👍👍👍👍👍👍👍👍👍",
+        ] {
+            assert!(!is_reaction(said), "{said:?}");
         }
     }
 

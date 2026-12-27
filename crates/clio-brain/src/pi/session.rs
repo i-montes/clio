@@ -106,8 +106,8 @@ pub fn scrub_json(key: &str) -> String {
     json!({ crate::connector::MODEL_KEY_NAME: key }).to_string()
 }
 
-pub const HOST_PROMPT_NAME: &str = "clio-host@39";
-pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@39.md");
+pub const HOST_PROMPT_NAME: &str = "clio-host@40";
+pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@40.md");
 /// The prompt of a subagent (S-73), reader or writer.
 pub const SUBAGENT_PROMPT_NAME: &str = "clio-subagent@2";
 pub const SUBAGENT_PROMPT: &str = include_str!("../../../../prompts/system/clio-subagent@2.md");
@@ -1071,7 +1071,7 @@ mod tests {
         // The model once took "Jev" (the judge) for the person's name: the judge is not named to it.
         assert!(!PROMPT.contains("Jev"));
         assert!(PROMPT.starts_with("version: 32\n"));
-        assert!(HOST_PROMPT.starts_with("version: 39\n"));
+        assert!(HOST_PROMPT.starts_with("version: 40\n"));
         for t in ["skill_write", "skill_report"] {
             assert!(PROMPT.contains(&format!("`{t}`")) && HOST_PROMPT.contains(&format!("`{t}`")));
         }
@@ -2131,14 +2131,26 @@ mod tests {
         }
     }
 
+    // `clio-host@40` is `@39` with one line more: when Clio reacts with an emoji alone.
+    #[test]
+    fn the_host_prompt_40_adds_the_reaction() {
+        assert_eq!(HOST_PROMPT, file("clio-host@40.md"));
+        let old = file("clio-host@39.md");
+        let new: Vec<&str> = (HOST_PROMPT.lines().skip(1))
+            .filter(|l| !old.lines().any(|o| o == *l))
+            .collect();
+        assert_eq!(new.len(), 1, "{new:?}");
+        assert!(new[0].contains("only one emoji is a reaction"));
+        assert_eq!(HOST_PROMPT.lines().count(), old.lines().count() + 1);
+    }
+
     // B7, D1, D2 (design 2026-12-24): `clio-host@39` answers in a few lines, lists nothing the chat
     // already shows as a card, works on the machine without asking, gives nobody a way into it, and
     // goes on when an act she waited for is done. Longer than `@38` it is not.
     #[test]
     fn the_host_prompt_39_says_less_and_works_more() {
         let old = file("clio-host@38.md");
-        assert_eq!(HOST_PROMPT, file("clio-host@39.md"));
-        assert!(HOST_PROMPT.len() <= old.len(), "{}", HOST_PROMPT.len());
+        assert!(file("clio-host@39.md").len() <= old.len());
         for new in [
             "- Answer in 1 to 4 lines, the result first",
             "They see only the last message of your turn",
@@ -2405,7 +2417,7 @@ mod tests {
     fn a_prompt_without_blocks_loses_its_placeholder() {
         assert_eq!(
             (HOST_PROMPT_NAME, PROMPT_NAME),
-            ("clio-host@39", "clio-agent@32")
+            ("clio-host@40", "clio-agent@32")
         );
         for p in [HOST_PROMPT, PROMPT] {
             assert_eq!(p.matches(PERSON_BLOCKS).count(), 1);

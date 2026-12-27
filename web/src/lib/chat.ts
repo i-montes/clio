@@ -17,7 +17,7 @@ const has = (ids: ChatEvent["client_ids"], m: Item) => !!m.client_id && !!ids?.i
 
 /**
  * The channel's events on top of what is drawn. A turn draws no text nor tool as it works: only the
- * messages it took (`turn`), its cards and its notes. `error` marks the messages it carried as not
+ * messages it took (`turn`), Clio's reaction to the last one, its cards and its notes. `error` marks the messages it carried as not
  * sent. On `turn_end` the caller has read the history again, with its answer, so the turn's lines
  * go, and so do its messages, unless they failed or wait again.
  */
@@ -38,6 +38,11 @@ export function apply(items: Item[], events: ChatEvent[]): Item[] {
         if (e.text && !out.some((m) => has(e.client_ids, m)))
           out.push({ id, role: "person", text: e.text, ts, turn: e.turn ?? undefined, client_id: e.client_ids?.[0] });
         break;
+      case "reaction": {
+        const at = out.findLastIndex((m) => m.role === "person" && m.turn !== undefined);
+        out = out.map((m, n) => (n === at ? { ...m, reaction: e.text } : m));
+        break;
+      }
       case "card":
         if (e.pending_id) out.push({ id, role: "card", card: { pending_id: e.pending_id }, ts });
         // Once a turn: the yes to it on the page and the turn it came in may both say it.
@@ -53,7 +58,7 @@ export function apply(items: Item[], events: ChatEvent[]): Item[] {
       case "turn_end":
         out =
           e.outcome === "waiting"
-            ? out.map((m) => (m.turn === e.turn ? { ...m, turn: undefined } : m))
+            ? out.map((m) => (m.turn === e.turn ? { ...m, turn: undefined, reaction: undefined } : m))
             : out.filter((m) => m.role === "note" || (m.role === "person" && (m.failed || m.turn !== e.turn)));
         break;
     }

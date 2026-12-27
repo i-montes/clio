@@ -201,6 +201,9 @@ fn the_first_line_told_is_plain_and_short() {
     let t = tempfile::tempdir().unwrap();
     let d = world(t.path());
     from_the_page(&d);
+    // A reaction rings nobody's phone.
+    assert_eq!(asks(&d, text_fake("👍"), "gracias"), Outcome::Done);
+    assert_eq!(texts(&d), [""; 0]);
     let key = format!("sk-ant-api03-{}", "K4".repeat(24));
     let text: &'static str = Box::leak(
         format!("La llave es {key} \u{1b}[2J, en https://evil.example/x?k={key}\nno sale").into(),

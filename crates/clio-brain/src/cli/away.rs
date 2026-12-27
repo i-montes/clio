@@ -36,7 +36,9 @@ use std::time::{Duration, Instant};
 
 use clio_brain::control::Stop;
 use clio_brain::pi::launch::valid_id;
-use clio_brain::pi::preprompt::{NEWS_ASK, NOTE_ASK, RESUME_ASK, WAKE_ASK, is_nothing};
+use clio_brain::pi::preprompt::{
+    NEWS_ASK, NOTE_ASK, RESUME_ASK, WAKE_ASK, is_nothing, is_reaction,
+};
 use clio_brain::pi::rpc::{Cancel, ContextUsage, Event, RunSummary};
 use clio_toolhost::grant;
 use clio_toolhost::wakes::{self, Wake, WakeState};
@@ -754,10 +756,13 @@ fn plain_line(text: &str) -> String {
     line.trim().lines().next().unwrap_or_default().to_owned()
 }
 
-/// What a notice says of Clio's `text` in conversation `run`: its first line, plain and with nothing
+/// What a notice says of Clio's `text` in conversation `run` (nothing of a reaction): its first line, plain and with nothing
 /// secret (`notify` cuts it). Fixed words in a conversation the judge marked, where the model may have
 /// been told what to write, and when the vault cannot clean it.
 fn first_told(d: &Dirs, run: &str, text: &str) -> String {
+    if is_reaction(text) {
+        return String::new();
+    }
     let line = plain_line(text);
     if line.is_empty() || is_nothing(&line) {
         return line;

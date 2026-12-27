@@ -109,6 +109,7 @@
   --animate-dot: dot 1.3s ease-in-out infinite;
   --animate-pop: pop 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
   --animate-arrive: arrive 0.22s ease-out;
+  --animate-late: arrive 0.22s ease-out 1.5s backwards;
   @keyframes dot {
     30% {
       opacity: 1;

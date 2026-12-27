@@ -92,7 +92,7 @@ function step(key: string, l: Live) {
     const text = q.map((x) => x.text).join("\n\n");
     push(l, { kind: "turn_start", turn: l.turn, client_ids: q.map((x) => x.id), text });
     l.words = reply(text);
-    push(l, { kind: "text_delta", text: "Voy a mirarlo." });
+    push(l, { kind: "reaction", text: "👍" });
     push(l, { kind: "tool", name: "memory_search", state: "start" });
     push(l, { kind: "tool", name: "memory_search", state: "end" });
     return;
@@ -111,7 +111,8 @@ function over(key: string, l: Live, outcome: ChatEvent["outcome"]) {
   const texts = its.map((e) => (e.kind === "tool" ? "\0" : e.kind === "text_delta" ? e.text : "")).join("").split("\0");
   const text = texts.findLast((t) => t.trim())?.trim();
   const at = its[0]?.at_ms ?? Date.now();
-  messages[key]?.push({ ...msg(`u${l.seq}`, "person", its[0]?.text ?? "", 0), ts: at });
+  const reaction = its.find((e) => e.kind === "reaction")?.text;
+  messages[key]?.push({ ...msg(`u${l.seq}`, "person", its[0]?.text ?? "", 0), ts: at, reaction });
   if (text) messages[key]?.push({ ...msg(`c${l.seq}`, "clio", text, 0), ts: Date.now() });
   push(l, { kind: "turn_end", turn: l.turn, outcome });
 }

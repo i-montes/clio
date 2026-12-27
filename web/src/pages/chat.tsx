@@ -15,7 +15,7 @@ import { SignInCard } from "../components/sign-in-card";
 import { useDictation } from "../components/voice/dictation";
 import { MicButton, MicDialog, MicPanel, MicWave } from "../components/voice/mic";
 import { toast } from "../components/ui/toast";
-import { useT } from "../i18n";
+import { fill, useT } from "../i18n";
 import { advance, beginsText, type Draft, ended, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, openDays, type Page, retried, settled, typed } from "../lib/chat";
 import { dayOf, hour } from "../lib/format";
 import { markdown, spoken } from "../lib/markdown";
@@ -64,22 +64,23 @@ function Said({ children, ms, className }: { children: ReactNode; ms?: number | 
   );
 }
 
-/** What Clio did with the message: 👍 once a turn has it, a clock until then. On the bubble's edge,
- * so nothing moves when it comes or goes. */
-function Mark({ taken }: { taken: boolean }) {
+/** On the message's bubble: the emoji Clio reacted with, or a clock while it waits for its turn (not
+ * at once: most wait for nothing). On its edge, so nothing moves when it comes or goes. */
+function Mark({ emoji }: { emoji?: string | null }) {
   const t = useT().web;
+  const label = emoji ? fill(t.reacted, { emoji }) : t.queued;
   return (
     <span
-      key={String(taken)}
+      key={emoji}
       role="img"
-      aria-label={taken ? t.taken : t.queued}
-      title={taken ? t.taken : t.queued}
+      aria-label={label}
+      title={label}
       className={cn(
-        "absolute -bottom-3 left-2.5 grid h-6 min-w-7 place-items-center rounded-full border bg-card text-[13px] leading-none text-ink2",
-        taken && "motion-safe:animate-pop",
+        "absolute -bottom-3 left-2.5 grid h-6 min-w-7 place-items-center rounded-full border bg-card px-1 text-[13px] leading-none text-ink2",
+        emoji ? "motion-safe:animate-pop" : "animate-late",
       )}
     >
-      {taken ? "👍" : <Clock3 className="size-3.5" strokeWidth={1.9} aria-hidden="true" />}
+      {emoji ?? <Clock3 className="size-3.5" strokeWidth={1.9} aria-hidden="true" />}
     </span>
   );
 }
@@ -119,7 +120,7 @@ const Line = memo(function Line({ m, channel, color, fresh }: { m: Item; channel
               {text}
             </Said>
           </div>
-          {!m.failed && (m.turn !== undefined || m.client_id) && <Mark taken={m.turn !== undefined} />}
+          {!m.failed && (m.reaction || (m.client_id && m.turn === undefined)) && <Mark emoji={m.reaction} />}
         </div>
         {m.failed && <span className="mt-1 px-1 text-[11px] text-seal">{t.notSent}</span>}
       </div>

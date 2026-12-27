@@ -1161,6 +1161,52 @@ fn the_history_has_no_tools() {
     }
 }
 
+// S-88: an emoji alone is Clio's reaction to the person's message, live and in the history, before
+// her answer or in its place; in a turn with no words of theirs it is what she said.
+#[test]
+fn an_emoji_alone_is_a_reaction_to_the_message() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    let wake = asked(clio_brain::pi::preprompt::WAKE_ASK);
+    session(
+        &d,
+        "20261201-aaaa",
+        None,
+        None,
+        &[
+            ("user", "ordena esto"),
+            ("assistant", "👀"),
+            ("assistant", "Ordenado."),
+            ("user", "gracias"),
+            ("assistant", "❤️"),
+            ("user", &wake),
+            ("assistant", "✅"),
+        ],
+    );
+    let path = "/api/channels/principal/messages";
+    let all = chat::route(&d, "GET", path, "", &Value::Null).unwrap().1;
+    let of = |m: &Value| {
+        [&m["role"], &m["text"], &m["reaction"]].map(|v| v.as_str().unwrap_or("").to_owned())
+    };
+    let all: Vec<_> = all["items"].as_array().unwrap().iter().map(of).collect();
+    let want = [
+        ["person", "ordena esto", "👀"],
+        ["clio", "Ordenado.", ""],
+        ["person", "gracias", "❤️"],
+        ["clio", "✅", ""],
+    ];
+    assert_eq!(all, want.map(|m| m.map(str::to_owned)));
+    let end = |text: &str| {
+        let m = json!({"type": "message_end", "message": {"role": "assistant",
+            "content": [{"type": "text", "text": text}]}});
+        let e = clio_brain::pi::rpc::Event::from_value(&m);
+        chat::event_of(&e, &clio_vault::Scrubber::default())
+    };
+    assert_eq!(end("👍\n"), Some(json!({"kind": "reaction", "text": "👍"})));
+    assert_eq!(end("Listo 👍"), None);
+}
+
 // What Clio starts to go on with a turn is that turn's: one message, the last. A line about the
 // board does not take the answer's place. Two turns of her own are two messages, also when the
 // second carries the compaction's request.
