@@ -23,7 +23,7 @@ import {
   WakesSchema,
   WatchOptionsSchema,
 } from "../api/schemas.ts";
-import { advance, apply, current, type Draft, ended, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, openDays, type Page, retried, settled, typed, withIdea } from "./chat.ts";
+import { advance, apply, beginsText, current, type Draft, ended, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, openDays, type Page, retried, settled, typed, withIdea } from "./chat.ts";
 import { dayOf } from "./format.ts";
 
 // The browser's storage, before the store reads it.
@@ -185,6 +185,23 @@ test("a message stopped in another tab leaves the line; one still on its way to 
   const drawn = advance([mine("a"), mine("b", "otra")], { ...none, waiting: waits }, 1);
   assert.equal(drawn[0]?.id, "local:a", "the same line, not another");
   assert.deepEqual(shown(advance(drawn, none, 1)), [["person", "otra", null, false]]);
+});
+
+test("a letter with the focus out of the box begins a message; a shortcut or another box's does not", () => {
+  const key = (key: string, held: string[] = []) => ({
+    key,
+    ctrlKey: held.includes("Control"),
+    metaKey: held.includes("Meta"),
+    altKey: held.includes("Alt"),
+    getModifierState: (k: string) => held.includes(k),
+  });
+  for (const k of ["a", "Ñ", "?", "1", "Dead"]) assert.ok(beginsText(key(k), null), k);
+  assert.ok(beginsText(key("@", ["Control", "Alt", "AltGraph"]), null));
+  for (const k of [" ", "Enter", "Tab", "Escape", "ArrowUp", "F5", "Backspace"]) assert.ok(!beginsText(key(k), null), k);
+  for (const m of ["Control", "Meta", "Alt"]) assert.ok(!beginsText(key("c", [m]), null), m);
+  const at = (inside: boolean) => ({ closest: () => (inside ? {} : null) }) as unknown as Element;
+  assert.ok(beginsText(key("a"), at(false)));
+  assert.ok(!beginsText(key("a"), at(true)));
 });
 
 test("each day opens once, with the first message of the person or Clio in it", () => {

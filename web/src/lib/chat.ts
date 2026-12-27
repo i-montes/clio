@@ -148,6 +148,15 @@ export const withIdea = (d: Draft | undefined, id: number, text: string): Draft 
 /** The box as the person writes in it: emptied, it lets go of its idea. */
 export const typed = (d: Draft, text: string): Draft => ({ ...d, text, idea: text ? d.idea : undefined });
 
+/** Whether a key pressed with the focus at `at` (nowhere, a button) begins a message: a character or
+ * an accent's dead key, no shortcut, and not where the letters are already somebody's. The space
+ * stays the page's: it scrolls, and presses a button. */
+export const beginsText = (e: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "getModifierState">, at: Element | null): boolean =>
+  (e.key === "Dead" || (e.key !== " " && [...e.key].length === 1)) &&
+  // AltGr (the @ of a Spanish keyboard) comes as Ctrl + Alt in Windows.
+  (e.getModifierState("AltGraph") || !(e.ctrlKey || e.metaKey || e.altKey)) &&
+  !at?.closest("input, textarea, select, [contenteditable], dialog, [role=menu], [role=listbox]");
+
 /** The `client_id` a message goes with. */
 export const idOf = ({ failed }: Draft, text: string, files: string[]): string =>
   failed && failed.text === text && failed.files.join("\n") === files.join("\n")

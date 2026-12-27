@@ -16,7 +16,7 @@ import { useDictation } from "../components/voice/dictation";
 import { MicButton, MicDialog, MicPanel, MicWave } from "../components/voice/mic";
 import { toast } from "../components/ui/toast";
 import { useT } from "../i18n";
-import { advance, type Draft, ended, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, openDays, type Page, retried, settled, typed } from "../lib/chat";
+import { advance, beginsText, type Draft, ended, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, openDays, type Page, retried, settled, typed } from "../lib/chat";
 import { dayOf, hour } from "../lib/format";
 import { markdown, spoken } from "../lib/markdown";
 import { cn } from "../lib/utils";
@@ -229,6 +229,21 @@ function Conversation({ channel }: { channel: string }) {
     },
     [],
   );
+
+  // The person writes with no click first: the box has the focus as the channel opens (not on a
+  // phone, whose keyboard would cover the conversation), and takes it back with the first letter.
+  useEffect(() => {
+    const el = writing.current;
+    if (el && !window.matchMedia("(pointer: coarse)").matches) {
+      el.focus({ preventScroll: true });
+      el.setSelectionRange(el.value.length, el.value.length);
+    }
+    const key = (e: KeyboardEvent) => {
+      if (!e.defaultPrevented && beginsText(e, document.activeElement)) writing.current?.focus({ preventScroll: true });
+    };
+    document.addEventListener("keydown", key);
+    return () => document.removeEventListener("keydown", key);
+  }, []);
 
   // The channel's events: every second while a turn runs or messages wait (or one was just
   // sent), every 5 s if not, and at once back on the page or on the network.
