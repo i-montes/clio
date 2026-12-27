@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use clio_brain::control::{Budget, Stop};
 use clio_brain::pi::PiError;
-use clio_brain::pi::preprompt::ROUND_ASK;
+use clio_brain::pi::preprompt::{ROUND_ASK, ROUND_ASK_ES};
 use clio_brain::pi::round::{self as r, Given, Report};
 use clio_brain::pi::rpc::{Cancel, Event, RunSummary};
 use clio_toolhost::pending::Pending;
@@ -822,7 +822,8 @@ pub fn run(d: &Dirs, by: &str, now: i64) -> Res<Option<Rec>> {
         .map(|o| {
             run_id = Some(o.id.clone());
             let s = &o.session;
-            s.queue_findings(&data, Some(false), ROUND_ASK);
+            let ask = super::words::pick(ROUND_ASK_ES, ROUND_ASK);
+            s.queue_findings(&data, Some(false), ask);
             let cancel = Cancel::new();
             let mut watch = ender(d, &o.id, &ended, &cancel);
             let r = ran_of(s.run_prompt("", &cancel, &mut watch));

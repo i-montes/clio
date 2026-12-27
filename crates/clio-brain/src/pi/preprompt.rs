@@ -240,8 +240,19 @@ pub const BRIEF_AGAIN_ASK: &str = brief!(
         " If apps of theirs are connected, one line says you did not look at them, with no reason. "
     )
 );
+macro_rules! round_ask {
+    ($language:literal) => {
+        concat!(
+            "This is your round: nobody is here. Look at each thing to watch and each thing that needs attention in the data that follows, then answer only with the round block. Each notice is in ",
+            $language,
+            " (the language the person chose when they installed Clio), unless their blocks ask for another."
+        )
+    };
+}
 /// What Clio asks in a round (`clio-round`): what to look at follows, as data.
-pub const ROUND_ASK: &str = "This is your round: nobody is here. Look at each thing to watch and each thing that needs attention in the data that follows, then answer only with the round block.";
+pub const ROUND_ASK: &str = round_ask!("English");
+/// `ROUND_ASK`, in an install in Spanish.
+pub const ROUND_ASK_ES: &str = round_ask!("Spanish");
 /// What Clio asks in the first message of a renewed session: what came before is in front of it,
 /// as data (`carried`).
 pub const ROTATED_ASK: &str = "this conversation goes on in a fresh session: what came before is above as data, and memory_context has the rest. Do not mention the change to the person; answer their message as part of the same conversation.";

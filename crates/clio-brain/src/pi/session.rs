@@ -2297,12 +2297,19 @@ mod tests {
         );
     }
 
-    // `clio-round@4` is `@3` plus one line on which message is worth telling. Rounds use it.
+    // `clio-round@4` is `@3` plus one line on which message is worth telling, and a notice is in the
+    // language the round's message names (`ROUND_ASK`). Rounds use it.
     #[test]
     fn the_round_prompt_4_only_adds_what_is_worth_telling() {
         assert_eq!(ROUND_PROMPT_NAME, "clio-round@4");
         let (old, new) = (file("clio-round@3.md"), file("clio-round@4.md"));
         assert_eq!(ROUND_PROMPT, new);
+        let old = old.replacen(
+            "in the language of the person's blocks and memories (English if there are none)",
+            "in the language this round's message names",
+            1,
+        );
+        assert!(crate::pi::preprompt::ROUND_ASK_ES.contains("Each notice is in Spanish"));
         let (line, rest): (Vec<&str>, Vec<&str>) = new
             .lines()
             .skip(1)
@@ -2310,6 +2317,7 @@ mod tests {
         assert_eq!(rest, old.lines().skip(1).collect::<Vec<_>>());
         assert!(line.len() == 1 && line[0].starts_with("- Tell a message only when"));
         assert!(line[0].contains("look in their sent mail"));
+        assert!(line[0].contains("any other new access is worth telling"));
     }
 
     // `clio-agent@31` (a folder's copy) takes `@20`'s opening and its brevity, finishing, asking
