@@ -428,6 +428,18 @@ pub fn ordered_turn(socket: &Path, session: &str, token: &str) -> bool {
     ask_host(socket, &req).is_some_and(|r| r["ok"] == true)
 }
 
+/// `own_turn` on, for the turn that looks at the result of task `task` (S-100), asked for by the
+/// person or not (`ordered`). Whether the tool host took it.
+pub fn review_turn(
+    socket: &Path,
+    session: &str,
+    token: &str,
+    (task, ordered): (&str, bool),
+) -> bool {
+    let req = json!({"id": "own", "tool": "own_turn", "args": {"token": token, "on": true, "ordered": ordered, "review": task}, "session": session, "call_id": "own"});
+    ask_host(socket, &req).is_some_and(|r| r["ok"] == true)
+}
+
 /// A reviewer of `session` ended `suspect`: the session is marked so now, and the permission
 /// window closes for every conversation.
 pub fn flag_session(socket: &Path, session: &str) -> bool {

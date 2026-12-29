@@ -32,6 +32,28 @@ test("a channel has one notification on the phone: the new one replaces the last
   );
 });
 
+test("a notification of a document or a task opens it", async () => {
+  const on: Record<string, (e: unknown) => void> = {};
+  const went: unknown[] = [];
+  let pages: unknown[] = [];
+  const self = {
+    addEventListener: (what: string, f: (e: unknown) => void) => (on[what] = f),
+    clients: { matchAll: async () => pages, openWindow: (url: string) => went.push(url) },
+  };
+  runInNewContext(readFileSync(new URL("../../public/push-sw.js", import.meta.url), "utf8"), { self, encodeURIComponent });
+  const tap = async (data: object) => {
+    let done: unknown;
+    on.notificationclick?.({ notification: { close: () => undefined, data }, waitUntil: (p: unknown) => (done = p) });
+    await done;
+  };
+  await tap({ channel: "doc-plan", doc: "plan" });
+  await tap({ channel: "task-informe", task: "t1" });
+  await tap({ channel: "viajes" });
+  pages = [{ postMessage: (m: object) => went.push({ ...m }), focus: () => undefined }];
+  await tap({ channel: "doc-plan", doc: "plan" });
+  assert.deepEqual(went, ["/artifacts/plan", "/approvals/t1", "/?c=viajes", { channel: "doc-plan", doc: "plan", task: undefined }]);
+});
+
 test("the page takes a turn that left something for a yes, and the lines of Clio's own code", () => {
   const { events } = EventsSchema.parse({
     events: [

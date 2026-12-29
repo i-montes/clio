@@ -36,6 +36,13 @@ pub(crate) fn person_words(stored: &str) -> &str {
         .trim()
 }
 
+/// Whether stored message `stored` is what the person wrote while Clio still worked on the one before
+/// (`JOINED_ASK`): the same turn goes on with it.
+pub(crate) fn joined(stored: &str) -> bool {
+    let head = stored.len() - clio_brain::pi::envelope::strip(stored).len();
+    stored[..head].contains(clio_brain::pi::preprompt::JOINED_ASK)
+}
+
 fn clip(s: &str) -> String {
     let mut out: String = s.chars().take(MAX_MESSAGE).collect();
     if s.chars().count() > MAX_MESSAGE {

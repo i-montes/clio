@@ -24,6 +24,7 @@
 //! `README.md` for the protocol.
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
+pub mod artifacts;
 pub mod ask;
 pub mod catalog;
 mod channel_tools;
@@ -32,6 +33,7 @@ pub mod cli;
 pub mod docker;
 pub mod grant;
 pub mod host;
+pub mod images;
 mod jobs;
 mod judge;
 mod late;
@@ -42,7 +44,7 @@ pub mod mcp;
 mod memory;
 pub mod notify;
 mod ops;
-pub use ops::image_mime;
+pub use ops::{decode, image_mime};
 pub mod pending;
 mod push;
 mod sanitize;
@@ -59,6 +61,7 @@ pub mod tasks;
 mod wake_tools;
 pub mod wakes;
 pub mod walls;
+pub mod work;
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -209,7 +212,7 @@ pub const ROUND_REACHES: &str = "a round reaches nothing outside by itself";
 /// Why a round's change to a unit waited for the person (`ROUND_REACHES`).
 pub const ROUND_UNITS: &str = "a round changes no service";
 /// The tools a round never uses: each changes something, or needs the person.
-const ROUND_REFUSED: [&str; 29] = [
+const ROUND_REFUSED: [&str; 36] = [
     "fs_write",
     "fs_mkdir",
     "skill_write",
@@ -230,7 +233,8 @@ const ROUND_REFUSED: [&str; 29] = [
     "wake_set",
     "wake_list",
     "wake_cancel",
-    // Tasks are the person's conversation's too (S-89).
+    // Tasks are the person's conversation's too (S-89, S-100).
+    "task_start",
     "task_add",
     "task_update",
     "task_list",
@@ -245,6 +249,14 @@ const ROUND_REFUSED: [&str; 29] = [
     "channel_archive",
     "channel_rename",
     "channel_read",
+    // Documents too (S-99).
+    "doc_start",
+    "doc_write",
+    "doc_edit",
+    "doc_read",
+    "doc_reply",
+    // And images (S-101).
+    "image_show",
     // Her own trouble (S-58) is for her to go on with the person's work: a round only reports.
     "self_check",
 ];
@@ -394,6 +406,9 @@ struct Taint {
     own_turn: bool,
     /// … and that it goes on with something of the person's (`ordered`).
     ordered: bool,
+    /// … and that it looks at the result of this task (S-100); whether it opened something yet.
+    review: Option<String>,
+    looked: bool,
     /// The wakes in a row since the person last wrote: the chain of the wake that started this
     /// own turn. Only the end of an own turn (`own_turn` off) puts it back to 0.
     chain: u8,
@@ -745,7 +760,7 @@ impl ToolHost {
     }
 
     /// The brain says a turn of `session` is Clio's own, or that it ended (`own_turn {token, on,
-    /// chain?, ordered?}`): only with its token, which the model never has, so the model cannot take
+    /// chain?, ordered?, review?}`): only with its token, which the model never has, so the model cannot take
     /// the rule off. `chain` is how many wakes in a row led to this turn (a wake's own turn says it);
     /// an own turn without one (a restart's resume, a reviewer's findings) keeps what was there.
     /// Only the end of an own turn puts the chain and the wakes it set back to 0 (S-82). `ordered`:
@@ -773,6 +788,9 @@ impl ToolHost {
             let t = s.entry(req.session.clone()).or_default();
             t.own_turn = on;
             t.ordered = args.get("ordered").and_then(Value::as_bool) == Some(true);
+            let review = args.get("review").and_then(Value::as_str);
+            t.review = review.filter(|_| on).map(str::to_owned);
+            t.looked = false;
             if !on {
                 (t.chain, t.set) = (0, 0);
             } else if let Some(c) = chain {
@@ -1114,6 +1132,9 @@ impl ToolHost {
         let (tool, session) = (req.tool.clone(), req.session.clone());
         host::call_begins(&tool);
         let r = self.handle_call(req, cancel, queued);
+        if r.ok {
+            self.looked(&session, &tool);
+        }
         self.log_denied(&r.decision, &session, &tool, &what, network);
         // An agent service's run: each refusal is noted for its report (S-78).
         if self.scope.is_some()
@@ -1239,7 +1260,7 @@ impl ToolHost {
                 return self.wake_op(&req, &map);
             }
             // The judge may be asked for a task's texts: no lock held.
-            "task_add" | "task_update" | "task_list" if !closing() => {
+            "task_start" | "task_add" | "task_update" | "task_list" if !closing() => {
                 return self.task_op(&req, &map);
             }
             "self_check" if !closing() => return self.self_check(&req),
@@ -1250,6 +1271,12 @@ impl ToolHost {
             {
                 return self.channel_op(&req, &map);
             }
+            // The vault may be asked for a document's text: no lock held (the store has its own).
+            "doc_start" | "doc_write" | "doc_edit" | "doc_read" | "doc_reply" if !closing() => {
+                return self.doc_op(&req, &map);
+            }
+            // It reads the file as `fs_read` does, which takes the lock.
+            "image_show" if !closing() => return self.image_op(&req, &map, cancel, queued),
             // The judge may be asked for the text of a notification: no lock held.
             "notify" if !closing() => return self.notify_op(&req, &map),
             // The judge may be asked for a suggestion's texts: no lock held.

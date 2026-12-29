@@ -396,19 +396,21 @@ function Panel({
   );
 }
 
-/** A «⋯» and its menu, of one submenu at most. */
+/** A «⋯» (or what `children` draw) and its menu, of one submenu at most. */
 export function Menu({
   label,
   items,
   disabled,
   panel,
   className,
+  children,
 }: {
   label: string;
   items: Item[];
   disabled?: boolean;
   panel?: RefObject<HTMLDivElement | null>;
   className?: string;
+  children?: ReactNode;
 }) {
   const id = useId();
   const own = useRef<HTMLDivElement>(null);
@@ -426,7 +428,7 @@ export function Menu({
         aria-label={label}
         className={cn("grid size-9 shrink-0 place-items-center rounded-lg text-ink2 md:size-7", press, className)}
       >
-        <Ellipsis className="size-[18px]" strokeWidth={1.7} />
+        {children ?? <Ellipsis className="size-[18px]" strokeWidth={1.7} />}
       </button>
       <Panel
         id={id}

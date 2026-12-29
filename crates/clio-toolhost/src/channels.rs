@@ -58,9 +58,24 @@ pub struct Channel {
     /// The group the page lists it under, by its name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// The document whose author's conversation this is (S-99): a channel of its own that no list has
+    /// and nobody changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<String>,
+    /// The task that is done in this conversation (S-100): hidden as a document's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
     /// Its place among the channels, once the person ordered them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<u32>,
+}
+
+impl Channel {
+    /// A conversation of Clio's own work, beside the person's channels: a document's author's
+    /// (S-99) or a task's (S-100).
+    pub fn hidden(&self) -> bool {
+        self.doc.is_some() || self.task.is_some()
+    }
 }
 
 /// The icons a channel may have (the page draws each; `chat` is principal's).
@@ -219,14 +234,21 @@ pub fn get(root: &Path, key: &str) -> Option<Channel> {
     (c.key == key && valid_display(&c.name)).then_some(c)
 }
 
-/// Every channel, `principal` first, then as the person ordered them, then by when they were made.
-pub fn list(root: &Path) -> Vec<Channel> {
-    let mut all: Vec<Channel> = fs::read_dir(root)
+/// Every channel there is, in no order, the hidden ones too (`Channel::hidden`).
+pub fn every(root: &Path) -> Vec<Channel> {
+    fs::read_dir(root)
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| get(root, e.file_name().to_str()?.strip_suffix(".json")?))
-        .collect();
+        .collect()
+}
+
+/// Every channel, `principal` first, then as the person ordered them, then by when they were made;
+/// never a hidden one.
+pub fn list(root: &Path) -> Vec<Channel> {
+    let mut all = every(root);
+    all.retain(|c| !c.hidden());
     all.sort_by_key(|c| {
         (
             c.key != MAIN,
@@ -249,9 +271,9 @@ fn find<'a>(all: &'a [Channel], name: &str) -> Option<&'a Channel> {
         .or_else(|| all.iter().find(|c| loose(&c.name) == loose(name)))
 }
 
-/// The channel the person calls `name` (its key, or its name).
+/// The channel the person calls `name` (its key, or its name); a hidden one only by its key.
 pub fn by_name(root: &Path, name: &str) -> Option<Channel> {
-    find(&list(root), name).cloned()
+    (find(&list(root), name).cloned()).or_else(|| get(root, name))
 }
 
 /// `principal` is there: made the first time (every run of before is its own, so nothing moves).
@@ -272,6 +294,62 @@ pub fn ensure_main(root: &Path, now_ms: i64) -> Result<(), String> {
             ..Channel::default()
         },
     )
+}
+
+/// The conversation of the author of document `id` (S-99): its key.
+pub fn open_doc(root: &Path, id: &str, now_ms: i64) -> Result<String, String> {
+    let c = Channel {
+        doc: Some(id.to_owned()),
+        ..Channel::default()
+    };
+    open_hidden(root, &format!("doc-{id}"), c, now_ms)
+}
+
+/// The conversation where task `id` is done (S-100): its key.
+pub fn open_task(root: &Path, id: &str, now_ms: i64) -> Result<String, String> {
+    let c = Channel {
+        task: Some(id.to_owned()),
+        ..Channel::default()
+    };
+    open_hidden(root, &format!("task-{id}"), c, now_ms)
+}
+
+fn open_hidden(root: &Path, base: &str, c: Channel, now_ms: i64) -> Result<String, String> {
+    let _guard = lock(root)?;
+    let base = base[..base.len().min(KEY_BASE)].trim_end_matches('-');
+    let key = (1..)
+        .map(|n| match n {
+            1 => base.to_owned(),
+            n => format!("{base}-{n}"),
+        })
+        .find(|k| !root.join(format!("{k}.json")).exists())
+        .unwrap_or_default();
+    save(
+        root,
+        &Channel {
+            key: key.clone(),
+            name: key.clone(),
+            created_ms: now_ms,
+            ..c
+        },
+    )?;
+    Ok(key)
+}
+
+/// A hidden conversation closes, with its document or its task. Its file stays, so that no
+/// other ever takes its key: a turn that was at work may still be ending.
+pub fn close_hidden(root: &Path, key: &str) -> Result<(), String> {
+    let _guard = lock(root)?;
+    match get(root, key) {
+        Some(c) if c.hidden() => save(
+            root,
+            &Channel {
+                archived: true,
+                ..c
+            },
+        ),
+        _ => Ok(()),
+    }
 }
 
 /// A name taken by another channel: its name (loosely, so «Casa» and «casa» are not two) or its
@@ -319,7 +397,7 @@ pub fn create(
         return Err(format!("{MAX_OPEN} channels are open: archive one first"));
     }
     let c = Channel {
-        key: key_for(&all, name),
+        key: key_for(&every(root), name),
         name: name.into(),
         purpose: purpose.trim().into(),
         notes: (!brief.trim().is_empty())

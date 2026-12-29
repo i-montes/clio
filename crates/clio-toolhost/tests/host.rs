@@ -799,7 +799,7 @@ fn what_is_set_aside_waits_on_the_board_and_the_answer_moves_it_on() {
         )
     );
     approver.approve(&id, now()).unwrap();
-    assert_eq!(tasks::list(&board)[0].state, TaskState::Resuelta);
+    assert_eq!(tasks::list(&board)[0].state, TaskState::Cerrada);
     // Clio's own task, which she is on: what is set aside joins it.
     tasks::add(
         &board,

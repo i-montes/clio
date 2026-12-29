@@ -114,6 +114,9 @@ impl Session for Fake {
             None => Ok(sum),
         }
     }
+    fn joins(&self) {
+        self.say("joins".into());
+    }
     fn steer(&self, _: &str) -> Result<(), PiError> {
         Ok(())
     }
@@ -274,8 +277,10 @@ pub(super) fn ctx<'a>(open: &'a dyn Fn() -> Result<Arc<dyn Session>, String>) ->
         turned: None,
         acted: None,
         sending: None,
-        after_yes: false,
-        idea: false,
+        ordered: false,
+        hers: false,
+        review: None,
+        more: None,
     }
 }
 
@@ -3708,7 +3713,7 @@ fn the_turn_a_yes_on_the_page_starts_is_clios_own() {
     let t = tempfile::tempdir().unwrap();
     let d = world(t.path());
     let fake = Arc::new(Fake::new(Box::new(|_, _, _| said("listo"))));
-    let after_yes = |c: &mut Ctx<'_>| c.after_yes = true;
+    let after_yes = |c: &mut Ctx<'_>| c.ordered = true;
     assert_eq!(drive_web(&d, &fake, "", after_yes), Outcome::Done);
     let did = fake.said();
     assert_eq!(
@@ -3734,10 +3739,20 @@ fn the_turn_of_an_idea_is_clios_own_and_its_text_is_judged() {
         let f = fake.clone();
         let open = move || Ok(f.clone() as Arc<dyn Session>);
         let mut c = ctx(&open);
-        c.idea = true;
+        c.hers = true;
         let text = Some("una\n\nBusca cajas");
         run_with(&d, "r1", &AwayWhy::Web, text, IDEA_ASK, &c).unwrap()
     };
+    let fake = Arc::new(Fake::new(Box::new(|_, _, _| said("listo"))));
+    // S-100: with no words of anyone (an answer in a task she began by herself) it is as much hers,
+    // and there is nothing to judge.
+    assert_eq!(drive_web(&d, &fake, "", |c| c.hers = true), Outcome::Done);
+    let did = fake.said();
+    assert_eq!(
+        (did[0].as_str(), did[1].as_str()),
+        ("own_turn true", "turn 1")
+    );
+    assert!(!did.iter().any(|s| s.starts_with("judged")), "{did:?}");
     let fake = Arc::new(Fake::new(Box::new(|_, _, _| said("listo"))));
     assert_eq!(run(&fake), Outcome::Done);
     let did = fake.said();
@@ -3757,6 +3772,99 @@ fn the_turn_of_an_idea_is_clios_own_and_its_text_is_judged() {
     no.judged = Err("the judge flagged it".into());
     let no = Arc::new(no);
     assert!(matches!(run(&no), Outcome::Withheld(_)) && no.turns() == 0);
+}
+
+// S-100: what Clio asks meanwhile of who does a task joins the turn that works as what began it did:
+// read by the judge, under her fixed words, and never as the person's.
+#[test]
+fn what_is_asked_of_who_does_a_task_joins_its_turn_judged() {
+    let run = |judged: Result<String, String>, wrote: Option<&str>| {
+        let t = tempfile::tempdir().unwrap();
+        let d = world(t.path());
+        let mut f = Fake::new(Box::new(|n, cancel, w| {
+            if n > 1 {
+                return said("listo");
+            }
+            w(&Event::TurnStart);
+            let from = Instant::now();
+            while !cancel.is_cancelled() && from.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            RunSummary {
+                aborted: cancel.is_cancelled(),
+                ..said("")
+            }
+        }));
+        f.judged = judged;
+        f.person = wrote.is_some();
+        let fake = Arc::new(f);
+        let f = fake.clone();
+        let open = move || Ok(f.clone() as Arc<dyn Session>);
+        let left = Mutex::new(Some("con desayuno".to_owned()));
+        let take = || left.lock().unwrap().take();
+        let words = Mutex::new(wrote.map(str::to_owned));
+        let join = || words.lock().unwrap().take();
+        let mut c = ctx(&open);
+        (c.hers, c.ordered) = (true, true);
+        c.more = Some(Meanwhile {
+            waits: &|| true,
+            take: &join,
+            brief: &take,
+        });
+        let text = Some("el encargo");
+        use clio_brain::pi::preprompt::WORK_ASK;
+        let o = run_with(&d, "r1", &AwayWhy::Web, text, WORK_ASK, &c).unwrap();
+        (o, fake.said(), fake.turns())
+    };
+    let (o, did, turns) = run(Ok("judged".into()), None);
+    assert_eq!((o, turns), (Outcome::Done, 2), "{did:?}");
+    let at = |what: &str| did.iter().position(|s| s.starts_with(what));
+    let queued = format!("queued judged judged {WORK_MORE_ASK}");
+    assert!(at("ordered_turn") < at("judged el encargo"), "{did:?}");
+    assert!(at("turn 1") < at("judged con desayuno"), "{did:?}");
+    assert!(
+        at(&queued).is_some() && at(&queued) < at("turn 2"),
+        "{did:?}"
+    );
+    assert_eq!((at("own_turn false"), at("words con")), (None, None));
+
+    // What the person writes there is theirs, and lends nothing to what Clio asks after it.
+    let (_, did, _) = run(Ok("judged".into()), Some("sin prisa"));
+    let at = |what: &str| did.iter().rposition(|s| s.starts_with(what));
+    assert!(at("own_turn false").is_some(), "{did:?}");
+    assert!(at("own_turn false") < at("ordered_turn"), "{did:?}");
+    assert!(at("ordered_turn") < at("judged con desayuno"), "{did:?}");
+}
+
+// S-100: what the person answers in a task, or a sign-in of theirs there, goes on with no more than
+// what whoever asked for the task had; only their words are theirs.
+#[test]
+fn a_turn_with_no_words_in_a_task_is_whoevers_asked_for_it() {
+    use crate::cli::web::chat::{Queued, Taken};
+    let of = |q: Queued| Taken {
+        turn: 1,
+        queued: vec![q],
+    };
+    let yes = of(Queued {
+        answer: Some("p1".into()),
+        ..Queued::default()
+    });
+    let signed = of(Queued {
+        sign_in: Some("notion".into()),
+        ..Queued::default()
+    });
+    let words = of(Queued {
+        text: "sigue".into(),
+        ..Queued::default()
+    });
+    for t in [&yes, &signed] {
+        assert_eq!(whose(None, Some(true), t), (true, false));
+        assert_eq!(whose(None, Some(false), t), (false, true));
+    }
+    assert_eq!(whose(None, Some(false), &words), (false, false));
+    assert_eq!(whose(None, None, &yes), (true, false));
+    assert_eq!(whose(None, None, &signed), (false, false));
+    assert_eq!(whose(Some(false), Some(true), &yes), (false, true));
 }
 
 // A turn the machine's restart cut waits for the chat or the resume, never for a wake; but what the
@@ -4214,4 +4322,164 @@ fn a_turn_that_ends_with_the_machine_open_is_told() {
     let log = std::fs::read_to_string(super::super::pending::state(&d).join("actions.jsonl"));
     let log = log.unwrap();
     assert_eq!(log.matches("access/changed").count(), 3, "{log}");
+}
+
+// What the person writes on the page while its turn works is not
+// answered apart. The turn is cut for it once no tool runs, and goes on with it; what she was
+// writing is told nowhere. An answer that is whole already is left to end, and what they wrote
+// waits for the next turn.
+#[test]
+fn what_the_person_writes_meanwhile_goes_on_in_the_same_turn() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let ev = |v: serde_json::Value| Event::from_value(&v);
+    let wait = |cancel: &Cancel, ms: u64| {
+        let from = Instant::now();
+        while !cancel.is_cancelled() && from.elapsed() < Duration::from_millis(ms) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        cancel.is_cancelled()
+    };
+    let run = |whole: bool| {
+        let mut f = Fake::new(Box::new(move |n, cancel, w| {
+            if n > 1 {
+                return said("las dos cosas");
+            }
+            if whole {
+                w(&ev(
+                    json!({"type": "message_end", "message": {"role": "assistant",
+                    "stopReason": "stop", "content": [{"type": "text", "text": "una"}]}}),
+                ));
+                assert!(!wait(cancel, 1500), "her answer was whole");
+                return said("una");
+            }
+            w(&ev(
+                json!({"type": "tool_execution_start", "toolCallId": "t1", "toolName": "bash",
+                "args": {}}),
+            ));
+            assert!(!wait(cancel, 1500), "a tool was running");
+            w(&ev(
+                json!({"type": "tool_execution_end", "toolCallId": "t1", "toolName": "bash",
+                "result": {}, "isError": false}),
+            ));
+            assert!(wait(cancel, 3000), "nothing was running any more");
+            RunSummary {
+                aborted: true,
+                ..said("una a med")
+            }
+        }));
+        f.person = true;
+        let fake = Arc::new(f);
+        let left = Mutex::new(None);
+        let first = AtomicBool::new(true);
+        // Nothing waits as the turn begins; they write as it works.
+        let take = || {
+            if first.swap(false, Ordering::SeqCst) {
+                *left.lock().unwrap() = Some("y lo otro".to_owned());
+                return None;
+            }
+            left.lock().unwrap().take()
+        };
+        let waits = || left.lock().unwrap().is_some();
+        let fk = fake.clone();
+        let open = move || Ok(fk.clone() as Arc<dyn Session>);
+        let mut c = ctx(&open);
+        c.max_turns = 1;
+        c.more = Some(Meanwhile {
+            brief: &|| None,
+            waits: &waits,
+            take: &take,
+        });
+        let o = run_with(&d, "r1", &AwayWhy::Web, Some("esto"), "", &c).unwrap();
+        assert_eq!(o, Outcome::Done);
+        let words: Vec<_> = (fake.said().into_iter())
+            .filter(|s| s.starts_with("words") || s == "joins")
+            .collect();
+        (words, log(&d).last().unwrap().first_line.clone(), waits())
+    };
+    let own = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        run(false),
+        (
+            own(&["words esto", "joins", "words y lo otro"]),
+            "las dos cosas".into(),
+            false
+        )
+    );
+    assert_eq!(run(true), (own(&["words esto"]), "una".into(), true));
+}
+
+// What they wrote before the turn's words went to the model goes with them, in one prompt.
+#[test]
+fn what_the_person_wrote_before_it_began_goes_with_the_first_words() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let mut f = Fake::new(Box::new(|_, _, _| said("listo")));
+    f.person = true;
+    let fake = Arc::new(f);
+    let left = Mutex::new(Some("y lo otro".to_owned()));
+    let o = drive_web(&d, &fake, "esto", |c| {
+        c.more = Some(Meanwhile {
+            brief: &|| None,
+            waits: Box::leak(Box::new(|| false)),
+            take: Box::leak(Box::new(move || left.lock().unwrap().take())),
+        });
+    });
+    assert_eq!((o, fake.turns()), (Outcome::Done, 1));
+    let said = fake.said();
+    assert!(
+        said.contains(&"words esto\n\ny lo otro".to_owned()),
+        "{said:?}"
+    );
+    assert!(!said.contains(&"joins".to_owned()), "{said:?}");
+}
+
+// S-94: a turn the person's yes started is Clio's own until they write in it: theirs from those
+// words on, once what ran of it ended.
+#[test]
+fn the_persons_words_make_a_turn_theirs() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let mut f = Fake::new(Box::new(|n, cancel, w| {
+        if n > 1 {
+            return said("listo");
+        }
+        w(&Event::TurnStart);
+        let from = Instant::now();
+        while !cancel.is_cancelled() && from.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        RunSummary {
+            aborted: cancel.is_cancelled(),
+            ..said("")
+        }
+    }));
+    f.person = true;
+    let fake = Arc::new(f);
+    let calls = AtomicUsize::new(0);
+    let o = drive_web(&d, &fake, "", |c| {
+        c.ordered = true;
+        c.more = Some(Meanwhile {
+            brief: &|| None,
+            waits: Box::leak(Box::new(|| true)),
+            take: Box::leak(Box::new(move || {
+                (calls.fetch_add(1, Ordering::SeqCst) == 1).then(|| "mejor el lunes".to_owned())
+            })),
+        });
+    });
+    assert_eq!((o, fake.turns()), (Outcome::Done, 2));
+    let said = fake.said();
+    let said: Vec<_> = (said.iter().map(String::as_str))
+        .filter(|s| s.contains("turn") || s.starts_with("words"))
+        .collect();
+    assert_eq!(
+        said[..5],
+        [
+            "ordered_turn",
+            "turn 1",
+            "own_turn false",
+            "words mejor el lunes",
+            "turn 2"
+        ]
+    );
 }

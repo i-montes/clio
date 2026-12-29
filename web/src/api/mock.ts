@@ -1,5 +1,7 @@
 import type { z } from "zod";
 
+import { swapped } from "../lib/doc.ts";
+import type { Doc } from "./artifacts";
 import type { Channel, ChatEvent, Msg } from "./contract";
 import type { LoginStateSchema, McpEntry, McpListSchema, McpServer } from "./schemas";
 
@@ -64,6 +66,9 @@ const messages: Record<string, Msg[]> = {
     ),
     msg("m4", "card", null, 29, { card: { pending_id: "p1" } }),
     msg("m5", "card", null, 29, { sign_in: "gmail" }),
+    msg("m6", "person", "En el documento «Plan de viaje», comentario 1: ¿Hay algo más barato una semana después?\n\n[doc:plan-de-viaje#1]", 20),
+    msg("m7", "clio", "Te respondí en el documento.", 19, { docs: [{ id: "plan-de-viaje", title: "Plan de viaje" }] }),
+    msg("m8", "clio", "Listo, la carta se está escribiendo aparte.", 3, { docs: [{ id: "carta", title: "Carta de bienvenida" }] }),
   ],
   lecturas: [
     msg("l1", "clio", "Tengo **2 notas** nuevas. Ninguna se mueve sin tu visto bueno.", 40),
@@ -210,6 +215,14 @@ const task = (id: string, title: string, state: string, channel: string, extra: 
   ...extra,
 });
 
+const work = (key: string, phase: string, steps: [string, string][]) => ({
+  key: `task-${key}`,
+  phase,
+  steps: steps.map(([text, state]) => ({ text, state })),
+  checked: [] as string[],
+  unchecked: [] as string[],
+});
+
 const tasks = {
   tasks: [
     task("t1", "Elegir el título del informe", "listo_para_ti", "informe", {
@@ -220,8 +233,22 @@ const tasks = {
       },
     }),
     task("t2", "Leer las notas nuevas", "trabajando", "lecturas"),
+    task("t8", "Un tablero con las ventas del año", "trabajando", "principal", {
+      work: work("tablero", "working", [
+        ["Buscar las ventas de cada mes", "done"],
+        ["Hacer las gráficas", "done"],
+        ["Escribir qué cambió y por qué", "now"],
+        ["Verlo como lo verás tú", "next"],
+      ]),
+    }),
     task("t3", "Ronda de la tarde", "detenida", "rondas", { due_ms: now + 4 * 60 * min }),
-    task("t4", "Ordenar la carpeta de descargas", "resuelta", "principal"),
+    task("t4", "Ordenar la carpeta de descargas", "resuelta", "principal", {
+      work: {
+        ...work("descargas", "over", [["Separar por tipo", "done"]]),
+        checked: ["Abrí la carpeta: 40 archivos en 5 grupos"],
+        unchecked: ["Dos archivos que no abren"],
+      },
+    }),
     task("t5", "Revisar los enlaces rotos", "cerrada", "lecturas"),
     // What the server makes for an approval: the page lists the item `p1`, and neither of these.
     task("t6", "Visto bueno: bash", "listo_para_ti", "principal", { aside: true, pending: ["p1"] }),
@@ -788,10 +815,169 @@ const fixed: Record<string, unknown> = {
   },
 };
 
-const notices: { channel: string; name: string; text: string; alert: boolean }[] = [];
+/** The conversations of the documents and the tasks: in no list of channels. */
+const talks = [
+  channel("doc-plan-de-viaje", "Plan de viaje", "", 19),
+  channel("doc-carta", "Carta de bienvenida", "", 3),
+  channel("task-tablero", "Un tablero con las ventas del año", "", 5),
+  channel("task-descargas", "Ordenar la carpeta de descargas", "", 5),
+];
+messages["task-tablero"] = [msg("w1", "clio", "Encontré las ventas de los doce meses. Marzo no tiene cifras de la segunda semana.", 6)];
+messages["task-descargas"] = [msg("w2", "clio", "Separé los 40 archivos en 5 grupos. Dos no abren.", 90)];
+messages["doc-plan-de-viaje"] = [msg("d1", "clio", "Escribí el plan con los precios de esta semana. ¿Le sumo un día en la costa?", 90)];
+messages["doc-carta"] = [msg("d2", "note", "No pude terminar esto", 2)];
+
+/** The documents, each with the text of its versions. Clio answers a comment 5 s after it. */
+const docs: (Doc & { texts: Record<number, string> })[] = [
+  {
+    id: "plan-de-viaje",
+    title: "Plan de viaje",
+    channel: "principal",
+    talk: "doc-plan-de-viaje",
+    writing: false,
+    rev: 2,
+    versions: [
+      { n: 1, by: "clio", at_ms: now - 90 * min },
+      { n: 2, by: "person", at_ms: now - 30 * min },
+    ],
+    comments: [
+      {
+        id: 1,
+        quote: "3 de febrero",
+        nth: 0,
+        text: "¿Hay algo más barato una semana después?",
+        at_ms: now - 20 * min,
+        replies: [{ by: "clio", text: "Sí: el **10 de febrero** el vuelo cuesta 80 menos. ¿Lo cambio?", at_ms: now - 19 * min }],
+        done: false,
+      },
+    ],
+    suggestions: [
+      { id: 1, by: "clio", old: "- comprar los pasajes", new: "- comprar los pasajes, antes del viernes", at_ms: now - 18 * min, gone: false },
+      { id: 2, by: "clio", old: "Un texto que ya no está.", new: "Otro texto.", at_ms: now - 18 * min, gone: false },
+    ],
+    body: "",
+    working: false,
+    texts: {
+      1: "Salimos el **3 de febrero** y volvemos el 12.\n\n## Qué falta\n\n- comprar los pasajes\n",
+      2: "Salimos el **3 de febrero** y volvemos el 12. El hotel ya está reservado.\n\n## Qué falta\n\n- comprar los pasajes\n- pedir los días en el trabajo\n\n## Costos\n\n| Cosa | Precio |\n| --- | ---: |\n| Vuelo | 300 |\n| Hotel | 420 |\n\n> Los precios son de esta semana.\n\n## Los días\n\nLlegamos de noche y dormimos cerca de la estación.\n\n### La ciudad\n\nDos días a pie: el mercado, el puerto y el museo.\n\n### La montaña\n\nUn tren a las 8:00 y otro de vuelta a las 17:30. Si llueve, el museo queda para ese día.\n\n## Dudas\n\n1. ¿Hace falta seguro?\n2. ¿Quién cuida las plantas?\n",
+    },
+  },
+  // Its author could not write it: «Intentar otra vez» brings it 6 s later.
+  {
+    id: "carta",
+    title: "Carta de bienvenida",
+    channel: "principal",
+    talk: "doc-carta",
+    writing: true,
+    rev: 0,
+    versions: [],
+    comments: [],
+    suggestions: [],
+    body: "",
+    working: false,
+    texts: {},
+  },
+  // An old one: its conversation is gone.
+  {
+    id: "receta",
+    title: "Receta de pan",
+    channel: "lecturas",
+    talk: null,
+    writing: false,
+    rev: 1,
+    versions: [{ n: 1, by: "clio", at_ms: now - 40 * 24 * 60 * min }],
+    comments: [],
+    suggestions: [],
+    body: "",
+    working: false,
+    texts: { 1: "Harina, agua, sal y tiempo.\n" },
+  },
+];
+
+function docsAnswer(method: string, path: string, body: Record<string, unknown>): Response | undefined {
+  if (path === "/api/artifacts") {
+    const line = (d: Doc) => {
+      const v = d.versions.at(-1) ?? { n: 0, by: "clio", at_ms: now };
+      const open = d.comments.filter((c) => !c.done).length;
+      return { id: d.id, title: d.title, at_ms: v.at_ms, version: v.n, by: v.by, comments: open, working: d.working, writing: d.writing, talk: d.talk };
+    };
+    return json(200, { docs: docs.map(line) });
+  }
+  const [, id, verb = "", n = "", what = ""] = path.match(/^\/api\/artifacts\/([^/]+)(?:\/([a-z]+))?(?:\/(\d+|all))?(?:\/([a-z]+))?$/) ?? [];
+  const d = docs.find((x) => x.id === id);
+  if (!id) return undefined;
+  if (!d) return json(404, { error: "ese documento ya no está" });
+  const last = () => d.versions.at(-1)?.n ?? 0;
+  const says = () => d.texts[last()] ?? "";
+  const gone = (old: string) => says().split(old).length !== 2;
+  const put = (by: "clio" | "person", text: string) => {
+    d.versions.push({ n: last() + 1, by, at_ms: Date.now() });
+    d.texts[last()] = text;
+    d.rev++;
+  };
+  const tell = (c: Doc["comments"][number]) => {
+    d.working = true;
+    setTimeout(() => {
+      d.working = false;
+      c.replies.push({ by: "clio", text: "Listo: lo cambié.", at_ms: Date.now() });
+      if (c.quote) put("clio", d.texts[last()]!.replace(c.quote, `${c.quote} (revisado)`));
+    }, 5000);
+  };
+  const c = d.comments.find((x) => x.id === Number(n));
+  const text = String(body.text ?? "");
+  if (verb === "v") return json(200, { body: d.texts[Number(n)] });
+  if (verb === "save" || verb === "restore") {
+    if (body.rev !== d.rev) return json(409, { error: "el documento cambió mientras tanto" });
+    put("person", verb === "save" ? String(body.body) : d.texts[Number(body.n)]!);
+  } else if (verb === "suggest") {
+    if (body.rev !== d.rev) return json(409, { error: "el documento cambió mientras tanto" });
+    const next = Math.max(0, ...d.suggestions.map((s) => s.id)) + 1;
+    const mine = (body.items as { old: string; new: string }[]).map((s, k) => ({ ...s, id: next + k, by: "person" as const, at_ms: Date.now(), gone: false }));
+    d.suggestions = [...d.suggestions.filter((s) => s.by === "clio" || gone(s.old)), ...mine];
+  } else if (verb === "suggestions") {
+    const these = d.suggestions.filter((s) => (n === "all" ? what === "drop" || !gone(s.old) : s.id === Number(n)));
+    if (what === "accept") {
+      if (!these.length || these.some((s) => gone(s.old))) return json(409, { error: "ese texto ya cambió" });
+      put(these[0]!.by, swapped(says(), these));
+    }
+    d.suggestions = d.suggestions.filter((s) => !these.includes(s));
+  } else if (verb === "again") {
+    d.working = true;
+    setTimeout(() => {
+      Object.assign(d, { working: false, writing: false });
+      put("clio", "Hola, y bienvenida.\n\n## El primer día\n\nTe esperamos a las 9:00.\n\n## La primera semana\n\nLees, preguntas y conoces a todos.\n");
+    }, 6000);
+  } else if (verb === "rename") d.title = String(body.title);
+  else if (verb === "delete") {
+    docs.splice(docs.indexOf(d), 1);
+    return json(200, { said: "ok" });
+  } else if (verb === "comments" && !c) {
+    const made = { id: (d.comments.at(-1)?.id ?? 0) + 1, quote: String(body.quote), nth: Number(body.nth), text, at_ms: Date.now(), replies: [], done: false };
+    d.comments.push(made);
+    tell(made);
+  } else if (c && what === "reply") {
+    c.replies.push({ by: "person", text, at_ms: Date.now() });
+    c.done = false;
+    tell(c);
+  } else if (c && what === "send") tell(c);
+  else if (c && what === "done") c.done = body.done !== false;
+  else if (c && what === "delete") d.comments.splice(d.comments.indexOf(c), 1);
+  else if (method !== "GET") return json(404, { error: "no existe" });
+  const { texts, ...rest } = d;
+  return json(200, { ...rest, suggestions: d.suggestions.map((s) => ({ ...s, gone: gone(s.old) })), body: texts[last()] ?? "" });
+}
+
+const notices: { channel: string; name: string; text: string; alert: boolean; doc?: string; task?: string }[] = [];
 Object.assign(globalThis, {
   notice: (channel: string, text: string, alert = false) =>
-    notices.push({ channel, name: channels.find((c) => c.key === channel)?.name ?? "Clio", text, alert }),
+    notices.push({
+      channel,
+      name: [...channels, ...talks].find((c) => c.key === channel)?.name ?? "Clio",
+      text,
+      alert,
+      doc: docs.find((d) => d.talk === channel)?.id,
+      task: tasks.tasks.find((x) => "work" in x && (x.work as { key: string }).key === channel)?.id,
+    }),
 });
 
 /** The files sent, by upload and by name: their bytes. */
@@ -809,6 +995,8 @@ export async function mockFetch(input: RequestInfo | URL, init: RequestInit = {}
     return json(422, { error: "client_file: it is not JSON", kind: "client-file" });
   const connection = mcpAnswer(method, path, body);
   if (connection) return json(200, connection);
+  const its = docsAnswer(method, path, body);
+  if (its) return its;
   const idea = path.match(/^\/api\/tasks\/ideas\/(\d+)\/(start|hide)$/);
   if (method === "POST" && idea) {
     const at = tasks.suggestions.findIndex((s) => s.id === Number(idea[1]));
@@ -842,7 +1030,7 @@ export async function mockFetch(input: RequestInfo | URL, init: RequestInit = {}
     return json(200, { said: `canal ${name} creado`, key });
   }
   const m = path.match(/^\/api\/channels\/([^/]+)\/([a-z]+)$/);
-  const ch = m && channels.find((c) => c.key === decodeURIComponent(m[1] ?? ""));
+  const ch = m && [...channels, ...talks].find((c) => c.key === decodeURIComponent(m[1] ?? ""));
   if (!m || !ch) return json(404, { error: "no existe" });
   const l = liveOf(ch.key);
   const state = () => ({ running: l.words.length > 0 || l.queue.length > 0 });

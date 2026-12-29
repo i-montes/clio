@@ -41,6 +41,12 @@ export const MsgSchema = z.object({
   reaction: z.string().nullish(),
   /** Clio's: the person's apps that answered her in that turn, where what she says came from. */
   apps: z.array(z.string()).nullish(),
+  /** Clio's: the documents she wrote or changed in that turn. */
+  docs: z.array(z.object({ id: z.string(), title: z.string() })).nullish(),
+  /** Clio's: the images she showed in it (`/api/image/<id>`), each with its caption. */
+  images: z.array(z.object({ id: z.string(), title: z.string() })).nullish(),
+  /** Clio's: the tasks she handed over in it. */
+  tasks: z.array(z.object({ id: z.string(), title: z.string() })).nullish(),
   /** An approval card: its item, whole and with its digest, comes from `/api/pending`. */
   card: z.object({ pending_id: z.string() }).nullish(),
   /** A card too: the connection the person signs in to with its button. */

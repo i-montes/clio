@@ -174,7 +174,9 @@ impl ToolHost {
         }
         // The task it holds (S-89): an open one, said before anything is set.
         let tasks = crate::tasks::beside(&cfg.root);
-        let task = arg("task");
+        // Who does a task (S-100) waits in it.
+        let doing = self.doing();
+        let task = arg("task").or(doing.as_deref());
         if let Some(id) = task
             && !crate::tasks::get(&tasks, id).is_some_and(|t| t.state != TaskState::Cerrada)
         {

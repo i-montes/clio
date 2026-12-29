@@ -3,8 +3,8 @@
 A name in angle quotes is written there, Spanish / English. On a computer the menu stays at the left: the
 pages, the channels, and «Ajustes / Settings» at its foot. On a phone it opens with the button at the
 top left, and five tabs at the bottom go straight to «Chat», «Tareas / Tasks»,
-«Herramientas / Tools», «Memoria / Memory» and «Ajustes / Settings»; «Gastos / Spending» is only in
-the menu.
+«Artefactos / Artifacts», «Memoria / Memory» and «Ajustes / Settings»; «Herramientas / Tools» and
+«Gastos / Spending» are only in the menu.
 
 ## The chat
 
@@ -36,18 +36,53 @@ A channel's ⋯ in the menu: «Marcar como no leído / Mark as unread»,
 main chat has only the first. The + beside «Canales / Channels» is «Nuevo canal / New channel»; the
 archived ones are folded at the end.
 
+Under your answer they see what you left in that turn: the pictures (`image_show`), which open whole with a
+tap and have «Guardar la imagen / Save the image», and a card for each document and each job you handed over.
+
 ## Tareas / Tasks
 
 - «Esperan por ti / Waiting for you»: each approval, whole, with «Aprobar / Approve»,
   «Rechazar / Reject» and, when it can open a window, a yes that also lets you act for some hours. A
   key you asked for is typed here. Tasks that are ready for them are here too.
+- «En curso / In progress»: a task stays here while it is worked on, also while something of it waits for
+  their yes.
 - «Ideas de Clio / Clio's ideas», only when you left some (`suggest`): «Empezar / Start» puts the idea's
   text in the box of its channel for them to read, change and send, and sends nothing; «Ocultar / Hide»
   takes it away for 30 days.
-- «En curso / In progress», «Programadas / Scheduled» (with their date),
+- «Programadas / Scheduled» (with their date),
   «Interrumpidas / Interrupted» and «Resueltas / Resolved», the last ten.
 - A task opens to its note and its last steps, with «Ir al canal / Go to the channel»,
-  «Hecha / Done», «Cancelar / Cancel» or, when you left it resolved, «Cerrar / Close».
+  «Hecha / Done», «Cancelar / Cancel» or, when you left it resolved, «Cerrar / Close». A resolved one
+  closes by itself three days later.
+- One you do apart (`task_start`) says «En fila / In line», «Trabajando / Working» with how many steps are
+  done, or «Revisando el resultado / Checking the result»; open, it has its steps, what was checked and
+  what was not, and «Ver el trabajo / See the work», where they can write to whoever does it.
+
+## Artefactos / Artifacts
+
+The documents you wrote, the last changed first. The box at the top sends what they ask for to you, in
+the main chat. Your answer in the chat has a card that opens the document too. Each one has its author,
+a conversation of yours apart (`doc_start`): the chat stays free, and says when it is ready. In one:
+
+- **Read**: the title, tapped, is changed there.
+- **Ask you for a change**: they select some words and press «Comentar / Comment», write, and
+  «Enviar a Clio / Send to Clio». It reaches its author as a message; the answer (`doc_reply`) goes in the
+  thread, beside the words on a wide screen and in «Comentarios / Comments» on a phone. The box at the
+  top of the comments is for the whole document. Each thread has «Marcar resuelto / Resolve» and
+  «Borrar / Delete», and «Enviar otra vez / Send again» when you did not answer.
+- **The button at the top** has three ways: «Edición / Editing» (how it opens: they tap the text and
+  write; it saves by itself), «Sugerencias / Suggesting» (what they write waits as a suggestion) and
+  «Visualización / Viewing». Each suggestion, theirs or yours, has «Aceptar / Accept» and «Descartar /
+  Discard», and all of them at once too.
+- **The bubble**: the chat with the document's author, and the comments. With nothing said there in 14
+  days, only the comments are left. The lines at the left are its sections.
+- What you change meanwhile is joined; if both changed the same, theirs stays.
+- «Versiones / Versions» (the clock): the last 50, with what changed in each and «Volver a esta versión
+  / Go back to this version».
+- «Compartir / Share»: «Enviar / Send» (on a phone), «Copiar / Copy», «Imprimir o guardar PDF / Print
+  or save as PDF», «Descargar página / Download page» (.html) and «Descargar Markdown / Download
+  Markdown». What they send is a copy: there is no public link.
+- «Eliminar / Delete», in the ⋯, for good.
 
 ## Herramientas / Tools
 

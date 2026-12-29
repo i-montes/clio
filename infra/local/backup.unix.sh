@@ -43,6 +43,8 @@ add "$CONF/config.json"
 add "$DATA/services"
 # MCP servers (S-70): approved manifests, records, state, data, logs and the installed packages.
 add "$DATA/mcp"
+# The documents (S-99), with their versions and comments.
+add "$DATA/artifacts"
 if [ "${#paths[@]}" -eq 0 ]; then echo "backup: there is nothing to back up" >&2; exit 4; fi
 
 restic backup --tag clio --exclude "$DATA/runs/*/sandbox" --exclude "$DATA/runs/*/scratch" --exclude "$DATA/services/locks" --exclude "$DATA/mcp/npm" --exclude "$DATA/mcp/npm-cache" "${paths[@]}"

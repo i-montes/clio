@@ -2433,6 +2433,404 @@ fn an_idea_started_on_the_page_is_done_by_herself() {
     assert!(last.starts_with("note I left «Idea 2»"), "{last}");
 }
 
+// S-99: the whole way of a document. Clio writes it in the person's conversation and its card goes
+// under her answer; the person edits it on the page and points at some words; she is sent the comment
+// without them, reads the document as it is now, as data, changes what it asks and nothing else, and
+// answers in its thread.
+#[test]
+fn a_document_goes_from_clio_to_the_person_and_back() {
+    if !can("document_there_and_back") {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    let use_it = |name: &str, args: Value| {
+        let mut args = args;
+        args["reason"] = json!("el documento");
+        json!({"tool_calls": [{"name": name, "arguments": args}]})
+    };
+    let body = "Salimos en febrero.\n\n## Costos\n\n- Hotel: 120\n";
+    let model = json!([
+        use_it("doc_start", json!({"title": "Plan de viaje", "brief": "Para Ana, con costos."})),
+        {"text": "Ya lo empecé."},
+        use_it("doc_write", json!({"title": "Plan de viaje", "body": body})),
+        {"text": "Te escribí el plan. Mira los costos."},
+        use_it("doc_read", json!({"id": "plan-de-viaje"})),
+        use_it("doc_edit", json!({"id": "plan-de-viaje",
+            "edits": [{"old": "Salimos en febrero", "new": "Salimos en marzo"}]})),
+        use_it("doc_reply", json!({"id": "plan-de-viaje", "comment": 1,
+            "reply": "Listo, marzo.", "done": true})),
+        {"text": "Cambié la fecha."}
+    ]);
+    let (provider, _vault, _judged) = by_herself(r, &model, |_| {});
+    let (_server, page) = page(r);
+    page("GET", "/api/channels", &json!({}));
+    let ask = json!({"text": "escríbeme un plan", "client_id": "c1", "files": []});
+    let send = "/api/channels/principal/send";
+    assert_eq!(page("POST", send, &ask).0, 200);
+    let said = clio_ok(r, &["away", "web", "principal"]);
+    assert!(said.contains("away: done"), "{said}");
+    let last = || {
+        let (_, all) = page("GET", "/api/channels/principal/messages", &json!({}));
+        (all["items"].as_array().unwrap().iter())
+            .rfind(|m| m["role"] != "note")
+            .unwrap()
+            .clone()
+    };
+    // Its author works beside the chat: with a turn there, and it holds none there either.
+    let lock = |name: &str| {
+        let f = std::fs::File::create(r.join("home/.local/share/clio/away").join(name)).unwrap();
+        rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+        f
+    };
+    let at = "/api/artifacts/plan-de-viaje";
+    let (_, doc) = page("GET", at, &json!({}));
+    assert_eq!(
+        (&doc["writing"], &doc["working"]),
+        (&json!(true), &json!(true)),
+        "{doc}"
+    );
+    let author = ["away", "web", "doc-plan-de-viaje"];
+    let main = lock("away.lock");
+    let said = clio_ok(r, &author);
+    assert!(said.contains("away: done"), "{said}");
+    drop(main);
+    let his = lock("away.doc-plan-de-viaje.lock");
+    let said = clio_ok(r, &author);
+    assert!(!said.contains("away: done"), "{said}");
+    drop(his);
+    let (_, all) = page(
+        "GET",
+        "/api/channels/doc-plan-de-viaje/messages",
+        &json!({}),
+    );
+    assert!(all.to_string().contains("Mira los costos"), "{all}");
+    // The chat it was asked in says so.
+    let (_, all) = page("GET", "/api/channels/principal/messages", &json!({}));
+    assert!(
+        all.to_string().contains("«Plan de viaje» is ready"),
+        "{all}"
+    );
+    let card = json!([{"id": "plan-de-viaje", "title": "Plan de viaje"}]);
+    assert_eq!(last()["docs"], card, "{}", last());
+    let (_, doc) = page("GET", at, &json!({}));
+    assert_eq!(doc["talk"], "doc-plan-de-viaje", "{doc}");
+    assert_eq!((&doc["body"], &doc["rev"]), (&json!(body), &json!(1)));
+
+    let mine = body.replace("120", "150");
+    let save = json!({"body": mine, "rev": 1});
+    assert_eq!(page("POST", &format!("{at}/save"), &save).0, 200);
+    let c = json!({"quote": "Salimos en febrero", "nth": 0, "text": "mejor en marzo"});
+    let (status, doc) = page("POST", &format!("{at}/comments"), &c);
+    assert_eq!((status, &doc["working"]), (200, &json!(true)), "{doc}");
+    let said = clio_ok(r, &author);
+    assert!(said.contains("away: done"), "{said}");
+
+    let asked = provider.requests();
+    assert_eq!(asked.len(), 8);
+    // What it is asked is data, after Clio's fixed words, and it is told which document is its own.
+    let brief = asked[2]["body"].to_string();
+    assert!(brief.contains(clio_brain::pi::preprompt::DOC_ASK));
+    assert!(brief.contains("Para Ana") && brief.contains("the author of one document"));
+    let turn = asked[4]["body"].to_string();
+    let words = &turn[turn.rfind("[doc:plan-de-viaje#1]").unwrap() - 120..];
+    assert!(words.contains("mejor en marzo") && !words.contains("febrero"));
+    // What she read is the person's text, wrapped as data, with the words the comment is on.
+    let read = asked[5]["body"].to_string();
+    let read = &read[read.rfind("UNTRUSTED-DATA tool-result").unwrap()..];
+    assert!(
+        read.contains("Hotel: 150") && read.contains("[1] on «Salimos en febrero»"),
+        "{read}"
+    );
+    let (_, doc) = page("GET", at, &json!({}));
+    assert_eq!(doc["body"], mine.replace("febrero", "marzo"));
+    assert_eq!(doc["working"], false);
+    let by: Vec<&Value> = (doc["versions"].as_array().unwrap().iter())
+        .map(|v| &v["by"])
+        .collect();
+    assert_eq!(by, ["clio", "person", "clio"]);
+    let c = &doc["comments"][0];
+    assert_eq!(
+        (&c["done"], &c["replies"][0]["text"]),
+        (&json!(true), &json!("Listo, marzo."))
+    );
+    assert_eq!(last()["docs"], card);
+}
+
+// S-101: the whole way of an image. Clio sends one of the person's in the chat and puts it in a
+// document; the page has it under her answer, from a copy of its own.
+#[test]
+fn an_image_goes_in_the_chat_and_in_a_document() {
+    use sha2::{Digest, Sha256};
+    if !can("image_sent") {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    let use_it = |name: &str, args: Value| {
+        let mut args = args;
+        args["reason"] = json!("la imagen");
+        json!({"tool_calls": [{"name": name, "arguments": args}]})
+    };
+    let png = std::env::var("VER_PNG").map_or(b"\x89PNG\r\n\x1a\nthe rest of it".to_vec(), |f| {
+        std::fs::read(f).unwrap()
+    });
+    let id: String = (Sha256::digest(&png).iter().take(16))
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let file = r.join("home/ventas.png");
+    let show = |document: bool| {
+        use_it(
+            "image_show",
+            json!({"path": file, "caption": "Ventas por mes", "document": document}),
+        )
+    };
+    let body = format!("Subieron en marzo.\n\n![Ventas por mes](image:{id})\n");
+    let model = json!([
+        show(false),
+        use_it("doc_start", json!({"title": "Informe de ventas", "brief": "Con la gráfica."})),
+        use_it("task_start", json!({"title": "Comparar con 2025", "brief": "Las ventas de 2025.",
+            "done": ["trae el total"]})),
+        {"text": "Marzo fue el mejor mes: 120, el doble que enero."},
+        // The document's author.
+        show(true),
+        use_it("doc_write", json!({"title": "Informe de ventas", "body": body})),
+        {"text": "Escribí el informe."}
+    ]);
+    let (provider, _vault, _judged) = by_herself(r, &model, |_| {});
+    std::fs::write(&file, &png).unwrap();
+    let (_server, page) = page(r);
+    page("GET", "/api/channels", &json!({}));
+    let ask = json!({"text": "¿cómo van las ventas?", "client_id": "c1", "files": []});
+    assert_eq!(page("POST", "/api/channels/principal/send", &ask).0, 200);
+    let said = clio_ok(r, &["away", "web", "principal"]);
+    assert!(said.contains("away: done"), "{said}");
+    let said = clio_ok(r, &["away", "web", "doc-informe-de-ventas"]);
+    assert!(said.contains("away: done"), "{said}");
+    std::fs::remove_file(&file).unwrap();
+
+    let (_, all) = page("GET", "/api/channels/principal/messages", &json!({}));
+    // The one it kept for the document goes only there.
+    let with: Vec<&Value> = (all["items"].as_array().unwrap().iter())
+        .filter_map(|m| m["images"].as_array())
+        .flatten()
+        .collect();
+    assert_eq!(
+        with,
+        [&json!({"id": id, "title": "Ventas por mes"})],
+        "{all}"
+    );
+    let asked = provider.requests();
+    let told = asked[1]["body"].to_string();
+    assert!(told.contains(&format!("image {id}")), "{told}");
+    let (_, doc) = page("GET", "/api/artifacts/informe-de-ventas", &json!({}));
+    assert_eq!(doc["body"], json!(body), "{doc}");
+    let kept = r.join("home/.local/share/clio/images").join(&id);
+    assert_eq!(std::fs::read(kept).unwrap(), png);
+    if let Ok(v) = std::env::var("VER") {
+        let cfg = std::fs::read_to_string(r.join("home/.config/clio/config.json")).unwrap();
+        let web = r.join("home/.local/share/clio/web");
+        let code = "cd".repeat(32);
+        let hash: String = Sha256::digest(&code)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let left = json!({"hash": hash, "until_ms": i64::MAX, "used": false});
+        std::fs::write(web.join("code.json"), left.to_string()).unwrap();
+        std::fs::write(v, format!("{code}\n{cfg}")).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(75));
+    }
+}
+
+// S-100: the whole way of a task. Clio hands over what the person asked for, with their own words; it
+// is done apart, in a conversation of its own, while their chat is free; its result is looked at where
+// it was asked for, which cannot leave it done without opening it, sends it back once and then tells
+// them, once.
+#[test]
+fn a_task_is_done_apart_looked_at_sent_back_and_told_once() {
+    if !can("task_done_apart") {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    let use_it = |name: &str, args: Value| {
+        let mut args = args;
+        args["reason"] = json!("la tarea");
+        json!({"tool_calls": [{"name": name, "arguments": args}]})
+    };
+    let steps = |a: &str, b: &str| {
+        use_it(
+            "todo_write",
+            json!({"items": [{"text": "Buscar las ventas", "status": a},
+                {"text": "Escribir el informe", "status": b}]}),
+        )
+    };
+    let done = json!({"id": "t1", "state": "resuelta", "checked": ["abrí el informe: total 120"],
+        "unchecked": ["la tasa de cambio"]});
+    let model = json!([
+        // The person's conversation.
+        use_it("task_start", json!({"title": "Informe de ventas", "brief": "Las ventas están en la memoria.",
+            "done": ["trae el total", "dice de dónde sale"]})),
+        {"text": "Ya estoy en eso."},
+        // Who does it.
+        steps("in_progress", "pending"),
+        use_it("doc_write", json!({"title": "Informe de ventas", "body": "## Ventas\n\nFueron muchas.\n"})),
+        steps("done", "done"),
+        {"text": "Escribí el informe, sin el total."},
+        // The look at it: not done without opening it, and then sent back, with nothing said.
+        use_it("task_update", done.clone()),
+        use_it("doc_read", json!({"id": "informe-de-ventas"})),
+        use_it("task_start", json!({"id": "t1", "brief": "Falta el total."})),
+        {"text": "nothing"},
+        // Put right.
+        use_it("doc_edit", json!({"id": "informe-de-ventas",
+            "edits": [{"old": "Fueron muchas.", "new": "Total: 120."}]})),
+        {"text": "Ya trae el total."},
+        // The second look.
+        use_it("doc_read", json!({"id": "informe-de-ventas"})),
+        use_it("task_update", done),
+        {"text": "El informe está listo: se vendieron 120. No pude comprobar la tasa de cambio."}
+    ]);
+    let (provider, _vault, _judged) = by_herself(r, &model, |_| {});
+    let (_server, page) = page(r);
+    page("GET", "/api/channels", &json!({}));
+    let ask = json!({"text": "hazme el informe de ventas, corto", "client_id": "c1", "files": []});
+    assert_eq!(page("POST", "/api/channels/principal/send", &ask).0, 200);
+    // The page's own loop hands each turn over; the double starts none, so the test does.
+    let turn = |key: &str| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let said = clio_ok(r, &["away", "web", key]);
+            if said.contains("away: done") {
+                return;
+            }
+            // Not handed over yet.
+            let waits = said.contains("away: busy") && std::time::Instant::now() < until;
+            assert!(waits, "{key}: {said}");
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+    };
+    let task = || {
+        let (_, all) = page("GET", "/api/tasks", &json!({}));
+        all["tasks"][0].clone()
+    };
+    turn("principal");
+    let t = task();
+    assert_eq!(
+        (&t["title"], &t["state"], &t["work"]["phase"]),
+        (
+            &json!("Informe de ventas"),
+            &json!("trabajando"),
+            &json!("queued")
+        ),
+        "{t}"
+    );
+    let key = t["work"]["key"].as_str().unwrap().to_owned();
+    // A conversation of its own, and none of the person's channels.
+    let (_, channels) = page("GET", "/api/channels", &json!({}));
+    assert!(!channels.to_string().contains(&key), "{channels}");
+    // It works with a turn in their chat.
+    let main = std::fs::File::create(r.join("home/.local/share/clio/away/away.lock")).unwrap();
+    rustix::fs::flock(&main, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    turn(&key);
+    drop(main);
+    let steps = |t: &Value| {
+        (t["work"]["steps"].as_array().unwrap().iter())
+            .map(|s| s["state"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(steps(&task()), ["done", "done"], "{}", task());
+    turn("principal");
+    let t = task();
+    assert_eq!(
+        (&t["state"], &t["work"]["phase"]),
+        (&json!("trabajando"), &json!("queued")),
+        "{t}"
+    );
+    turn(&key);
+    turn("principal");
+    let t = task();
+    assert_eq!(
+        (&t["state"], &t["work"]["phase"]),
+        (&json!("resuelta"), &json!("over")),
+        "{t}"
+    );
+    assert_eq!(t["work"]["checked"], json!(["abrí el informe: total 120"]));
+    assert_eq!(t["work"]["unchecked"], json!(["la tasa de cambio"]));
+
+    let asked = provider.requests();
+    assert_eq!(asked.len(), 15);
+    // Who does it has the person's own words and the brief, as data, after Clio's fixed ones.
+    use clio_brain::pi::preprompt::{RESULT_ASK, WORK_ASK, WORK_MORE_ASK};
+    let brief = asked[2]["body"].to_string();
+    for part in [
+        WORK_ASK,
+        "hazme el informe de ventas, corto",
+        "Las ventas están en la memoria",
+        "- trae el total",
+        "this session does one task of the person's, t1",
+    ] {
+        assert!(brief.contains(part), "{part}");
+    }
+    let look = asked[6]["body"].to_string();
+    for part in [
+        RESULT_ASK,
+        "Escribí el informe, sin el total",
+        "[done] Buscar las ventas",
+    ] {
+        assert!(look.contains(part), "{part}");
+    }
+    // It could not be left done unopened.
+    let refused = asked[7]["body"].to_string();
+    let why = "you have opened nothing of the result in this turn";
+    assert!(refused.contains(why), "{refused}");
+    assert!(asked[10]["body"].to_string().contains(WORK_MORE_ASK));
+    // In their chat: their message and Clio's two, the last with the document, and nothing between.
+    let (_, all) = page("GET", "/api/channels/principal/messages", &json!({}));
+    let shown: Vec<&Value> = (all["items"].as_array().unwrap().iter())
+        .filter(|m| m["text"].as_str().is_some_and(|t| !t.is_empty()))
+        .collect();
+    let texts: Vec<&str> = shown.iter().map(|m| m["text"].as_str().unwrap()).collect();
+    assert_eq!(
+        texts,
+        [
+            "hazme el informe de ventas, corto",
+            "Ya estoy en eso.",
+            "El informe está listo: se vendieron 120. No pude comprobar la tasa de cambio."
+        ],
+        "{all}"
+    );
+    assert_eq!(
+        shown[2]["docs"],
+        json!([{"id": "informe-de-ventas", "title": "Informe de ventas"}])
+    );
+    // Only the last is told where they are.
+    let (_, told) = page("POST", "/api/notices", &json!({}));
+    let told: Vec<_> = (told["notices"].as_array().unwrap().iter())
+        .map(|n| (n["channel"].as_str().unwrap(), n["text"].as_str().unwrap()))
+        .collect();
+    let last = "El informe está listo: se vendieron 120. No pude comprobar la tasa de cambio.";
+    assert_eq!(
+        told,
+        [("principal", "Ya estoy en eso."), ("principal", last)]
+    );
+
+    // The person closes it: its conversation closes too, and can still be read.
+    assert_eq!(page("POST", "/api/tasks/t1/done", &json!({})).0, 200);
+    let at = format!("/api/channels/{key}/send");
+    let more = json!({"text": "otra cosa", "client_id": "c2", "files": []});
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while page("POST", &at, &more).0 == 200 {
+        assert!(std::time::Instant::now() < until, "it never closed");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    let (status, all) = page("GET", &format!("/api/channels/{key}/messages"), &json!({}));
+    assert!(
+        status == 200 && all.to_string().contains("Ya trae el total"),
+        "{status} {all}"
+    );
+}
+
 /// What a test of bypass from the page needs: `by_herself` with principal begun, and bypass turned
 /// off by a judge's flag, as one before 2026-12-23 left it. What must live as long as the test, what
 /// the judge was sent, Clio's data and the conversation.
@@ -2479,6 +2877,68 @@ fn says(r: &Path, page: &impl Fn(&str, &str, &Value) -> (u16, Value), words: &st
     assert_eq!(sent.0, 200, "{sent:?}");
     let said = clio_ok(r, &["away", "web", "principal"]);
     assert!(said.contains("away: done"), "{said}");
+}
+
+// Two messages in a row from the page are one turn with one answer: what the model was writing is cut
+// for the second, the next request has both, and the person gets one message and one notice.
+#[test]
+fn a_second_message_from_the_page_joins_the_first() {
+    if !can("second_message_joins") {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    let model = json!([{"hang": true}, {"text": "En marzo vale tres."}]);
+    let (provider, _vault, _judged) = by_herself(r, &model, |_| ());
+    let (_server, page) = page(r);
+    page("GET", "/api/channels", &json!({}));
+    let send = |id: &str, text: &str| {
+        let body = json!({"text": text, "client_id": id, "files": []});
+        let sent = page("POST", "/api/channels/principal/send", &body);
+        assert_eq!(sent.0, 200, "{sent:?}");
+    };
+    send("c1", "averigua un viaje");
+    let mut turn = Killed(clio_in(r, &["away", "web", "principal"]).spawn().unwrap());
+    let t = std::time::Instant::now();
+    while provider.requests().is_empty() {
+        assert!(t.elapsed().as_secs() < 60, "the model was never asked");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    send("c2", "mejor en marzo");
+    assert!(turn.0.wait().unwrap().success());
+
+    let asked = provider.requests();
+    assert_eq!(asked.len(), 2, "{asked:#?}");
+    let last = asked[1]["last_user"].as_str().unwrap();
+    assert!(
+        last.contains("mejor en marzo") && last.contains("answer everything in one"),
+        "{last}"
+    );
+    assert!(
+        asked[1]["body"].to_string().contains("averigua un viaje"),
+        "{asked:#?}"
+    );
+    let events = page("GET", "/api/channels/principal/events?after=0", &json!({})).1;
+    let turns: Vec<_> = (events["events"].as_array().unwrap().iter())
+        .filter(|e| e["kind"] == "turn_start" || e["kind"] == "turn_end")
+        .map(|e| (&e["turn"], &e["client_ids"], &e["outcome"]))
+        .collect();
+    let (one, none, done) = (json!(1), Value::Null, json!("done"));
+    let (c1, c2) = (json!(["c1"]), json!(["c2"]));
+    assert_eq!(
+        turns,
+        [(&one, &c1, &none), (&one, &c2, &none), (&one, &none, &done)]
+    );
+    let shown = page("GET", "/api/channels/principal/messages", &json!({})).1;
+    let shown: Vec<_> = (shown["items"].as_array().unwrap().iter())
+        .map(|m| m["text"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(
+        shown,
+        ["averigua un viaje", "mejor en marzo", "En marzo vale tres."]
+    );
+    let told = r.join("home/.local/share/clio/web/push/new");
+    assert_eq!(std::fs::read_dir(told).unwrap().count(), 1, "one notice");
 }
 
 // S-72: a new install's first conversation happens on the page too. The page greets in Clio's name,

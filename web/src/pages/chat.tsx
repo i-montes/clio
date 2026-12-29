@@ -1,27 +1,32 @@
-import { ArrowDown, ArrowUp, Clock3, Paperclip, SlidersHorizontal, Square } from "lucide-react";
+import { ArrowDown, ArrowUp, Clock3, FileText, ListTodo, Paperclip, SlidersHorizontal, Square } from "lucide-react";
 import { type FormEvent, Fragment, memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { Link } from "react-router";
 import useSWR from "swr";
 
+import { useDocs } from "../api/artifacts";
 import { events, readMessages, send, startNew, stop, useChannels } from "../api/channels";
 import { ApiError, useClioState, useLive } from "../api/client";
 import { MAIN, type Msg } from "../api/contract";
-import { PendingSchema } from "../api/schemas";
+import { PendingSchema, TasksSchema } from "../api/schemas";
 import { AttachedRow, SentFiles, useAttached } from "../components/attach";
 import { colorClass, colorOf } from "../components/channel-style";
 import { focus, press } from "../components/design";
 import { OptionsSheet } from "../components/options";
+import { Pictures } from "../components/pictures";
 import { SignInCard } from "../components/sign-in-card";
 import { useDictation } from "../components/voice/dictation";
 import { MicButton, MicDialog, MicPanel, MicWave } from "../components/voice/mic";
 import { toast } from "../components/ui/toast";
 import { fill, useT } from "../i18n";
 import { advance, beginsText, type Draft, ended, filesOf, giveBack, idOf, type Item, joined, lastSeq, newest, openDays, type Page, type Reading, reading, retried, settled } from "../lib/chat";
+import { commentOf } from "../lib/doc";
 import { dayOf, hour } from "../lib/format";
 import { markdown, spoken } from "../lib/markdown";
+import { onIt } from "../lib/tasks";
 import { cn } from "../lib/utils";
 import { useDrafts, useUi } from "../store/ui";
-import { headOf, PendingBody } from "./approvals";
+import { headOf, PendingBody, TASKS } from "./approvals";
 import { Failed } from "./state/tabs";
 
 /** An approval card of the chat: the item whole from `/api/pending`, answered here or anywhere;
@@ -105,7 +110,9 @@ const Line = memo(function Line({ m, channel, color, fresh }: { m: Item; channel
   if (m.sign_in) return <SignInCard name={m.sign_in} channel={channel} />;
   if (m.role === "card") return m.card ? <Card id={m.card.pending_id} /> : null;
   if (m.role === "person") {
-    const { text, files } = filesOf(m.text ?? "");
+    const { text: whole, files } = filesOf(m.text ?? "");
+    const on = commentOf(whole);
+    const text = on?.text ?? whole;
     return (
       <div className="mb-4 flex flex-col items-end">
         <span className="sr-only">{t.you}:</span>
@@ -120,6 +127,11 @@ const Line = memo(function Line({ m, channel, color, fresh }: { m: Item; channel
           >
             <Said ms={m.ts} className="text-ink2">
               {text}
+              {on && (
+                <Link to={`/artifacts/${on.id}#c${on.n}`} className={cn("mt-1 block w-fit rounded text-[13px] underline underline-offset-2", focus)}>
+                  {t.docs.see}
+                </Link>
+              )}
             </Said>
           </div>
           {!m.failed && (m.reaction || (m.client_id && m.turn === undefined)) && <Mark emoji={m.reaction} />}
@@ -135,10 +147,51 @@ const Line = memo(function Line({ m, channel, color, fresh }: { m: Item; channel
         <Said ms={m.ts} className="text-muted-foreground" foot={!!m.apps?.length && <From apps={m.apps} />}>
           {markdown(m.text ?? "")}
         </Said>
+        {m.images?.length ? <Pictures all={m.images} /> : null}
+        {m.docs?.map((d) => (
+          <DocCard key={d.id} d={d} />
+        ))}
+        {m.tasks?.map((x) => (
+          <TaskCard key={x.id} task={x} />
+        ))}
       </div>
     </div>
   );
 });
+
+/** What Clio's answer left, which opens: its name, and how it goes now. */
+function Left({ to, icon: Icon, title, how, busy }: { to: string; icon: typeof FileText; title: string; how: string; busy?: boolean }) {
+  return (
+    <Link
+      to={to}
+      className={cn("mt-2.5 mb-1 flex items-center gap-3 rounded-2xl border bg-background px-3.5 py-3 text-foreground", press)}
+    >
+      <Icon className="size-5 shrink-0 text-ink2" strokeWidth={1.6} aria-hidden="true" />
+      <span className="min-w-0 flex-1">
+        <b className="block truncate text-[14.5px] font-medium">{title}</b>
+        <span role="status" className={cn("block text-xs text-muted-foreground", busy && "motion-safe:animate-pulse")}>
+          {how}
+        </span>
+      </span>
+    </Link>
+  );
+}
+
+/** A document. While its author has not written it, it says so. */
+function DocCard({ d }: { d: { id: string; title: string } }) {
+  const w = useT().web.docs;
+  const now = useDocs().data?.docs.find((x) => x.id === d.id);
+  const how = !now?.writing ? w.openIt : now.working ? w.writing : w.unwritten;
+  return <Left to={`/artifacts/${d.id}`} icon={FileText} title={now?.title ?? d.title} how={how} busy={now?.writing && now.working} />;
+}
+
+/** A task handed over (S-100): its steps as they go. */
+function TaskCard({ task }: { task: { id: string; title: string } }) {
+  const w = useT().web.ap;
+  const now = useLive(TASKS, TasksSchema).data?.tasks.find((x) => x.id === task.id);
+  const on = now?.work && now.state !== "cerrada" ? onIt(now.work, w.work) : null;
+  return <Left to={`/approvals/${task.id}`} icon={ListTodo} title={now?.title ?? task.title} how={on ?? (now ? w.states[now.state] : w.seeWork)} busy={!!on} />;
+}
 
 type AppKey = keyof ReturnType<typeof useT>["web"]["apps"]["names"];
 
@@ -178,7 +231,9 @@ const gone = (e: unknown) => e instanceof ApiError && e.status === 404;
 const EMPTY: Draft = { text: "" };
 
 /** One channel's conversation: its messages, the running turn as it comes, and the composer. */
-function Conversation({ channel }: { channel: string }) {
+/** `narrow`: of Clio's own work, in a panel, a sheet or a page of its own: it is no channel of the
+ * person's. `closed`: only to be read. */
+export function Conversation({ channel, narrow = false, closed = false }: { channel: string; narrow?: boolean; closed?: boolean }) {
   const words = useT();
   const t = words.web;
   const lang = useUi((s) => s.lang);
@@ -237,8 +292,8 @@ function Conversation({ channel }: { channel: string }) {
 
   // Deleted (a notification of it tapped, or it was open here): the main chat.
   useEffect(() => {
-    if (gone(error) && channel !== MAIN) setChannel(MAIN);
-  }, [error, channel, setChannel]);
+    if (gone(error) && channel !== MAIN && !narrow) setChannel(MAIN);
+  }, [error, channel, narrow, setChannel]);
 
   // The words stay when the person leaves the channel (`useDrafts`); the files do not: it says so.
   const leaving = useRef<Parameters<typeof toast>[0] | null>(null);
@@ -255,6 +310,7 @@ function Conversation({ channel }: { channel: string }) {
   // The person writes with no click first: the box has the focus as the channel opens (not on a
   // phone, whose keyboard would cover the conversation), and takes it back with the first letter.
   useEffect(() => {
+    if (narrow) return;
     const el = writing.current;
     if (el && !window.matchMedia("(pointer: coarse)").matches) {
       el.focus({ preventScroll: true });
@@ -265,7 +321,7 @@ function Conversation({ channel }: { channel: string }) {
     };
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
-  }, []);
+  }, [narrow]);
 
   // The channel's events: every second while a turn runs or messages wait (or one was just
   // sent), every 5 s if not, and at once back on the page or on the network.
@@ -496,10 +552,10 @@ function Conversation({ channel }: { channel: string }) {
       <div
         ref={box}
         onScroll={onScroll}
-        className="fade-top h-full overflow-y-auto pt-16 [scrollbar-width:none] md:[scrollbar-width:thin]"
+        className={cn("h-full overflow-y-auto [scrollbar-width:none] md:[scrollbar-width:thin]", narrow ? "pt-3" : "fade-top pt-16")}
       >
         {/* It holds the glide in: what is still under the end makes nothing longer. */}
-        <div className={cn("overflow-clip px-3.5", files.length ? "pb-[236px] md:pb-[176px]" : "pb-[164px] md:pb-[104px]")}>
+        <div className={cn("overflow-clip px-3.5", files.length ? "pb-[236px] md:pb-[176px]" : "pb-[164px] md:pb-[104px]", narrow && (files.length ? "pb-[164px]" : "pb-[92px] md:pb-[92px]"))}>
           <div ref={talk} className="mx-auto max-w-2xl text-[15px] md:max-w-3xl">
             {before && (
               <div className="mb-4 flex justify-center">
@@ -550,13 +606,14 @@ function Conversation({ channel }: { channel: string }) {
           }}
           className={cn(
             "absolute right-4 bottom-[150px] z-10 grid size-[38px] place-items-center rounded-full border bg-card shadow-[0_4px_14px_var(--shade)] transition-colors hover:bg-soft md:bottom-[88px]",
+            narrow && "bottom-[76px] md:bottom-[76px]",
             focus,
           )}
         >
           <ArrowDown className="size-[18px]" strokeWidth={1.7} />
         </button>
       )}
-      <form onSubmit={(e) => void submit(e)} className="absolute inset-x-2.5 bottom-[82px] z-10 mx-auto max-w-2xl md:bottom-4 md:max-w-3xl">
+      <form hidden={closed} onSubmit={(e) => void submit(e)} className={cn("absolute inset-x-2.5 bottom-[82px] z-10 mx-auto max-w-2xl md:bottom-4 md:max-w-3xl", narrow && "bottom-2.5 md:bottom-2.5")}>
         <input
           ref={picker}
           type="file"
@@ -615,7 +672,7 @@ function Conversation({ channel }: { channel: string }) {
             />
             {voice.busy ? (
               <MicWave v={voice} />
-            ) : (
+            ) : narrow ? null : (
               <button
                 type="button"
                 onClick={() => setOptions(true)}

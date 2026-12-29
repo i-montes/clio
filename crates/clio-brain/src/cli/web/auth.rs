@@ -193,10 +193,20 @@ pub(crate) fn clear_code_sessions(dirs: &Dirs) -> Res<()> {
 /// it did not.
 pub(crate) fn valid(dirs: &Dirs, tokens: &[&str], csrf: &str, tailnet: bool) -> bool {
     let csrf = sha_hex(csrf.as_bytes());
+    session(dirs, tokens, tailnet, |s| s.csrf == csrf)
+}
+
+/// One of `tokens` is a live session's, with no key: for an image alone (S-101), which an `<img>`
+/// asks for with no header of the page's. The key's part is its id, which only the API gives.
+pub(crate) fn sees(dirs: &Dirs, tokens: &[&str], tailnet: bool) -> bool {
+    session(dirs, tokens, tailnet, |_| true)
+}
+
+fn session(dirs: &Dirs, tokens: &[&str], tailnet: bool, and: impl Fn(&Session) -> bool) -> bool {
     let tokens: Vec<String> = tokens.iter().map(|t| sha_hex(t.as_bytes())).collect();
     read(dirs)
         .iter()
-        .any(|s| s.tailnet == tailnet && s.csrf == csrf && tokens.contains(&s.token))
+        .any(|s| s.tailnet == tailnet && tokens.contains(&s.token) && and(s))
 }
 
 /// The `Set-Cookie` of a new session.

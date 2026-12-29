@@ -84,6 +84,12 @@ fn the_badge_counts_the_tasks_ready_for_the_person() {
         .unwrap();
     assert_eq!((ready(true), ready(false)), (1, 2), "no task of its own");
     assert_eq!(waiting(), 3);
+    // While what was approved runs, nothing of it waits for the person: its task does not come and go.
+    let items = pending::waiting(&d);
+    let of = |run: &str| items.iter().find(|p| p.run == run).unwrap().id.clone();
+    let on_it = pending::state(&d).join(format!("pending/{}.ran", of("r3")));
+    std::fs::write(on_it, "").unwrap();
+    assert_eq!(waiting(), 2);
 }
 
 // S-36: what waits comes with its whole detail, however long, as the chat's box shows it; a

@@ -3,10 +3,22 @@ import type { PendingItem, Task } from "../api/schemas";
 /**
  * Whether a task is one more thing that waits for the person, by the server's own rule for the
  * menu's number (`waiting` in `cli/web/api.rs`): ready, not made only for an approval (`aside`),
- * and with none of its items among the ones that wait, since each of those already stands for it.
+ * and with no item of its own, which stands for it while it waits and is nobody's to answer while it
+ * runs. By the task alone: read apart from the items, it would jump between sections.
  */
-export const waits = (t: Pick<Task, "aside" | "state" | "pending">, items: string[]) =>
-  t.state === "listo_para_ti" && !t.aside && !t.pending.some((id) => items.includes(id));
+export const waits = (t: Pick<Task, "aside" | "state" | "pending">) =>
+  t.state === "listo_para_ti" && !t.aside && !t.pending.length;
+
+/** Who is on a task that is done apart, in one line; `null` once nobody is. */
+export function onIt(
+  work: Pick<NonNullable<Task["work"]>, "phase" | "steps">,
+  w: { queued: string; working: string; steps: string; reviewing: string },
+): string | null {
+  if (work.phase === "over") return null;
+  if (work.phase !== "working" || !work.steps.length) return w[work.phase];
+  const done = work.steps.filter((s) => s.state === "done").length;
+  return `${w.working} · ${w.steps.replace("{n}", String(done)).replace("{of}", String(work.steps.length))}`;
+}
 
 type Words = { kinds: Record<string, string>; kindOther: string; titles: Record<string, string> };
 

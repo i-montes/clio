@@ -8,7 +8,7 @@ import { markdown, spoken } from "./markdown.ts";
 
 // The markup without the classes: what is tested is the structure and the text.
 const html = (md: string) =>
-  renderToStaticMarkup(createElement("div", null, ...markdown(md))).replace(/ (class|style)="[^"]*"/g, "");
+  renderToStaticMarkup(createElement("div", null, ...markdown(md))).replace(/^<link [^>]*>| (class|style|data-\w+)="[^"]*"/g, "");
 
 test("paragraphs, and a line break inside one", () => {
   assert.equal(html("uno\ndos\n\ntres"), "<div><p>uno<br/>dos</p><p>tres</p></div>");
@@ -53,6 +53,14 @@ test("nested lists, tasks, a list that starts at 3, a rule and struck text", () 
   assert.equal(html("- [x] hecha\n- [ ] falta"), "<div><ul><li>☑ hecha</li><li>☐ falta</li></ul></div>");
   assert.equal(html("3. a\n4. b"), '<div><ol start="3"><li>a</li><li>b</li></ol></div>');
   assert.equal(html("a\n\n---\n\n~~b~~"), "<div><p>a</p><hr/><p><del>b</del></p></div>");
+});
+
+test("an image Clio keeps is drawn; any other name for one is not", () => {
+  const id = "0123456789abcdef0123456789abcdef";
+  assert.equal(html(`![Ventas](image:${id})`), `<div><p><img src="/api/image/${id}" alt="Ventas"/></p></div>`);
+  for (const bad of [`image:${id}0`, "image:../state", `image:${id}?x`, `/api/image/${id}`, `data:image/png;base64,AA`])
+    assert.ok(!html(`![x](${bad})`).includes("<img"), bad);
+  assert.equal(spoken(`Va:\n\n![Ventas](image:${id})`), "Va:");
 });
 
 test("an image is a link, never fetched; a bare http address is text", () => {

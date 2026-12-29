@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use clio_brain::pi::rpc::Image;
+use clio_toolhost::decode;
 use serde_json::{Value, json};
 
 use super::super::home::Dirs;
@@ -73,36 +74,6 @@ fn find(home: &Path, name: &str) -> Option<PathBuf> {
         && name != ".."
         && fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()))
     .then_some(p)
-}
-
-/// Standard base64, padded, and nothing else.
-pub(super) fn decode(text: &str) -> Option<Vec<u8>> {
-    let b = text.as_bytes();
-    if !b.len().is_multiple_of(4) {
-        return None;
-    }
-    let pad = b.iter().rev().take_while(|c| **c == b'=').count();
-    if pad > 2 {
-        return None;
-    }
-    let mut out = Vec::with_capacity(b.len() / 4 * 3);
-    for chunk in b[..b.len() - pad].chunks(4) {
-        let mut n = 0u32;
-        for c in chunk {
-            let v = match c {
-                b'A'..=b'Z' => c - b'A',
-                b'a'..=b'z' => c - b'a' + 26,
-                b'0'..=b'9' => c - b'0' + 52,
-                b'+' => 62,
-                b'/' => 63,
-                _ => return None,
-            };
-            n = n << 6 | u32::from(v);
-        }
-        n <<= 6 * (4 - chunk.len());
-        out.extend_from_slice(&n.to_be_bytes()[1..chunk.len()]);
-    }
-    Some(out)
 }
 
 /// `POST …/files {upload, name, size, offset, data}`: a piece of a file, in base64, at `offset` of
@@ -307,18 +278,6 @@ fn unescape(v: &str) -> Option<String> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn base64_goes_and_comes_back_and_nothing_else_is_taken() {
-        for n in 0..70usize {
-            let b: Vec<u8> = (0..n).map(|i| (i * 37 + 200) as u8).collect();
-            assert_eq!(decode(&base64(&b)).unwrap(), b);
-        }
-        for bad in ["a", "ab=c", "====", "ab c", "ab\n=", "a==="] {
-            let _ = decode(bad).map(|b| assert!(b.is_empty(), "{bad}: {b:?}"));
-        }
-        assert_eq!(decode("ab-_"), None);
-    }
 
     #[test]
     fn a_files_name_is_only_a_name() {

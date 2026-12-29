@@ -1,18 +1,26 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { aboutOf, titleOf, waits } from "./tasks.ts";
+import { aboutOf, onIt, titleOf, waits } from "./tasks.ts";
 
 test("a ready task waits unless an approval already stands for it", () => {
   const t = { aside: false, state: "listo_para_ti" as const, pending: [] as string[] };
-  assert.equal(waits(t, ["a"]), true);
-  // Its approval was answered or expired: the task is what is left to tell the person.
-  assert.equal(waits({ ...t, pending: ["gone"] }, ["a"]), true);
-  // The approval joined this task and still waits: the item is counted, not the task too.
-  assert.equal(waits({ ...t, pending: ["a", "gone"] }, ["a"]), false);
+  assert.equal(waits(t), true);
+  // Something of it waits for a yes, or runs with it: that is what is shown, not the task too.
+  assert.equal(waits({ ...t, pending: ["a"] }), false);
   // One made only for an approval is never one more.
-  assert.equal(waits({ ...t, aside: true }, []), false);
-  assert.equal(waits({ ...t, state: "trabajando" }, []), false);
+  assert.equal(waits({ ...t, aside: true }), false);
+  assert.equal(waits({ ...t, state: "trabajando" }), false);
+});
+
+test("a task done apart says who is on it, and how far", () => {
+  const w = { queued: "En fila", working: "Trabajando", steps: "{n} de {of}", reviewing: "Revisando" };
+  const steps = (["done", "now", "next"] as const).map((state) => ({ text: state, state }));
+  assert.equal(onIt({ phase: "queued", steps }, w), "En fila");
+  assert.equal(onIt({ phase: "working", steps: [] }, w), "Trabajando");
+  assert.equal(onIt({ phase: "working", steps }, w), "Trabajando · 1 de 3");
+  assert.equal(onIt({ phase: "reviewing", steps }, w), "Revisando");
+  assert.equal(onIt({ phase: "over", steps }, w), null);
 });
 
 test("an item is told by its kind and its name, never by its code or the server's sentence", () => {

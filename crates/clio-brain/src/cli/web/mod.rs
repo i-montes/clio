@@ -11,6 +11,7 @@
 //! sent.
 
 mod api;
+mod artifacts;
 mod assets;
 mod auth;
 pub(crate) mod chat;
@@ -25,6 +26,8 @@ mod voice;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_artifacts;
 #[cfg(test)]
 mod tests_chat;
 #[cfg(test)]
@@ -67,12 +70,13 @@ const MAX_BODY: usize = 1 << 20;
 
 /// What every answer carries. No script or style but the page's own files: the page has none
 /// inline.
-const SECURITY: [(&str, &str); 3] = [
+const SECURITY: [(&str, &str); 4] = [
     (
         "Content-Security-Policy",
         "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
     ),
     ("X-Content-Type-Options", "nosniff"),
+    ("Cross-Origin-Resource-Policy", "same-origin"),
     ("Referrer-Policy", "no-referrer"),
 ];
 
@@ -513,6 +517,15 @@ fn give_up(l: &TcpListener) {
     let _ = set_socket_timeout(l, Timeout::Send, Some(Duration::from_secs(30)));
 }
 
+fn up_file(d: &Dirs) -> std::path::PathBuf {
+    d.data.join("web/up.lock")
+}
+
+/// Whether the page is up: it is what starts the turns its messages wait for.
+pub(crate) fn is_up(d: &Dirs) -> bool {
+    std::fs::File::open(up_file(d)).is_ok_and(|f| !super::lock_now(&f))
+}
+
 pub(crate) struct Opts {
     pub port: u16,
     /// The doctor's checks (a test's own, so none runs the real one).
@@ -557,6 +570,8 @@ const TAILNET_RETRY: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 3
 const OWNER_AGAIN: Duration = Duration::from_secs(60);
 /// How often the page looks for what waited past its time.
 const EXPIRED_AGAIN: Duration = Duration::from_secs(60);
+/// How often it looks at the tasks that are done apart (`task_work::tick`).
+const TASKS_AGAIN: Duration = Duration::from_secs(2);
 
 /// An answer, before the headers every answer carries.
 struct Reply {
@@ -603,6 +618,18 @@ impl Reply {
             body: body.to_vec(),
             cookie: None,
             br: Some(br),
+        }
+    }
+
+    /// An image Clio showed (S-101): its id is of its bytes, so the browser keeps it.
+    fn image(mime: &'static str, body: Vec<u8>) -> Self {
+        Self {
+            status: 200,
+            ctype: mime,
+            cache: "private, max-age=31536000, immutable",
+            body,
+            cookie: None,
+            br: None,
         }
     }
 
@@ -660,6 +687,17 @@ struct Server {
 /// it when this ends, however it ends.
 pub(crate) fn serve(listener: TcpListener, dirs: Dirs, opts: &Opts) -> Res<Stop> {
     give_up(&listener);
+    mkdir_private(&dirs.data.join("web"))?;
+    // Held while the page is up (`is_up`).
+    let _up = std::fs::File::create(up_file(&dirs)).ok().filter(|f| {
+        // One that looks holds it for an instant.
+        (0..20).any(|_| {
+            super::lock_now(f) || {
+                std::thread::sleep(Duration::from_millis(10));
+                false
+            }
+        })
+    });
     let http = tiny_http::Server::from_listener(listener, None).map_err(|e| e.to_string())?;
     let mut try_tailnet = opts.tailnet;
     let unix = match try_tailnet.map(|_| listen_tailnet(&dirs)) {
@@ -800,6 +838,7 @@ impl Server {
     ) -> Stop {
         let now = std::time::Instant::now;
         let (mut next_try, mut next_owner, mut next_expired) = (now(), now(), now());
+        let mut next_tasks = now();
         let mut down: Option<Down> = None;
         let (mut kicked, mut begun) = (HashMap::new(), HashMap::new());
         // Why the page is not on the tailnet, as last said: said again only when it changes.
@@ -809,6 +848,10 @@ impl Server {
             // holds it. With none, a new channel begins by itself (S-92).
             if chat::tick(&self.dirs, &mut kicked, opts.turn) {
                 super::away::initiative::tick(&self.dirs, &mut begun, opts.turn);
+            }
+            if now() >= next_tasks {
+                super::task_work::tick(&self.dirs);
+                next_tasks = now() + TASKS_AGAIN;
             }
             self.push.tick(&self.dirs, opts.push);
             if now() >= next_expired {
@@ -1007,6 +1050,18 @@ impl Server {
             };
         }
         let tokens = header(rq, "Cookie").map(auth::cookies).unwrap_or_default();
+        if let (Method::Get, Some(id)) = (rq.method(), path.strip_prefix("/api/image/"))
+            && auth::sees(&self.dirs, &tokens, via_tailnet)
+        {
+            let images = self.dirs.data.join("images");
+            return match clio_toolhost::images::get(&images, id) {
+                Some((mime, bytes)) => (Reply::image(mime, bytes), None),
+                None => (
+                    Reply::error(404, words::pick("no existe", "not found")),
+                    None,
+                ),
+            };
+        }
         let csrf = header(rq, auth::HEADER).unwrap_or("");
         if !auth::valid(&self.dirs, &tokens, csrf, via_tailnet) {
             return (
@@ -1075,6 +1130,7 @@ impl Server {
                     .route(&self.dirs, self.pusher, at, &body, via_tailnet)
                     .or_else(|| parts::route(&self.parts, &self.dirs, m.as_str(), path, &body))
                     .or_else(|| parts::tasks_route(&self.dirs, m.as_str(), path, query))
+                    .or_else(|| artifacts::route(&self.dirs, m.as_str(), path, &body))
                     .or_else(|| chat::route(&self.dirs, m.as_str(), path, query, &body))
                 {
                     Some((status, v)) => (Reply::json(status, &v), None),

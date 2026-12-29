@@ -51,6 +51,9 @@ pub(crate) fn line(t: &Task) -> String {
         state_word(t.state),
         sanitize::line(&t.title)
     );
+    if let Some(on) = t.work.as_ref().and_then(super::task_work::word) {
+        s.push_str(&format!(" · {on}"));
+    }
     if let Some(due) = t.due_ms {
         s.push_str(&tr!(" · para {}", " · due {}", local_stamp(due)));
     }
@@ -197,6 +200,17 @@ pub(crate) fn json_of(t: &Task) -> serde_json::Value {
             "question": sanitize::line(&a.question),
             "options": a.options.iter().map(|o| sanitize::line(o)).collect::<Vec<_>>(),
             "recommended": sanitize::line(&a.recommended),
+        })),
+        // Done apart (S-100): who is on it, its steps, and what the look at its result said.
+        "work": t.work.as_ref().map(|w| serde_json::json!({
+            "key": w.key,
+            "phase": w.phase,
+            "steps": w.steps.iter().map(|s| serde_json::json!({
+                "text": sanitize::line(&s.text),
+                "state": s.state,
+            })).collect::<Vec<_>>(),
+            "checked": w.checked.iter().map(|l| sanitize::line(l)).collect::<Vec<_>>(),
+            "unchecked": w.unchecked.iter().map(|l| sanitize::line(l)).collect::<Vec<_>>(),
         })),
         "run": t.run,
         "created_ms": t.created_ms,

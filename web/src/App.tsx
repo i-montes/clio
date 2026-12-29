@@ -13,8 +13,9 @@ import { useApplyTheme } from "./components/theme";
 import { Toaster } from "./components/ui/toast";
 import { useT } from "./i18n";
 import { Approvals } from "./pages/approvals";
+import { ArtifactPage } from "./pages/artifacts/doc";
+import { Artifacts } from "./pages/artifacts/list";
 import { Chat } from "./pages/chat";
-import { Create } from "./pages/create";
 import { General } from "./pages/general";
 import { KeysPage } from "./pages/keys";
 import { Login } from "./pages/login";
@@ -28,6 +29,7 @@ import { PermissionsPage } from "./pages/state/permissions";
 import { Failed } from "./pages/state/tabs";
 import { UsagePage } from "./pages/state/usage";
 import { Status } from "./pages/status";
+import { TaskPage } from "./pages/task";
 import { Welcome } from "./pages/welcome";
 import { useUi } from "./store/ui";
 
@@ -36,6 +38,7 @@ const Memory = lazy(() => import("./pages/memory").then((m) => ({ default: m.Mem
 
 /** The addresses of before, and where each one's page is now. */
 const moved = {
+  create: "/artifacts",
   keys: "/settings/keys",
   state: "/settings/state",
   "state/doctor": "/settings/state/doctor",
@@ -99,14 +102,16 @@ function Shell() {
             </Page>
           }
         />
+        <Route path="approvals/:id" element={<TaskPage />} />
         <Route
-          path="create"
+          path="artifacts"
           element={
             <Page>
-              <Create />
+              <Artifacts />
             </Page>
           }
         />
+        <Route path="artifacts/:id" element={<ArtifactPage />} />
         <Route
           path="memory"
           element={
