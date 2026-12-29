@@ -912,11 +912,7 @@ fn web_taken(ids: &[&str], text: &str) -> crate::cli::web::chat::Taken {
                 client_id: (*id).into(),
                 text: text.into(),
                 at_ms: 0,
-                sign_in: None,
-                answer: None,
-                quiet: false,
-                idea: None,
-                again: false,
+                ..Default::default()
             })
             .collect(),
     }

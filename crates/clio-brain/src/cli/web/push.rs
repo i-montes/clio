@@ -97,10 +97,18 @@ pub(crate) fn node(d: &Dirs, order: &Value) -> Res<Value> {
 /// What a page or a device shows of a notification.
 fn shown(d: &Dirs, n: &Value) -> Value {
     let key = n["channel"].as_str().unwrap_or(MAIN);
+    let text = sanitize::line(n["text"].as_str().unwrap_or(""));
+    // A document's author: it opens the document (S-99).
+    if let Some(doc) = person_channels::doc_of(d, key) {
+        return json!({ "channel": key, "name": sanitize::line(&doc.title), "text": text, "alert": n["alert"] == true, "doc": doc.id });
+    }
+    // Who does a task: it opens the task (S-100).
+    if let Some(t) = super::super::task_work::task_of(d, key) {
+        return json!({ "channel": key, "name": sanitize::line(&t.title), "text": text, "alert": n["alert"] == true, "task": t.id });
+    }
     let name = channels::get(&person_channels::dir(d), key)
         .filter(|c| c.key != MAIN)
         .map_or_else(|| "Clio".into(), |c| sanitize::line(&c.name));
-    let text = sanitize::line(n["text"].as_str().unwrap_or(""));
     json!({ "channel": key, "name": name, "text": text, "alert": n["alert"] == true })
 }
 

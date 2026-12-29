@@ -55,7 +55,7 @@ export function Toaster({ closeLabel, children }: { closeLabel: string; children
   return (
     <div
       aria-live="polite"
-      className="pointer-events-none fixed inset-x-4 top-4 z-50 flex flex-col items-stretch gap-2 sm:left-auto sm:w-96"
+      className="print:hidden pointer-events-none fixed inset-x-4 top-16 z-50 flex flex-col items-stretch gap-2 sm:left-auto sm:w-96"
     >
       {children}
       {list.map((t) => (

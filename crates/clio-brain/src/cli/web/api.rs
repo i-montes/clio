@@ -133,12 +133,11 @@ pub(crate) fn state(dirs: &Dirs, doctor: Option<Value>) -> Value {
         vault::State::Open => "open",
     };
     // What waits for the person: the items set aside, and the tasks Clio left ready. The task an
-    // item made or joined is that item, not one more.
+    // item made or joined is that item, not one more, also while what they approved runs.
     let items = pending::waiting(dirs);
     let ready = tasks::open(dirs)
         .iter()
-        .filter(|t| t.state == TaskState::ListoParaTi && !t.aside())
-        .filter(|t| !t.pending.iter().any(|id| items.iter().any(|p| p.id == *id)))
+        .filter(|t| t.state == TaskState::ListoParaTi && !t.aside() && t.pending.is_empty())
         .count();
     json!({
         "version": env!("CARGO_PKG_VERSION"),

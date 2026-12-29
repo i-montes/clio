@@ -285,3 +285,82 @@
 .dark .relation-chip {
   color: color-mix(in oklab, var(--rel, var(--muted-foreground)) 55%, white);
 }
+
+/* A document of Clio's (S-99), dressed by its tags: the text read and the one being written on, where
+   the browser makes tags of its own, look the same. */
+@layer components {
+  .doc {
+    font-size: 16.5px;
+    line-height: 1.7;
+    overflow-wrap: break-word;
+  }
+  .doc > :first-child { margin-top: 0; }
+  .doc p { margin-block: 0 1em; }
+  .doc :is(h1, h2, h3, h4, h5, h6) {
+    font-family: var(--font-display);
+    font-weight: 600;
+    line-height: 1.3;
+    text-wrap: balance;
+  }
+  .doc :is(h1, h2, h3, h4) { scroll-margin-top: 20px; }
+  .doc :is(h1, h2) { margin-block: 1.7em 0.5em; font-size: 23px; letter-spacing: -0.01em; }
+  .doc h3 { margin-block: 1.5em 0.4em; font-size: 19px; }
+  .doc :is(h4, h5, h6) { margin-block: 1.3em 0.3em; font-size: 16.5px; }
+  .doc :is(ul, ol) { margin-block: 0 1em; padding-left: 1.5em; }
+  .doc ul { list-style: disc; }
+  .doc ol { list-style: decimal; }
+  .doc li { margin-block: 0.3em; }
+  .doc li > :is(ul, ol) { margin-block: 0.3em; }
+  .doc :is(li, blockquote, td, th) > p:last-child { margin-bottom: 0; }
+  .doc :is(strong, b) { font-weight: 600; }
+  .doc a { text-decoration: underline; text-underline-offset: 2px; }
+  .doc blockquote {
+    margin-block: 1.2em;
+    padding-left: 1em;
+    border-left: 2px solid var(--foreground);
+    color: var(--ink2);
+  }
+  .doc code { padding: 0.1em 0.3em; border-radius: 4px; background: var(--hover); font: 0.88em ui-monospace, monospace; }
+  .doc pre {
+    margin-block: 1.2em;
+    padding: 0.9em 1em;
+    overflow-x: auto;
+    border-radius: 12px;
+    background: var(--hover);
+    font: 13.5px/1.6 ui-monospace, monospace;
+  }
+  .doc pre code { padding: 0; background: none; font: inherit; }
+  .doc hr { margin-block: 2em; border-color: var(--border); }
+  .doc img { display: block; max-width: 100%; max-height: 80svh; margin-inline: auto; border: 1px solid var(--border); border-radius: 12px; }
+  /* A wide table scrolls by itself. */
+  .doc div:has(> table) { margin-block: 1.2em; overflow-x: auto; }
+  .doc table { width: 100%; border-collapse: collapse; font-size: 15px; line-height: 1.55; overflow-wrap: normal; }
+  .doc :is(th, td) { padding: 0.5em 0.8em; border-bottom: 1px solid var(--border); vertical-align: top; }
+  .doc th { font-weight: 600; }
+  /* What changed in a version: never by its colour alone. */
+  .doc :is(ins, del) { display: block; margin-block: 0.4em; padding: 0.3em 0.8em; border-left: 3px solid; border-radius: 4px; }
+  .doc :is(ins, del) > :last-child { margin-bottom: 0; }
+  .doc ins { border-color: var(--success); background: color-mix(in srgb, var(--success) 12%, transparent); text-decoration: none; }
+  /* A suggestion, not made yet. */
+  .doc.suggested ins { text-decoration: underline 1px; text-underline-offset: 3px; }
+  .doc del { border-color: var(--seal); background: color-mix(in srgb, var(--seal) 8%, transparent); color: var(--muted-foreground); text-decoration: line-through; }
+}
+::highlight(comment) { background-color: color-mix(in srgb, var(--brand) 26%, transparent); }
+::highlight(comment-now) { background-color: color-mix(in srgb, var(--brand) 55%, transparent); }
+
+::highlight(suggest) { background-color: color-mix(in srgb, var(--success) 14%, transparent); text-decoration: underline 2px var(--success); }
+
+/* On paper: the document alone, in black on white. */
+@media print {
+  .dark {
+    --background: #ffffff;
+    --foreground: #1b1d1f;
+    --ink2: #4a4f53;
+    --border: #d5d9d9;
+    --hover: #f1f2f2;
+  }
+  html.dark { color-scheme: light; }
+  .doc :is(pre, tr, blockquote, img) { break-inside: avoid; }
+  .doc :is(h2, h3, h4) { break-after: avoid; }
+  .doc pre { white-space: pre-wrap; }
+}

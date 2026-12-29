@@ -50,8 +50,9 @@ pub const GUARD_TOOLS: [&str; 24] = [
 /// What it registers on top in host mode (`HOST_TOOL_NAMES`): the background commands' tools,
 /// the services' (S-69), the MCP servers' (S-70), adding the skills the person wants (S-68), the
 /// wakes' three (S-82), the desktop notification (S-83), the person's suggestions (S-85) and the
-/// person's board (S-89), the channels (S-90) and Clio's own recent trouble (S-58).
-pub const HOST_GUARD_TOOLS: [&str; 26] = [
+/// person's board (S-89), the channels (S-90), the documents (S-99), the images (S-101) and
+/// Clio's own recent trouble (S-58).
+pub const HOST_GUARD_TOOLS: [&str; 33] = [
     "job_output",
     "job_stop",
     "service_write",
@@ -68,6 +69,7 @@ pub const HOST_GUARD_TOOLS: [&str; 26] = [
     "wake_cancel",
     "notify",
     "suggest",
+    "task_start",
     "task_add",
     "task_update",
     "task_list",
@@ -77,6 +79,12 @@ pub const HOST_GUARD_TOOLS: [&str; 26] = [
     "channel_archive",
     "channel_rename",
     "channel_read",
+    "doc_start",
+    "doc_write",
+    "doc_edit",
+    "doc_read",
+    "doc_reply",
+    "image_show",
     "self_check",
 ];
 /// A review's tools (`REVIEW_TOOL_NAMES`): the reading tools and `bash`, whatever the mode. A
@@ -106,8 +114,8 @@ pub fn scrub_json(key: &str) -> String {
     json!({ crate::connector::MODEL_KEY_NAME: key }).to_string()
 }
 
-pub const HOST_PROMPT_NAME: &str = "clio-host@40";
-pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@40.md");
+pub const HOST_PROMPT_NAME: &str = "clio-host@45";
+pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@45.md");
 /// The prompt of a subagent (S-73), reader or writer.
 pub const SUBAGENT_PROMPT_NAME: &str = "clio-subagent@2";
 pub const SUBAGENT_PROMPT: &str = include_str!("../../../../prompts/system/clio-subagent@2.md");
@@ -1071,7 +1079,7 @@ mod tests {
         // The model once took "Jev" (the judge) for the person's name: the judge is not named to it.
         assert!(!PROMPT.contains("Jev"));
         assert!(PROMPT.starts_with("version: 32\n"));
-        assert!(HOST_PROMPT.starts_with("version: 40\n"));
+        assert!(HOST_PROMPT.starts_with("version: 45\n"));
         for t in ["skill_write", "skill_report"] {
             assert!(PROMPT.contains(&format!("`{t}`")) && HOST_PROMPT.contains(&format!("`{t}`")));
         }
@@ -2131,13 +2139,104 @@ mod tests {
         }
     }
 
+    // S-101: `clio-host@45` is `@44` with one line more: what is better seen goes as an image.
+    #[test]
+    fn the_host_prompt_45_only_adds_the_images() {
+        assert_eq!(HOST_PROMPT, file("clio-host@45.md"));
+        let line = HOST_PROMPT.lines().find(|l| l.contains("`image_show`"));
+        let line = format!("{}\n", line.unwrap());
+        assert!(line.contains("Look at it first with `read`"));
+        assert_eq!(
+            HOST_PROMPT
+                .replacen("version: 45", "version: 44", 1)
+                .replacen(&line, "", 1),
+            file("clio-host@44.md")
+        );
+    }
+
+    // S-100: `clio-host@44` is `@43` but for a long job, done apart and looked at before it is told, and
+    // for what the person has to read: a document or the message, never a file of the machine.
+    #[test]
+    fn the_host_prompt_44_hands_long_jobs_over_and_sends_nobody_to_a_file() {
+        let prompt = file("clio-host@44.md");
+        let old = file("clio-host@43.md");
+        let new: Vec<&str> = (prompt.lines().skip(1))
+            .filter(|l| !old.lines().any(|o| o == *l))
+            .collect();
+        assert_eq!(new.len(), 4, "{new:?}");
+        assert!(new[0].contains("`task_start`") && new[0].contains("stay free for the person"));
+        assert!(new[1].contains("The report is not the result: open it"));
+        assert!(
+            new[2].contains("`task_add`") && new[2].contains("closes by itself three days later")
+        );
+        assert!(new[3].contains("never send them to open a file"));
+        assert_eq!(prompt.lines().count(), old.lines().count() + 3);
+    }
+
+    // S-99: `clio-host@43` is `@42` but for who writes a document: its own author, apart; and changes
+    // may be left as suggestions.
+    #[test]
+    fn the_host_prompt_43_gives_each_document_an_author() {
+        let this = file("clio-host@43.md");
+        let old = file("clio-host@42.md");
+        let new: Vec<&str> = (this.lines().skip(1))
+            .filter(|l| !old.lines().any(|o| o == *l))
+            .collect();
+        assert_eq!(new.len(), 3, "{new:?}");
+        assert!(new[0].contains("is a document, not a long message."));
+        assert!(new[1].contains("`doc_start`") && new[1].contains("stay free for the person"));
+        assert!(new[2].contains("`suggest`") && new[2].contains("only when they ask"));
+        assert_eq!(this.lines().count(), old.lines().count() + 2);
+    }
+
+    // `clio-host@42` is `@41` but for whose a channel's work is: the channel's, also when it is asked
+    // for in principal, which passes it on, sets no wake for it and says one line of how it goes.
+    #[test]
+    fn the_host_prompt_42_leaves_a_channels_work_to_the_channel() {
+        let prompt = file("clio-host@42.md");
+        let old = file("clio-host@41.md");
+        let new: Vec<&str> = (prompt.lines().skip(1))
+            .filter(|l| !old.lines().any(|o| o == *l))
+            .collect();
+        assert_eq!(new.len(), 3, "{new:?}");
+        assert!(new[0].contains("if a channel already covers it, the work goes there"));
+        for t in [
+            "done in that channel, never in principal",
+            "`channel_send`: their words quoted exactly",
+            "set no wake there to do it",
+        ] {
+            assert!(new[1].contains(t), "{t}");
+        }
+        assert!(new[2].contains("is one line") && new[2].contains("Never its answer"));
+        assert_eq!(prompt.lines().count(), old.lines().count() + 1);
+        assert!(!prompt.contains("only when the person asks you to; quote"));
+    }
+
+    // S-99: `clio-host@41` is `@40` with one section more, Documents, and nothing else.
+    #[test]
+    fn the_host_prompt_41_only_adds_the_documents() {
+        let prompt = file("clio-host@41.md");
+        let start = prompt.find("Documents\n").unwrap();
+        let end = prompt.find("Channels\n").unwrap();
+        let section = &prompt[start..end];
+        for t in ["doc_write", "doc_edit", "doc_read", "doc_reply"] {
+            assert!(section.contains(&format!("`{t}`")), "{t}");
+        }
+        assert_eq!(
+            prompt
+                .replacen("version: 41", "version: 40", 1)
+                .replacen(section, "", 1),
+            file("clio-host@40.md")
+        );
+    }
+
     // `clio-host@40` is `@39` with two lines more: when Clio reacts with an emoji alone, and what she
     // does as soon as the person connected their mail; and an idea says that one tap starts it.
     #[test]
     fn the_host_prompt_40_adds_the_reaction_and_the_first_look() {
-        assert_eq!(HOST_PROMPT, file("clio-host@40.md"));
+        let prompt = file("clio-host@40.md");
         let old = file("clio-host@39.md");
-        let new: Vec<&str> = (HOST_PROMPT.lines().skip(1))
+        let new: Vec<&str> = (prompt.lines().skip(1))
             .filter(|l| !old.lines().any(|o| o == *l))
             .collect();
         assert_eq!(new.len(), 3, "{new:?}");
@@ -2149,7 +2248,7 @@ mod tests {
             new[2].contains("write it in «vigilancia»"),
             "what the round reads"
         );
-        assert_eq!(HOST_PROMPT.lines().count(), old.lines().count() + 2);
+        assert_eq!(prompt.lines().count(), old.lines().count() + 2);
     }
 
     // B7, D1, D2 (design 2026-12-24): `clio-host@39` answers in a few lines, lists nothing the chat
@@ -2446,7 +2545,7 @@ mod tests {
     fn a_prompt_without_blocks_loses_its_placeholder() {
         assert_eq!(
             (HOST_PROMPT_NAME, PROMPT_NAME),
-            ("clio-host@40", "clio-agent@32")
+            ("clio-host@45", "clio-agent@32")
         );
         for p in [HOST_PROMPT, PROMPT] {
             assert_eq!(p.matches(PERSON_BLOCKS).count(), 1);

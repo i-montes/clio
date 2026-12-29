@@ -21,11 +21,13 @@ use super::*;
 
 #[path = "tests_answers.rs"]
 mod answers;
+#[path = "tests_tasks.rs"]
+mod tests_tasks;
 
 /// The turns the tests' server started, by data folder and channel.
 static STARTED: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
 
-fn record(d: &Dirs, key: &str, _: &super::super::away::AwayWhy) -> Res<()> {
+pub(super) fn record(d: &Dirs, key: &str, _: &super::super::away::AwayWhy) -> Res<()> {
     STARTED
         .lock()
         .unwrap()
@@ -37,7 +39,7 @@ fn refuse(_: &Dirs, _: &str, _: &super::super::away::AwayWhy) -> Res<()> {
     Err("no service manager here".into())
 }
 
-fn started(d: &Dirs) -> Vec<String> {
+pub(super) fn started(d: &Dirs) -> Vec<String> {
     STARTED
         .lock()
         .unwrap()
@@ -47,7 +49,7 @@ fn started(d: &Dirs) -> Vec<String> {
         .collect()
 }
 
-fn serve_with(d: &Dirs, turn: chat::Start) -> Running {
+pub(super) fn serve_with(d: &Dirs, turn: chat::Start) -> Running {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     let code = auth::mint(d, CODE_TTL).unwrap();
@@ -67,7 +69,7 @@ fn serve_with(d: &Dirs, turn: chat::Start) -> Running {
     Running { port, code, done }
 }
 
-fn post(r: &Running, path: &str, (cookie, csrf): (&str, &str), body: &Value) -> Got {
+pub(super) fn post(r: &Running, path: &str, (cookie, csrf): (&str, &str), body: &Value) -> Got {
     let origin = auth::origin(r.port);
     call(
         r.port,
@@ -1040,7 +1042,7 @@ fn an_unanswered_message_not_sent_again_still_shows() {
 }
 
 /// Adds `message` to the end of the Pi file at `file`, written now, as its entry `id`.
-fn append(file: &str, id: &str, message: Value) {
+pub(super) fn append(file: &str, id: &str, message: Value) {
     let text = std::fs::read_to_string(file).unwrap();
     let last: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
     let mut message = message;
@@ -2118,7 +2120,11 @@ fn an_event_writes_only_the_events_file() {
 
 /// The processes that took what `principal`'s turns carry are dead: their pids are others' now.
 fn all_die(d: &Dirs) {
-    let p = d.data.join("web/chat/principal.json");
+    all_die_in(d, "principal");
+}
+
+fn all_die_in(d: &Dirs, key: &str) {
+    let p = d.data.join(format!("web/chat/{key}.json"));
     let mut s: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
     for t in s["taken"].as_array_mut().unwrap() {
         t["by"]["pid_start"] = json!(0);
@@ -2427,4 +2433,117 @@ fn only_the_same_message_waits_to_start_again() {
     chat::ended(&d, "principal", take(), &why);
     send("c2");
     assert_eq!(starts(), 3);
+}
+
+// What the person writes while a turn works on their words joins it (`join`): the page is told in the
+// same turn, whose start does not move; it is not sent again when the turn ends; if the process dies
+// before anything came of it, it waits again, and the turn's own words do not.
+#[test]
+fn a_message_written_meanwhile_joins_the_running_turn() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    let tool = json!({"kind": "tool", "name": "bash", "state": "start"});
+    let begin = |first: &str, then: &str| {
+        chat::queue(&d, "principal", first, first).unwrap();
+        let taken = chat::take(&d, "principal").unwrap().unwrap();
+        chat::sent(&d, "principal", &taken).unwrap();
+        chat::push(&d, "principal", tool.clone());
+        assert!(!chat::wrote(&d, "principal"));
+        assert_eq!(chat::join(&d, "principal", taken.turn), None);
+        chat::queue(&d, "principal", then, then).unwrap();
+        assert!(chat::wrote(&d, "principal"));
+        assert_eq!(
+            chat::join(&d, "principal", taken.turn).as_deref(),
+            Some(then)
+        );
+        taken
+    };
+    let taken = begin("uno", "dos");
+    let ev = page_events(&d).1;
+    assert_eq!(
+        (&ev["queued"], &ev["events"][2]["turn"]),
+        (&json!(0), &json!(1)),
+        "{ev}"
+    );
+    assert_eq!(ev["events"][2]["client_ids"], json!(["dos"]), "{ev}");
+    let state = || {
+        let s = std::fs::read(d.data.join("web/chat/principal.json")).unwrap();
+        serde_json::from_slice::<Value>(&s).unwrap()
+    };
+    assert_eq!(state()["open"], 1, "the turn began before");
+    // It goes again in another session: with both.
+    assert_eq!(chat::whole(&d, "principal", &taken).text(), "uno\n\ndos");
+    chat::sent(&d, "principal", &taken).unwrap();
+    assert_eq!(chat::whole(&d, "principal", &taken).text(), "uno\n\ndos");
+    chat::ended(&d, "principal", taken, &super::super::away::Outcome::Done);
+    assert!(chat::take(&d, "principal").unwrap().is_none());
+    // The page's retry with its id is answered as taken.
+    assert_eq!(chat::queue(&d, "principal", "dos", "dos").unwrap().0, 1);
+    assert!(!chat::wrote(&d, "principal"));
+
+    begin("tres", "cuatro");
+    all_die(&d);
+    let again = chat::take(&d, "principal").unwrap().unwrap();
+    assert_eq!(again.text(), "cuatro");
+    chat::ended(&d, "principal", again, &super::super::away::Outcome::Done);
+    begin("cinco", "seis");
+    chat::push(&d, "principal", tool.clone());
+    all_die(&d);
+    assert!(
+        chat::take(&d, "principal").unwrap().is_none(),
+        "it was read"
+    );
+}
+
+// In the history too it is one turn: the person's messages, and one answer. What she had written
+// before a step, or was writing when they wrote again, is not a message; one that was whole is.
+#[test]
+fn a_turn_the_person_wrote_in_again_has_one_answer() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    person_channels::all(&d);
+    let ask = clio_brain::pi::preprompt::JOINED_ASK;
+    let joins = |w: &str| {
+        let text =
+            format!("<clio-context>\ntime: t\nClio's request: {ask}\n</clio-context>\n\n{w}");
+        json!({"role": "user", "content": text})
+    };
+    let clio =
+        |text: &str, stop: &str| json!({"role": "assistant", "content": text, "stopReason": stop});
+    let file = session(&d, "20261201-aaaa", None, None, &[("user", "hola")]);
+    for (n, m) in [
+        clio("Hola.", "stop"),
+        json!({"role": "user", "content": "un viaje"}),
+        clio("Voy a mirar.", "toolUse"),
+        clio("El viaje val", "aborted"),
+        joins("un viaje"),
+        clio("Miro otra vez.", "toolUse"),
+        clio("", "aborted"),
+        joins("en marzo"),
+        clio("En marzo vale 3.", "stop"),
+        joins("gracias"),
+        clio("Con gusto.", "stop"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        append(&file, &format!("e{n}"), m);
+    }
+    let all = [
+        "person hola",
+        "clio Hola.",
+        "person un viaje",
+        "person un viaje",
+        "person en marzo",
+        "clio En marzo vale 3.",
+        "person gracias",
+        "clio Con gusto.",
+    ];
+    assert_eq!(newest(&d), all);
+    assert_eq!(
+        shown(&d, "limit=1").0,
+        all[2..],
+        "a turn is never cut in two"
+    );
 }

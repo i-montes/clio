@@ -1,9 +1,10 @@
-import { Check, ChevronRight, Hand, KeyRound, ShieldAlert, TriangleAlert, X } from "lucide-react";
+import { Check, ChevronRight, Circle, CircleDot, Hand, KeyRound, ShieldAlert, TriangleAlert, X } from "lucide-react";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { useNavigate } from "react-router";
 import { useSWRConfig } from "swr";
 import type { z } from "zod";
 
+import { useDocs } from "../api/artifacts";
 import { send, useChannels } from "../api/channels";
 import { api, ApiError, useLive } from "../api/client";
 import { MAIN } from "../api/contract";
@@ -27,7 +28,7 @@ import { Label } from "../components/ui/label";
 import { toast } from "../components/ui/toast";
 import { fill, say, useT } from "../i18n";
 import { when } from "../lib/format";
-import { aboutOf, titleOf, waits } from "../lib/tasks";
+import { aboutOf, onIt, titleOf, waits } from "../lib/tasks";
 import { cn } from "../lib/utils";
 import { useUi } from "../store/ui";
 import { useAct } from "./parts/common";
@@ -98,7 +99,7 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export const headOf = (item: PendingItem) => titleOf(item, say().web.ap);
 
 /** The board with the closed tasks too (Resueltas). */
-const TASKS = "/api/tasks?all=1";
+export const TASKS = "/api/tasks?all=1";
 
 function useRefresh() {
   const { mutate } = useSWRConfig();
@@ -448,15 +449,59 @@ function Question({ task, ask }: { task: Task; ask: NonNullable<Task["ask"]> }) 
   );
 }
 
+/** The steps of a task that is done apart, and what the look at its result said. */
+function Work({ work }: { work: NonNullable<Task["work"]> }) {
+  const w = useT().web.ap;
+  const Mark = { done: Check, now: CircleDot, next: Circle };
+  const said = (title: string, lines: string[]) =>
+    lines.length > 0 && (
+      <div className="text-[13px]">
+        <b className="font-medium">{title}</b>
+        <ul className="ml-4 list-disc text-ink2">
+          {lines.map((l, n) => (
+            <li key={n} className="break-words">
+              {l}
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  return (
+    <>
+      {work.steps.length > 0 && (
+        <ul className="flex flex-col gap-1">
+          {work.steps.map((s, n) => {
+            const I = Mark[s.state];
+            return (
+              <li key={n} className={cn("flex items-start gap-2", s.state !== "now" && "text-muted-foreground")}>
+                <I className={cn("mt-[3px] size-3.5 shrink-0", s.state === "now" && "text-seal")} aria-hidden="true" />
+                <span className="min-w-0 break-words">
+                  {s.text}
+                  <span className="sr-only">, {w.stepIs[s.state]}</span>
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {said(w.checked, work.checked)}
+      {said(w.unchecked, work.unchecked)}
+    </>
+  );
+}
+
 function TaskRow({ task, name }: { task: Task; name: (k: string) => string }) {
   const w = useT().web.ap;
   const { busy, run } = useAct();
   const navigate = useNavigate();
   const setChannel = useUi((s) => s.setChannel);
+  const docs = useDocs().data?.docs;
   const refresh = [TASKS];
   const open = task.state !== "cerrada";
   const at = (verb: string) => `/api/tasks/${encodeURIComponent(task.id)}/${verb}`;
-  const sub = [task.due_ms ? fill(w.due, { time: when(task.due_ms) }) : w.states[task.state], task.channel && name(task.channel)]
+  const on = open && task.work && onIt(task.work, w.work);
+  const is = on || (task.due_ms ? fill(w.due, { time: when(task.due_ms) }) : w.states[task.state]);
+  const sub = [is, task.channel && name(task.channel)]
     .filter(Boolean)
     .join(" · ");
   return (
@@ -464,8 +509,9 @@ function TaskRow({ task, name }: { task: Task; name: (k: string) => string }) {
       <div className="flex flex-col gap-3 text-[13.5px]">
         {task.note && <p className="break-words whitespace-pre-wrap text-ink2">{task.note}</p>}
         {task.ask && <Question task={task} ask={task.ask} />}
-        <ul className="flex flex-col gap-0.5 text-[13px]">
-          {task.log.slice(-3).map((e, n) => (
+        {task.work && <Work work={task.work} />}
+        <ul className="flex flex-col gap-0.5 text-[13px] empty:hidden">
+          {(task.work ? [] : task.log.slice(-3)).map((e, n) => (
             <li key={n} className="flex gap-3">
               <span className="w-[58px] shrink-0 text-muted-foreground">{when(e.at_ms)}</span>
               <span className="break-words">{e.text}</span>
@@ -473,11 +519,18 @@ function TaskRow({ task, name }: { task: Task; name: (k: string) => string }) {
           ))}
         </ul>
         <div className="flex flex-wrap gap-2">
+          {task.work && (
+            <button type="button" className={btn()} onClick={() => void navigate(`/approvals/${encodeURIComponent(task.id)}`)}>
+              {w.seeWork}
+            </button>
+          )}
           {task.channel && (
             <button
               type="button"
               className={btn()}
               onClick={() => {
+                const doc = docs?.find((x) => x.talk === task.channel);
+                if (doc) return void navigate(`/artifacts/${encodeURIComponent(doc.id)}`);
                 setChannel(task.channel);
                 void navigate("/");
               }}
@@ -606,6 +659,7 @@ export function Approvals() {
   const pending = useLive("/api/pending", PendingSchema);
   const board = useLive(TASKS, TasksSchema);
   const channels = useChannels().data?.channels;
+  const docs = useDocs().data?.docs;
   const [only, setOnly] = useState<string | null>(null);
   const [asking, setAsking] = useState<PendingItem[] | null>(null);
   const error = pending.error ?? board.error;
@@ -620,19 +674,20 @@ export function Approvals() {
       </>
     );
 
-  const name = (k: string) => channels?.find((c) => c.key === k)?.name ?? k;
-  const items = p.items.filter((i) => !only || i.channel === only);
-  const ids = p.items.map((i) => i.id);
+  const name = (k: string) => channels?.find((c) => c.key === k)?.name ?? docs?.find((x) => x.talk === k)?.title ?? k;
+  // What a task done apart waits on goes with the channel that asked for it.
+  const from = (i: PendingItem) => tasks.find((x) => x.work?.key === i.channel)?.channel ?? i.channel;
+  const items = p.items.filter((i) => !only || from(i) === only);
   const shown = tasks.filter((x) => !only || x.channel === only);
   const of = (...s: Task["state"][]) => shown.filter((x) => s.includes(x.state));
-  const ready = shown.filter((x) => waits(x, ids));
-  // A ready task whose approval is in the list above goes with the work in hand, not counted twice.
-  const running = [...of("trabajando", "siguiente"), ...of("listo_para_ti").filter((x) => !waits(x, ids))];
+  const ready = shown.filter(waits);
+  // A task that waits for the yes to something of its own goes with the work in hand, in its place.
+  const running = of("trabajando", "siguiente", "listo_para_ti").filter((x) => !waits(x));
   const askable = items.filter((i) => !i.secret);
   const waiting = items.length + ready.length;
   // An idea is of no channel until it is started: they show with every channel's.
   const ideas = only ? [] : (board.data?.suggestions ?? []);
-  const used = [...new Set([...p.items.map((i) => i.channel), ...tasks.map((x) => x.channel)])].filter(
+  const used = [...new Set([...p.items.map(from), ...tasks.map((x) => x.channel)])].filter(
     (k): k is string => !!k,
   );
   // shortcut: the last 10 closed tasks only; a page of its own if people want the whole history.
@@ -683,11 +738,11 @@ export function Approvals() {
         </Fold>
       ))}
       {rows(ready)}
+      {list(w.running, running, w.none.running)}
       {ideas.length > 0 && label(t.web.ideas.title, ideas.length)}
       {ideas.map((x) => (
         <IdeaRow key={x.id} idea={x} />
       ))}
-      {list(w.running, running, w.none.running)}
       {list(w.scheduled, of("detenida"), w.none.scheduled)}
       {p.learned.length > 0 && label(w.learned, p.learned.length)}
       <Learned kinds={p.learned} />

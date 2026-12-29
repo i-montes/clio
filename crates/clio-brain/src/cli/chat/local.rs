@@ -39,8 +39,8 @@ use clio_brain::pi::install;
 use clio_brain::pi::launch::{self, Launch, PiProcess, Provider, SessionTarget, start, valid_id};
 use clio_brain::pi::level::{self, Assessor, run_assessed_with};
 use clio_brain::pi::preprompt::{
-    APPROVALS_ASK, GRANT_ASK, MANAGE_ASK, NEWS_ASK, NOTE_ASK, ONWARD_ASK, ONWARD_REPEATS_ASK,
-    PrePrompt, RESUME_ASK, TASK_MISSING_ASK, WAKE_ASK,
+    APPROVALS_ASK, GRANT_ASK, JOINED_ASK, MANAGE_ASK, NEWS_ASK, NOTE_ASK, ONWARD_ASK,
+    ONWARD_REPEATS_ASK, PrePrompt, RESUME_ASK, TASK_MISSING_ASK, WAKE_ASK,
 };
 use clio_brain::pi::rpc::{Cancel, Event, RunSummary};
 use clio_brain::pi::session::{
@@ -208,9 +208,10 @@ fn goes_on_from(d: &Dirs, target: &Target, previous: Option<&str>) -> Option<Str
 /// A message the page sent again because its turn died before anything came of it (`web/chat.rs`,
 /// `recover`) shows once, where it was answered: in `entries`, a message of the person's with
 /// nothing after it but empty replies before one that says the same, or begins with it (what they
-/// wrote meanwhile goes with it).
+/// wrote meanwhile goes with it). What they wrote while she worked (`joined`) is another message,
+/// whatever it says.
 pub fn drop_given_back(entries: &mut Vec<Value>) {
-    use crate::cli::chat::carry::person_words;
+    use crate::cli::chat::carry::{joined, person_words};
     use crate::cli::tui::chat::content_text;
     let mut waits: Option<(usize, String)> = None;
     let mut twice = Vec::new();
@@ -224,6 +225,7 @@ pub fn drop_given_back(entries: &mut Vec<Value>) {
             Some("user") => {
                 let words = person_words(&text).to_owned();
                 if let Some((at, before)) = waits.take()
+                    && !joined(&text)
                     && let Some(rest) = words.strip_prefix(&before)
                     && (rest.is_empty() || rest.starts_with("\n\n"))
                 {
@@ -331,6 +333,8 @@ pub struct LocalSource {
     web: bool,
     /// A turn Clio begins herself (S-92): `away`, what deletes waits too, its spending told apart.
     initiative: bool,
+    /// A turn of a task's (S-100): its spending told apart.
+    task: bool,
     /// `clio close-session`: it opens a conversation only to save its summary, so it takes no
     /// notices, asks away for nothing and touches no turn mark.
     closing: bool,
@@ -356,6 +360,7 @@ impl LocalSource {
             away: false,
             web: false,
             initiative: false,
+            task: false,
             closing: false,
         }
     }
@@ -398,6 +403,19 @@ impl LocalSource {
     pub fn initiative(self) -> Self {
         let mut s = self.away();
         s.initiative = true;
+        s
+    }
+
+    /// A turn of a task that is done apart (S-100), as whoever asked for it: the person (`ordered`),
+    /// or Clio herself.
+    #[must_use]
+    pub fn task(self, ordered: bool) -> Self {
+        let mut s = if ordered {
+            self.away()
+        } else {
+            self.initiative()
+        };
+        s.task = true;
         s
     }
 
@@ -487,6 +505,8 @@ impl LocalSource {
             "service"
         } else if self.round {
             "round"
+        } else if self.task {
+            "task"
         } else if self.initiative {
             "initiative"
         } else if self.nobody() {
@@ -618,6 +638,18 @@ impl LocalSource {
             };
             first.push(row);
         }
+        // Who writes a document or does a task talks beside it, on the page (S-99, S-100).
+        let root = crate::cli::channels::dir(&self.dirs);
+        let sessions = list_sessions(&crate::cli::pi::paths(&self.dirs).sessions_dir()).sessions;
+        rest.retain(|r| {
+            let run = sessions
+                .iter()
+                .find(|s| s.path.display().to_string() == r.reference);
+            run.is_none_or(|s| {
+                clio_toolhost::channels::get(&root, &self.channel_of(&s.id))
+                    .is_none_or(|c| !c.hidden())
+            })
+        });
         first.extend(rest);
         first
     }
@@ -1430,7 +1462,7 @@ struct ChatSession {
 pub(crate) const STOPPED: &str = "stopped.json";
 
 /// The stop a conversation's last turn left untold, if any.
-fn kept_stop(run_dir: &Path) -> Option<Stop> {
+pub(crate) fn kept_stop(run_dir: &Path) -> Option<Stop> {
     serde_json::from_str(&std::fs::read_to_string(run_dir.join(STOPPED)).ok()?).ok()
 }
 
@@ -3643,6 +3675,18 @@ impl Session for ChatSession {
         })
     }
 
+    fn review_turn(&self, task: &str, ordered: bool) -> bool {
+        self.ordered.store(ordered, Ordering::SeqCst);
+        hold_own(self.host.as_ref(), true, None, || {
+            jev::review_turn(
+                &self.toolhost.socket,
+                &self.pi.session_id,
+                &self.toolhost.said_token,
+                (task, ordered),
+            )
+        })
+    }
+
     fn own_turn_chain(&self, chain: u8) -> bool {
         self.ordered.store(false, Ordering::SeqCst);
         hold_own(self.host.as_ref(), true, Some(chain), || {
@@ -3684,6 +3728,10 @@ impl Session for ChatSession {
 
     fn suspect(&self) -> bool {
         self.mark_file() == Some(true)
+    }
+
+    fn joins(&self) {
+        self.pre.reviewed(JOINED_ASK);
     }
 
     fn steer(&self, text: &str) -> Result<(), PiError> {

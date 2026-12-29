@@ -177,7 +177,7 @@ Ajustes al código real, para la 6b:
   - Las pestañas Chat, Aprobaciones con tareas, y Memoria, que reestiliza la que ya existe.
   - Primero contra un mock del contrato y luego conectada.
   - Pruebas de componentes, si el repo las tiene, y `npm run check` / `build`.
-- **6c, Crear (Rust y TS).**
+- **6c, Crear (Rust y TS).** Hecha de otra forma el 2026-12-26: la pestaña Artefactos, con documentos que se editan y se comentan (S-99).
   - `artifact_write` en el toolhost, con versiones y topes de tamaño; se registra en el guard.
   - Las rutas de artefactos.
   - La pestaña Crear y el visor.

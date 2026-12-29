@@ -299,6 +299,36 @@ fn a_write_needs_origin_json_the_key_and_the_cookie() {
     assert_eq!(stopped(r), Stop::Asked);
 }
 
+// S-101: an image opens with the session's cookie and its id, as an `<img>` asks for it, only in
+// the page itself; nothing else under it does, and a cookie of nobody's opens none.
+#[test]
+fn an_image_opens_with_the_cookie_and_its_id() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    let r = start(&d);
+    let (cookie, csrf) = login(&r);
+    let id = "0123456789abcdef0123456789abcdef";
+    std::fs::create_dir_all(d.data.join("images")).unwrap();
+    std::fs::write(d.data.join("images").join(id), b"\x89PNG\r\n\x1a\nx").unwrap();
+    std::fs::write(d.data.join("images/nota"), "x").unwrap();
+    let path = format!("/api/image/{id}");
+    let got = call(r.port, "GET", &path, &[("Cookie", &cookie)], "");
+    assert_eq!(got.status, 200);
+    assert_eq!(got.header("Content-Type"), Some("image/png"));
+    let kept = got.header("Cache-Control").unwrap();
+    assert!(kept.starts_with("private") && kept.ends_with("immutable"));
+    let from = got.header("Cross-Origin-Resource-Policy");
+    assert_eq!(from, Some("same-origin"));
+    assert_eq!(get(&r, &path, "", &csrf).status, 401);
+    assert_eq!(get(&r, &path, "clio_web=00", &csrf).status, 401);
+    let evil = [("Host", "evil.example"), ("Cookie", cookie.as_str())];
+    assert_eq!(call(r.port, "GET", &path, &evil, "").status, 403);
+    for not in ["nota", "", "..%2Fsuggestions.json", &id[1..]] {
+        let path = format!("/api/image/{not}");
+        assert_eq!(get(&r, &path, &cookie, &csrf).status, 404, "{not}");
+    }
+}
+
 // The code works once and for its time; a wrong one before that is only refused.
 #[test]
 fn the_code_works_once_and_expires() {

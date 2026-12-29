@@ -1,5 +1,6 @@
 import {
   ChevronDown,
+  FileText,
   ListChecks,
   type LucideIcon,
   MessageCircle,
@@ -21,13 +22,14 @@ import { ChannelIcon, colorOf } from "./channel-style";
 import { press } from "./design";
 import { barRow, Drawer } from "./drawer";
 
-type Key = "chat" | "approvals" | "parts" | "memory" | "usage" | "settings";
+type Key = "chat" | "approvals" | "artifacts" | "parts" | "memory" | "usage" | "settings";
 
 /** The page's places, in order. The bar at the left has them all, the chat as its channels and
- * Ajustes at its foot; the phone's tab bar has room for five: Gastos is in the drawer. */
+ * Ajustes at its foot; the phone's tab bar has room for five: Herramientas and Gastos are in the drawer. */
 const tabs: { to: string; key: Key; icon: LucideIcon }[] = [
   { to: "/", key: "chat", icon: MessageCircle },
   { to: "/approvals", key: "approvals", icon: ListChecks },
+  { to: "/artifacts", key: "artifacts", icon: FileText },
   { to: "/parts", key: "parts", icon: Wrench },
   { to: "/memory", key: "memory", icon: Network },
   { to: "/usage", key: "usage", icon: Wallet },
@@ -70,7 +72,7 @@ export function Frame() {
   const here = channels?.find((c) => c.key === channel);
   const unread = channels?.some((c) => c.key !== channel && !c.archived && c.unread);
   return (
-    <div className="flex h-svh overflow-hidden bg-background">
+    <div className="flex h-svh overflow-hidden bg-background print:block print:h-auto print:overflow-visible">
       <Drawer open={drawer} onClose={() => setDrawer(false)}>
         {tabs.slice(1, -1).map(({ to, key, icon: Icon }) => (
           <NavLink key={to} to={to} onClick={() => setDrawer(false)} className={({ isActive }) => barRow(isActive)}>
@@ -85,7 +87,7 @@ export function Frame() {
         ))}
       </Drawer>
       <div className="relative min-w-0 flex-1">
-        <header className="pointer-events-none absolute inset-x-0 top-2 z-20 grid h-[52px] grid-cols-[1fr_auto_1fr] items-center px-2.5 md:top-0 md:flex md:px-4">
+        <header className="print:hidden pointer-events-none absolute inset-x-0 top-2 z-20 grid h-[52px] grid-cols-[1fr_auto_1fr] items-center px-2.5 md:top-0 md:flex md:px-4">
           <button
             type="button"
             aria-label={t.nav}
@@ -142,11 +144,11 @@ export function Frame() {
             )}
           </div>
         </header>
-        <main className="absolute inset-0">
+        <main className="absolute inset-0 print:static">
           <Outlet />
         </main>
-        <nav className="glass absolute inset-x-3 bottom-3.5 z-20 mx-auto flex md:hidden h-[58px] max-w-xl gap-1 rounded-[30px] p-[5px]">
-          {tabs.filter((x) => x.key !== "usage").map(({ to, key, icon: Icon }) => (
+        <nav className="print:hidden glass absolute inset-x-3 bottom-3.5 z-20 mx-auto flex md:hidden h-[58px] max-w-xl gap-1 rounded-[30px] p-[5px]">
+          {tabs.filter((x) => x.key !== "usage" && x.key !== "parts").map(({ to, key, icon: Icon }) => (
             <NavLink
               key={to}
               to={to}

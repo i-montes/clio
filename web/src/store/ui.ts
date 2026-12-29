@@ -5,6 +5,8 @@ import type { Draft } from "../lib/chat";
 
 export type Theme = "system" | "light" | "dark";
 export type Lang = "es" | "en";
+/** How a document is open: written on, written on as suggestions, or only read. */
+export type DocMode = "edit" | "suggest" | "view";
 
 type Ui = {
   theme: Theme;
@@ -15,6 +17,9 @@ type Ui = {
   /** This browser was offered Clio's notifications, and the person chose. */
   pushAsked: boolean;
   setPushAsked: () => void;
+  /** The one the person chose on this device. */
+  docMode: DocMode | null;
+  setDocMode: (m: DocMode) => void;
   setTheme: (t: Theme) => void;
   setLang: (l: Lang) => void;
 };
@@ -32,6 +37,8 @@ export const useUi = create<Ui>()(
       setChannel: (channel) => set({ channel }),
       pushAsked: false,
       setPushAsked: () => set({ pushAsked: true }),
+      docMode: null,
+      setDocMode: (docMode) => set({ docMode }),
       setTheme: (theme) => set({ theme }),
       setLang: (lang) => set({ lang }),
     }),

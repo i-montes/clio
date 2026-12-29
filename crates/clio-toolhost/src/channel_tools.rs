@@ -23,6 +23,23 @@ pub trait ChannelPort: Send + Sync {
     fn head(&self, key: &str) -> Option<String>;
     /// The last `turns` turns of channel `key`, the person's and Clio's text only, oldest first.
     fn read(&self, key: &str, turns: usize) -> Result<Vec<String>, String>;
+    /// Whether the page is up: it is what starts the turns of a document's author (S-99) and of who
+    /// does a task (S-100).
+    fn page_up(&self) -> bool {
+        false
+    }
+    /// Hands `brief`, Clio's own words in channel `from`, to the author of a document or to who does
+    /// a task, in its channel `key`; `more`: it goes on with work already begun there.
+    fn hand(&self, _key: &str, _from: &str, _brief: &str, _more: bool) -> Result<(), String> {
+        Err(NO_PORT.into())
+    }
+    /// The person's own messages in channel `key`, whole, oldest first: the last `n`, or (`None`)
+    /// those Clio has not answered yet, which are this turn's.
+    fn words(&self, _key: &str, _n: Option<usize>) -> Result<Vec<String>, String> {
+        Err(NO_PORT.into())
+    }
+    /// The work of hidden channel `key` stops now, and what waits there goes.
+    fn halt(&self, _key: &str) {}
 }
 
 /// What a tool host's channel tools need: its own channel, and the person's `clio`.
@@ -235,6 +252,14 @@ impl ToolHost {
                 if c.key == MAIN {
                     return no("channels/send", "this is principal: answer here");
                 }
+                if let Some(id) = &c.doc {
+                    let why = format!("that is a document's author: doc_start with id {id}");
+                    return no("channels/send", &why);
+                }
+                if let Some(id) = &c.task {
+                    let why = format!("that is where a task is done: task_start with id {id}");
+                    return no("channels/send", &why);
+                }
                 if c.archived {
                     return no(
                         "channels/send",
@@ -301,7 +326,7 @@ impl ToolHost {
 
     /// The texts a channel keeps: the vault's cleaner first (what it would change is not kept,
     /// and a vault that cannot answer lets nothing through); after outside text, the judge.
-    fn channel_texts(
+    pub(crate) fn channel_texts(
         &self,
         req: &Request,
         h: &crate::host::Host,

@@ -314,6 +314,16 @@ export const TasksSchema = z.object({
         .nullish(),
       updated_ms: Ms,
       log: z.array(z.object({ at_ms: Ms, text: z.string() })),
+      /** Done apart (S-100): its own conversation (`key`), its steps, and what the look at its result said. */
+      work: z
+        .object({
+          key: z.string(),
+          phase: z.enum(["queued", "working", "reviewing", "over"]),
+          steps: z.array(z.object({ text: z.string(), state: z.enum(["done", "now", "next"]) })),
+          checked: z.array(z.string()),
+          unchecked: z.array(z.string()),
+        })
+        .nullish(),
     }),
   ),
   /** Clio's ideas (S-85): the open ones, and those the person started (`on`) until they are done. */

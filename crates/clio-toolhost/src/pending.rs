@@ -159,7 +159,7 @@ pub fn approve_block(
         }
     }
     // Claimed before it is written: a second approval, even from another process, finds it.
-    claim(state, id).map_err(|_| format!("{id} was already answered"))?;
+    let _taken = claim(state, id).map_err(|_| format!("{id} was already answered"))?;
     let judging = Judging {
         tainted: false,
         session: p.session.clone(),
@@ -654,7 +654,7 @@ fn approve_made(
             "{id} changed after it was set aside: nothing was registered"
         ));
     }
-    claim(state, id).map_err(|_| format!("{id} was already answered"))?;
+    let _taken = claim(state, id).map_err(|_| format!("{id} was already answered"))?;
     let done = register(&p).inspect_err(|_| {
         let _ = fs::remove_file(dir(state).join(format!("{id}.ran")));
     })?;
@@ -704,7 +704,7 @@ pub fn answer_secret(
             "{id} changed after it was asked: nothing was stored"
         ));
     }
-    claim(state, id).map_err(|_| format!("{id} was already answered"))?;
+    let _taken = claim(state, id).map_err(|_| format!("{id} was already answered"))?;
     if let Err(e) = store(&p) {
         let _ = fs::remove_file(dir(state).join(format!("{id}.ran")));
         return Err(e);
@@ -827,26 +827,37 @@ pub fn judged_text(p: &Pending) -> String {
     text
 }
 
-/// `p` was taken for an answer that never wrote what came of it (Clio ended while it ran): it may
-/// have run in part, so it is not waiting any more and is never offered again.
-pub fn interrupted(state: &Path, p: &Pending) -> bool {
+/// `p` was taken for an answer: it runs now, or was cut while it did (`interrupted`). Either way it
+/// does not wait any more, and is never offered again.
+pub fn taken(state: &Path, p: &Pending) -> bool {
     p.state == State::Waiting && dir(state).join(format!("{}.ran", p.id)).exists()
 }
 
+/// `p` was taken for an answer that never wrote what came of it, and nobody is on it now (Clio ended
+/// while it ran): it may have run in part.
+pub fn interrupted(state: &Path, p: &Pending) -> bool {
+    p.state == State::Waiting
+        && fs::File::open(dir(state).join(format!("{}.ran", p.id)))
+            .is_ok_and(|f| crate::locks::try_lock(&f, true, crate::locks::INSTANT))
+}
+
 /// Takes `id` for one answer: an approval and a rejection racing each other, even from two
-/// processes, cannot both have it.
-fn claim(state: &Path, id: &str) -> std::io::Result<()> {
-    mark(state, id, "ran")
+/// processes, cannot both have it. Its lock is held while what comes back is: the system lets it go
+/// if the process dies (`interrupted`).
+fn claim(state: &Path, id: &str) -> std::io::Result<fs::File> {
+    let f = mark(state, id, "ran")?;
+    // Free but for whoever looks at it this instant; without it, it is only said to be cut.
+    crate::locks::try_lock(&f, false, std::time::Duration::from_secs(1));
+    Ok(f)
 }
 
 /// Makes `<id>.<what>`, which only one of all who try can.
-fn mark(state: &Path, id: &str, what: &str) -> std::io::Result<()> {
+fn mark(state: &Path, id: &str, what: &str) -> std::io::Result<fs::File> {
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(dir(state).join(format!("{id}.{what}")))
-        .map(drop)
 }
 
 /// The items past their time at `now_ms` nobody has told the person of yet, now `Expired`: each is
@@ -857,7 +868,7 @@ pub fn take_expired(state: &Path, now_ms: i64) -> Vec<Pending> {
         .into_iter()
         .filter_map(|mut p| {
             if p.state == State::Waiting && now_ms >= p.expires_ms {
-                claim(state, &p.id).ok()?;
+                let _taken = claim(state, &p.id).ok()?;
                 p.state = State::Expired;
                 if let Err(e) = save(state, &p) {
                     // Not left as one an answer took and never finished (`interrupted`).
@@ -948,15 +959,26 @@ fn save(state: &Path, p: &Pending) -> Result<(), String> {
         State::Stored => Some(true),
         State::Rejected | State::Expired => Some(false),
     };
-    crate::tasks::pending_saved(
-        &crate::tasks::beside(state),
-        &p.id,
-        &p.run,
-        &p.tool,
-        answer,
-        now_ms(),
-    );
+    let root = crate::tasks::beside(state);
+    crate::tasks::pending_saved(&root, &p.id, &p.run, &p.tool, answer, now_ms());
     Ok(())
+}
+
+/// What was cut while it ran (`interrupted`), or is no longer kept (`list` drops the old ones), is
+/// over for its task, which nobody would let go on otherwise.
+pub fn free_tasks(state: &Path) {
+    let root = crate::tasks::beside(state);
+    for t in crate::tasks::list(&root) {
+        if t.state == crate::tasks::TaskState::Cerrada {
+            continue;
+        }
+        for id in &t.pending {
+            let gone = file(state, id).is_ok_and(|f| matches!(f.try_exists(), Ok(false)));
+            if gone || load(state, id).is_ok_and(|p| interrupted(state, &p)) {
+                crate::tasks::pending_saved(&root, id, "", "", Some(false), now_ms());
+            }
+        }
+    }
 }
 
 fn load(state: &Path, id: &str) -> Result<Pending, String> {
@@ -1037,7 +1059,7 @@ pub fn reject(state: &Path, id: &str) -> Result<Pending, String> {
     if p.state != State::Waiting {
         return Err(not_waiting(&p));
     }
-    claim(state, id).map_err(|_| format!("{id} was already answered"))?;
+    let _taken = claim(state, id).map_err(|_| format!("{id} was already answered"))?;
     p.state = State::Rejected;
     save(state, &p)?;
     // S-95: a no takes back what the yeses to its kinds taught.
@@ -1825,7 +1847,7 @@ impl ToolHost {
         }
         // An MCP call: the exact server, tool and arguments shown, through the session's client.
         if p.tool == "mcp_call" {
-            claim(state, id).map_err(|_| format!("{id} already ran"))?;
+            let _taken = claim(state, id).map_err(|_| format!("{id} already ran"))?;
             // One that cannot run is closed, its claim kept: the same call again is a new item.
             let (ran, exit_code, outcome) = match self.mcp_approved(&p.args, granted.is_none()) {
                 Ok((ok, raw)) => (
@@ -1898,7 +1920,7 @@ impl ToolHost {
             ));
         }
         // Claimed before it runs: a second approval, even from another process, finds it.
-        claim(state, id).map_err(|_| format!("{id} already ran"))?;
+        let _taken = claim(state, id).map_err(|_| format!("{id} already ran"))?;
         // Under a window, as the call it answers: its result is judged when the guard filters it.
         let (rid, call_id, args) = call.map_or_else(
             || (id.to_owned(), "approve".to_owned(), run_args(&p)),

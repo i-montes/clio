@@ -41,6 +41,7 @@ pub mod skills;
 pub mod sleep;
 pub mod ssh;
 pub mod suggestions;
+mod task_work;
 pub mod tasks;
 pub mod timer;
 pub mod tui;

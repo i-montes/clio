@@ -7,7 +7,8 @@
 //!   gone, not a host-mode one, flagged, unjudged or late, or one a limit stopped. Each reason is
 //!   told once per conversation.
 //! - **One at a time**: `<data>/away/away.lock` for the machine, and the conversation's own
-//!   `session.lock` (a chat that holds it is the one that goes on).
+//!   `session.lock` (a chat that holds it is the one that goes on). A document's author (S-99) has a
+//!   lane of its own (`lane`): it works beside the rest, `MAX_AUTHORS` at once.
 //! - **What it may do**: its tool host is `--away`: what `away.keeps` names waits for the person,
 //!   bypass or not. Outside text it carries is judged strictly before any turn.
 //! - **The person always gets in**: `<run>/person.wants` (the chat) or `<run>/away.stop`
@@ -31,13 +32,14 @@ use std::fs;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use clio_brain::control::Stop;
 use clio_brain::pi::launch::valid_id;
 use clio_brain::pi::preprompt::{
-    IDEA_AGAIN_ASK, IDEA_ASK, NEWS_ASK, NOTE_ASK, RESUME_ASK, WAKE_ASK, is_nothing, is_reaction,
+    DOC_ASK, IDEA_AGAIN_ASK, IDEA_ASK, NEWS_ASK, NOTE_ASK, RESUME_ASK, WAKE_ASK, WORK_MORE_ASK,
+    is_nothing, is_reaction,
 };
 use clio_brain::pi::rpc::{Cancel, ContextUsage, Event, RunSummary};
 use clio_toolhost::grant;
@@ -64,8 +66,11 @@ const GRACE: Duration = Duration::from_secs(20);
 const LOOK: Duration = Duration::from_secs(1);
 /// The first line of Clio's last message in a notice, at most.
 const FIRST_MAX: usize = 120;
+/// The one of `lane` is `running.<lane>.json`, and `away.<lane>.lock`.
 const RUNNING: &str = "running.json";
 const MACHINE_LOCK: &str = "away.lock";
+/// Authors of documents at work at once.
+pub(crate) const MAX_AUTHORS: usize = 3;
 const EXPIRED_LOCK: &str = "expired.lock";
 const OFF: &str = "off";
 const LOG: &str = "log.json";
@@ -214,10 +219,44 @@ struct Running {
 /// The run working now: `running.json`, if the process that wrote it is still alive (one that a
 /// crash or `RuntimeMaxSec` ended leaves it behind).
 fn working(root: &Path) -> Option<Running> {
-    fs::read_to_string(root.join(RUNNING))
+    read_running(&root.join(RUNNING))
+}
+
+fn read_running(p: &Path) -> Option<Running> {
+    fs::read_to_string(p)
         .ok()
         .and_then(|t| serde_json::from_str::<Running>(&t).ok())
         .filter(|r| turn_mark::pid_start(r.pid) == Some(r.pid_start))
+}
+
+/// `file` of lane `lane` (`None`: the one of all the rest).
+fn lane_file(file: &str, lane: Option<&str>) -> String {
+    match (file.split_once('.'), lane) {
+        (Some((name, ext)), Some(l)) => format!("{name}.{l}.{ext}"),
+        _ => file.to_owned(),
+    }
+}
+
+/// The lane channel `key`'s turns run in: a document's author and who does a task have their own
+/// (`None`: the one of all the rest).
+fn lane<'a>(d: &Dirs, key: &'a str) -> Option<&'a str> {
+    super::channels::is_hidden(d, key).then_some(key)
+}
+
+/// Who works beside the chats now.
+fn authors(root: &Path) -> Vec<Running> {
+    let mine = |n: &str| n.starts_with("running.") && n.ends_with(".json") && n != RUNNING;
+    (fs::read_dir(root).into_iter().flatten().flatten())
+        .filter(|e| e.file_name().to_str().is_some_and(mine))
+        .filter_map(|e| read_running(&e.path()))
+        .collect()
+}
+
+/// The channels of who works beside the chats now.
+pub(crate) fn authors_now(d: &Dirs) -> Vec<String> {
+    (authors(&root(d)).iter())
+        .map(|r| key_of(d, &r.run))
+        .collect()
 }
 
 /// What a run is decided with (the tests give their own).
@@ -246,12 +285,32 @@ struct Ctx<'a> {
     /// The page's turn: keeps that its words go to the model now, right before they do; whether
     /// they may.
     sending: Option<&'a dyn Fn() -> bool>,
-    /// The page's turn starts from the person's yes alone (`web::chat::Taken::after_yes`, S-94): it
-    /// goes on with what they asked for, and it is Clio's own, so what it sends or spends waits.
-    after_yes: bool,
-    /// The page's turn is for an idea of Clio's the person started (`web::chat::begin_idea`, S-85):
-    /// its text is hers, so it goes as outside text, judged, in a turn of her own.
-    idea: bool,
+    /// The page's turn is Clio's own and goes on with what the person asked for, so what it sends or
+    /// spends waits: it starts from their yes alone (`web::chat::Taken::after_yes`, S-94), or it is of
+    /// a task they asked for (S-100).
+    ordered: bool,
+    /// The page's turn is for an idea of Clio's the person started (`web::chat::begin_idea`, S-85), or
+    /// for what another conversation of hers asks of this one (S-99, S-100): its text is hers, so it
+    /// goes as outside text, judged, in a turn of her own. So is one with no words in a task she began
+    /// by herself: what the person answered there orders nothing more (S-100).
+    hers: bool,
+    /// The page's turn looks at the result of this task (S-100).
+    review: Option<&'a str>,
+    /// The page's turn of the person's: what they write in the channel while it works. Of who does a
+    /// task, what is asked of it too.
+    more: Option<Meanwhile<'a>>,
+}
+
+/// What the person writes on the page while its turn works on their words: the turn is cut for it at
+/// the first safe point (no tool running, her answer not written yet) and goes on with it.
+#[derive(Clone, Copy)]
+struct Meanwhile<'a> {
+    /// Whether something waits.
+    waits: &'a (dyn Fn() -> bool + Sync),
+    /// Its words, taken for this turn.
+    take: &'a dyn Fn() -> Option<String>,
+    /// What Clio asks meanwhile of who does the task (S-100), taken: her words, for the judge to read.
+    brief: &'a dyn Fn() -> Option<String>,
 }
 
 /// What the page's turn does at each turn's end (`Ctx::turned`).
@@ -393,6 +452,9 @@ const READ_FLAGGED: &str = "the judge flagged what she read";
 const READ_UNREAD: &str = "the judge did not answer for what she read";
 /// The time of a run of hers was up, and which.
 const TIME_UP: &str = "her time was up";
+/// A cap of the turn's, and which; the turns a run may go on by itself.
+const CAPPED: &str = "a limit cut her turn";
+const TOO_MANY: &str = "she went on by herself";
 /// Her process was told to leave.
 const SIGNAL: &str = "a signal ended her (the machine or the person)";
 /// Pi or its model failed in the middle of a turn, and how.
@@ -408,9 +470,14 @@ pub(crate) fn hers(reason: &str) -> bool {
         .any(|r| reason.starts_with(r))
 }
 
+/// Whether a limit of the run's is what ended it: its time, its turns, or one the person set.
+pub(crate) fn limited(reason: &str) -> bool {
+    reason.starts_with(TIME_UP) || reason.starts_with(CAPPED) || reason.starts_with(TOO_MANY)
+}
+
 /// Whether the person is who stopped it: from the page, with `clio away stop`, or in the terminal
 /// (`you_stopped`).
-fn by_person(reason: &str) -> bool {
+pub(crate) fn by_person(reason: &str) -> bool {
     ["you stopped", "detuviste"]
         .iter()
         .any(|w| reason.starts_with(w))
@@ -601,7 +668,10 @@ pub fn stopped_for_you(why: &str) -> String {
 
 /// The `why` of the away run working in conversation `run` now, if one is.
 pub fn working_in(d: &Dirs, run: &str) -> Option<String> {
-    working(&root(d)).filter(|r| r.run == run).map(|r| r.why)
+    let its = |r: &Running| r.run == run;
+    (working(&root(d)).filter(its))
+        .or_else(|| authors(&root(d)).into_iter().find(its))
+        .map(|r| r.why)
 }
 
 /// The away run working now, as (why, started at ms): what the panel shows. Not a run whose
@@ -612,12 +682,14 @@ pub fn working_now(d: &Dirs) -> Option<(String, i64)> {
 
 /// Whether an away run works in the conversation whose Pi file is `reference` now.
 pub fn working_on_file(d: &Dirs, reference: &str) -> bool {
-    working(&root(d)).is_some_and(|r| {
-        clio_brain::pi::sessions::list_sessions(&super::pi::paths(d).sessions_dir())
+    let on: Vec<Running> = (working(&root(d)).into_iter())
+        .chain(authors(&root(d)))
+        .collect();
+    !on.is_empty()
+        && clio_brain::pi::sessions::list_sessions(&super::pi::paths(d).sessions_dir())
             .sessions
             .iter()
-            .any(|s| s.id == r.run && s.path.display().to_string() == reference)
-    })
+            .any(|s| on.iter().any(|r| r.run == s.id) && s.path.display().to_string() == reference)
 }
 
 /// The person's chat wants conversation `run_dir`: the away run in it ends its turn (or is cut
@@ -683,7 +755,10 @@ fn place_name(d: &Dirs, key: &str) -> String {
     clio_toolhost::channels::get(&super::channels::dir(d), key)
         .filter(|c| c.key != clio_toolhost::channels::MAIN)
         .map_or_else(String::new, |c| {
-            clio_brain::pi::round::cap(&sanitize::line(&c.name), 40)
+            let name = (super::channels::doc_of(d, key).map(|doc| doc.title))
+                .or_else(|| super::task_work::task_of(d, key).map(|t| t.title))
+                .unwrap_or(c.name);
+            clio_brain::pi::round::cap(&sanitize::line(&name), 40)
         })
 }
 
@@ -818,6 +893,11 @@ fn notify(d: &Dirs, key: &str, prog: Option<&Path>, words: &str) {
     }
 }
 
+/// Tells the person `words` about channel `key`, said by Clio's own code (S-100).
+pub(crate) fn tell(d: &Dirs, key: &str, words: &str) {
+    notify(d, key, notifier().as_deref(), words);
+}
+
 /// Says once, in the channel each came from, what waited past its time with no answer (A5): one
 /// line a channel in its chat, and in the terminal's next one for who writes there. `run-due` and the
 /// page both look; each item is one of theirs alone (`take_expired`).
@@ -920,14 +1000,16 @@ pub fn run(
             turned: None,
             acted: None,
             sending: None,
-            after_yes: false,
-            idea: false,
+            ordered: false,
+            hers: false,
+            review: None,
+            more: None,
         },
     )
 }
 
 /// Leaves in `running.json` that this process works in conversation `run`.
-fn works(root: &Path, run: &str, why: &AwayWhy, at_ms: i64) -> Res<()> {
+fn works(root: &Path, lane: Option<&str>, run: &str, why: &AwayWhy, at_ms: i64) -> Res<()> {
     let pid = std::process::id();
     let running = Running {
         run: run.to_owned(),
@@ -937,15 +1019,15 @@ fn works(root: &Path, run: &str, why: &AwayWhy, at_ms: i64) -> Res<()> {
         started_ms: at_ms,
     };
     write_private(
-        &root.join(RUNNING),
+        &root.join(lane_file(RUNNING, lane)),
         &serde_json::to_vec(&running).map_err(|e| e.to_string())?,
     )
 }
 
 /// Takes away `running.json` and what was asked of the run in `dir`.
-fn clean(root: &Path, dir: &Path) {
+fn clean(root: &Path, lane: Option<&str>, dir: &Path) {
     for f in [
-        root.join(RUNNING),
+        root.join(lane_file(RUNNING, lane)),
         dir.join(PERSON_WANTS),
         dir.join(AWAY_STOP),
         dir.join(CUT),
@@ -967,7 +1049,9 @@ fn run_with(
     }
     let root = root(d);
     mkdir_private(&root)?;
-    let Some(_machine) = try_lock(&root.join(MACHINE_LOCK))? else {
+    let key = key_of(d, run);
+    let lane = lane(d, &key);
+    let Some(_machine) = try_lock(&root.join(lane_file(MACHINE_LOCK, lane)))? else {
         return Ok(Outcome::Busy);
     };
     let dir = d.runs.join(run);
@@ -976,13 +1060,17 @@ fn run_with(
     if !free {
         return Ok(Outcome::Busy);
     }
-    let clean = || clean(&root, &dir);
+    let clean = || clean(&root, lane, &dir);
     // What a run that a crash or `RuntimeMaxSec` ended left behind asks nothing of this one.
     clean();
     doors::sweep(d, c.notify.as_deref());
     let (at_ms, began) = (now_ms(), Instant::now());
-    works(&root, run, why, at_ms)?;
-    let key = key_of(d, run);
+    works(&root, lane, run, why, at_ms)?;
+    // Who does a task (S-100): what it came to is told by who asked for it.
+    let does = super::task_work::task_of(d, &key).is_some();
+    if does {
+        super::task_work::begins(d, &key);
+    }
     let read = super::web::chat::is_read(d, &key);
     let s = match (c.open)() {
         Ok(s) => s,
@@ -1038,10 +1126,11 @@ fn run_with(
     // Clio's own, and goes on with what they asked for (`ordered_turn`, S-94); one for an idea is
     // her own and no more: they asked for it by its title.
     let web = *why == AwayWhy::Web;
-    if web && !c.after_yes && !c.idea {
+    if web && !c.ordered && !c.hers {
         s.own_turn(false);
     } else if !(match c.chain {
-        _ if c.after_yes => s.ordered_turn(),
+        _ if c.review.is_some() => s.review_turn(c.review.unwrap_or_default(), c.ordered),
+        _ if c.ordered => s.ordered_turn(),
         None if data.is_none() => onward::own_resume(&*s, &dir),
         chain => onward::own_turn(&*s, chain),
     }) {
@@ -1058,8 +1147,9 @@ fn run_with(
     // not change; the tool host not marking it, or the judge not answering (`JUDGE_SILENT`), says
     // nothing of it.
     let starts = match data {
-        // The person's own words: her message, never outside text to judge.
-        Some(_) if web && !c.idea => Ok(()),
+        // The person's own words: her message, never outside text to judge. With none, there is
+        // nothing to.
+        Some(t) if web && (!c.hers || t.is_empty()) => Ok(()),
         Some(data) => s
             .judged(data, ask)
             .map(|shown| s.queue_judged(&shown, ask))
@@ -1078,8 +1168,8 @@ fn run_with(
         // What it carried was not let through: it will not be, however often it is tried.
         return Ok(if judged { Outcome::Withheld(reason) } else { o });
     }
-    let words = data.filter(|_| web && !c.idea).unwrap_or("");
-    let (outcome, turns, last) = go(d, run, &*s, c, began, words, why);
+    let words = data.filter(|_| web && !c.hers).unwrap_or("");
+    let (outcome, turns, last, joined) = go(d, run, &*s, c, began, words, why);
     // Its first turn failed before any prompt, or its model before it did anything: nothing ran, so
     // nothing of it is settled as run.
     if let Outcome::NotRun(reason) = &outcome {
@@ -1091,7 +1181,9 @@ fn run_with(
     let _ = with_json::<BTreeMap<String, String>, _>(&root, BLOCKED, |b| b.remove(run));
     let waits = s.waiting();
     let waiting = waits.len();
-    let theirs = c.idea || !words.trim().is_empty();
+    // Of a task's nothing is asked by the person here: it may end with `nothing` for them.
+    let apart = (does || c.review.is_some()) && !joined && words.trim().is_empty();
+    let theirs = !apart && c.hers || joined || !words.trim().is_empty();
     let outcome = match outcome {
         Outcome::Done if waiting > 0 => Outcome::Left(waiting),
         Outcome::Done if theirs && last.trim().is_empty() => Outcome::Failed(NO_WORDS.into()),
@@ -1117,7 +1209,7 @@ fn run_with(
     let told = notified(d, run, at_ms);
     // Her turn had nothing for the person: no word of it, no notice, and the channel is as read as it
     // was. What failed, what she notified and what waits for them since are told all the same.
-    let nothing = !web && is_nothing(&last);
+    let nothing = (!web || c.review.is_some()) && is_nothing(&last);
     let quiet = nothing
         && matches!(outcome, Outcome::Done | Outcome::Left(_))
         && told.is_empty()
@@ -1147,7 +1239,10 @@ fn run_with(
     // may also go again in a new session: `web` says what came of it.
     let again =
         turns == 0 || web && matches!(&outcome, Outcome::Failed(e) if super::chat::local::stuck(e));
+    // Who does a task tells the person only what waits for their yes; one that was cut goes on.
+    let kept = apart && (outcome.unfinished() || does && kinds.is_empty());
     if !again
+        && !kept
         && let Some(t) = turn_notice(
             &place_name(d, &key),
             (why, theirs),
@@ -1161,13 +1256,17 @@ fn run_with(
     }
     // The page's own turns, and those Clio begins, end with their events (`chat::ended`).
     if turns > 0
+        && !does
         && outcome.unfinished()
         && matches!(why, AwayWhy::Resume | AwayWhy::Wake(_) | AwayWhy::News)
     {
         super::web::chat::note(d, &key, super::web::chat::cut_note());
     }
+    if does && !web {
+        super::task_work::ended(d, &key, &outcome);
+    }
     // The page's turn is on the page: no notice for the next chat.
-    if !web && !quiet {
+    if !web && !quiet && !does {
         push(d, &text);
     }
     clean();
@@ -1198,12 +1297,15 @@ struct Ended {
     ran: Result<RunSummary, String>,
     /// The turn sent anything (an event came): it reached its prompt.
     seen: bool,
+    /// It was cut for what the person wrote meanwhile (`Meanwhile`), and stopped there.
+    joined: bool,
     flagged: bool,
     timed: bool,
 }
 
 /// The turns: the first (with the person's `words`, the page's; empty: Clio's own), then each
-/// the chat's decision lets go on. The outcome, the turns run, and Clio's last words.
+/// the chat's decision lets go on, or the person by writing again on the page (`Meanwhile`). The
+/// outcome, the turns run, Clio's last words, and whether the person wrote again.
 fn go(
     d: &Dirs,
     run: &str,
@@ -1212,7 +1314,7 @@ fn go(
     began: Instant,
     words: &str,
     why: &AwayWhy,
-) -> (Outcome, u8, String) {
+) -> (Outcome, u8, String, bool) {
     let web = *why == AwayWhy::Web;
     let dir = d.runs.join(run);
     let (mut turns, mut last, mut list) = (0u8, String::new(), Vec::new());
@@ -1236,8 +1338,11 @@ fn go(
             Outcome::Stopped(_) if web => unsent(),
             o => o,
         };
-        return (o, 0, last);
+        return (o, 0, last, false);
     }
+    let mut words = words.to_owned();
+    // What they wrote meanwhile: whether any, whether a turn was cut for it, and the turns until then.
+    let (mut joined, mut cut_for_it, mut before) = (false, false, 0u8);
     let signal = || Outcome::Stopped(SIGNAL.into());
     let outcome = loop {
         if c.leaving.load(Ordering::SeqCst) {
@@ -1246,7 +1351,42 @@ fn go(
         if turns == 0 && c.sending.is_some_and(|f| !f()) {
             break Outcome::Busy;
         }
-        turns += 1;
+        if let Some(more) = c.more.and_then(|m| (m.take)()) {
+            // Theirs from here, whoever began it.
+            if words.is_empty() {
+                s.own_turn(false);
+            } else {
+                words.push_str("\n\n");
+            }
+            words.push_str(&more);
+            (joined, before) = (true, turns);
+            if cut_for_it {
+                s.joins();
+            }
+        } else if let Some(more) = (c.more.filter(|_| turns > 0)).and_then(|m| (m.brief)()) {
+            // Of a task's: Clio's own words from where it was asked for, read as those it began with, and
+            // with the leave it began with, if the person wrote there since.
+            let own = || match c.ordered {
+                true => s.ordered_turn(),
+                false => super::tui::onward::own_turn(s, None),
+            };
+            if joined && !own() {
+                break Outcome::Stopped(format!("{BROKE}: the turn was not taken as Clio's own"));
+            }
+            match s.judged(&more, WORK_MORE_ASK) {
+                Ok(shown) => s.queue_judged(&shown, WORK_MORE_ASK),
+                Err(e) if transient(&e) => {
+                    break Outcome::Stopped(format!("{BROKE}: {e}"));
+                }
+                Err(e) => break Outcome::Withheld(format!("{NOT_CLEAN}: {e}")),
+            }
+            before = turns;
+        } else if cut_for_it {
+            // Not to be read now: it waits for a turn of its own.
+            break Outcome::Stopped("what you wrote meanwhile could not be read".into());
+        }
+        cut_for_it = false;
+        turns = turns.saturating_add(1);
         let t = turn(
             d,
             run,
@@ -1254,14 +1394,17 @@ fn go(
             c,
             began,
             &mut list,
-            if turns == 1 { words } else { "" },
+            &std::mem::take(&mut words),
             web,
         );
         if let Some(f) = c.turned {
             f(s);
         }
-        // `nothing` after words of hers takes none of them back.
-        if let Ok(sum) = &t.ran
+        if t.joined {
+            // What she was writing goes: they have read none of it.
+            last.clear();
+        } else if let Ok(sum) = &t.ran
+            // `nothing` after words of hers takes none of them back.
             && !sum.text.trim().is_empty()
             && (last.is_empty() || !is_nothing(&sum.text))
         {
@@ -1307,6 +1450,10 @@ fn go(
                 ));
             }
         };
+        if t.joined {
+            cut_for_it = true;
+            continue;
+        }
         if sum.text.trim().is_empty() && !sum.errors.is_empty() {
             let e = clio_brain::pi::round::cap(&sum.errors.join("; "), 300);
             let carries = matches!(
@@ -1324,7 +1471,7 @@ fn go(
             };
         }
         if let Some(stop) = sum.stopped.filter(|s| *s != Stop::Repeats) {
-            break Outcome::Stopped(format!("a limit cut her turn: {}", stop.name()));
+            break Outcome::Stopped(format!("{CAPPED}: {}", stop.name()));
         }
         owed |= act(d, s, c.acted.is_some());
         if let Some(f) = c.acted {
@@ -1335,9 +1482,9 @@ fn go(
         if next.is_none() && !owed {
             break Outcome::Done;
         }
-        if turns >= c.max_turns {
+        if turns - before >= c.max_turns {
             break Outcome::Stopped(format!(
-                "she went on {turns} turns and was not done (away.max_turns)"
+                "{TOO_MANY} {turns} turns and was not done (away.max_turns)"
             ));
         }
         if (c.elapsed)(began) >= c.max {
@@ -1356,7 +1503,7 @@ fn go(
     if let Some(f) = c.acted {
         f(s);
     }
-    (outcome, turns, last)
+    (outcome, turns, last, joined)
 }
 
 /// What the chat does once a turn ended and it is idle: what bypass answers of what waits
@@ -1383,7 +1530,7 @@ pub(crate) fn act(d: &Dirs, s: &dyn Session, button: bool) -> bool {
 
 /// One turn: Clio's own (no words) or the page's (the person's `words`, `web`), watched for a
 /// judge flag (`round::ender`, not in the page's run: she is there), her checklist, the person
-/// wanting the conversation or cutting it from the page, and the run's time.
+/// wanting the conversation, cutting it from the page or writing there again, and the run's time.
 #[allow(clippy::too_many_arguments)]
 fn turn(
     d: &Dirs,
@@ -1396,18 +1543,24 @@ fn turn(
     web: bool,
 ) -> Ended {
     let dir = d.runs.join(run);
+    let key = key_of(d, run);
+    let does = super::channels::is_hidden(d, &key);
     let cancel = Cancel::new();
-    let (flagged, timed, done, seen) = (
+    let (flagged, timed, done, seen, joined) = (
+        AtomicBool::new(false),
         AtomicBool::new(false),
         AtomicBool::new(false),
         AtomicBool::new(false),
         AtomicBool::new(false),
     );
-    let (max, grace, leaving) = (c.max, c.grace, c.leaving);
+    // The tools running now, and whether her answer is whole: nothing to cut for what they write.
+    let (tools, answered) = (AtomicUsize::new(0), AtomicBool::new(false));
+    let (max, grace, leaving, waits) = (c.max, c.grace, c.leaving, c.more.map(|m| m.waits));
     let ran = std::thread::scope(|sc| {
         // Looked at every second, also while a command runs with no event.
         let looker = sc.spawn(|| {
             let mut asked: Option<Instant> = None;
+            let mut wrote = false;
             while !done.load(Ordering::SeqCst) {
                 if leaving.load(Ordering::SeqCst) {
                     cancel.cancel();
@@ -1427,17 +1580,43 @@ fn turn(
                     cancel.cancel();
                     return;
                 }
-                std::thread::park_timeout(LOOK);
+                wrote = wrote || waits.is_some_and(|w| w());
+                if wrote
+                    && seen.load(Ordering::SeqCst)
+                    && tools.load(Ordering::SeqCst) == 0
+                    && !answered.load(Ordering::SeqCst)
+                {
+                    joined.store(true, Ordering::SeqCst);
+                    cancel.cancel();
+                    return;
+                }
+                // Between one tool and the next there may be little time.
+                std::thread::park_timeout(if wrote { LOOK / 10 } else { LOOK });
             }
         });
         let mut ender = round::ender(d, run, &flagged, &cancel);
         let mut watch = |e: &Event| {
             seen.store(true, Ordering::SeqCst);
+            match e {
+                Event::ToolStart { .. } => _ = tools.fetch_add(1, Ordering::SeqCst),
+                Event::ToolEnd { .. } => {
+                    let less = |n: usize| Some(n.saturating_sub(1));
+                    _ = tools.fetch_update(Ordering::SeqCst, Ordering::SeqCst, less);
+                }
+                Event::MessageEnd(m) if m.role == "assistant" => {
+                    let whole = matches!(m.stop_reason.as_deref(), Some("stop" | "length"));
+                    answered.store(whole, Ordering::SeqCst);
+                }
+                _ => {}
+            }
             // The person is at the page: a mark goes on as in her chat (S-72).
             if !web {
                 ender(e);
             }
             if let Some(l) = todo::parse(e) {
+                if does {
+                    super::task_work::steps(d, &key, &l);
+                }
                 *list = l;
             }
             if let Some(f) = c.sink {
@@ -1450,6 +1629,8 @@ fn turn(
         r
     });
     Ended {
+        // Settled by itself meanwhile: a turn as any other.
+        joined: joined.load(Ordering::SeqCst) && ran.as_ref().is_ok_and(|s| s.aborted),
         ran,
         flagged: flagged.load(Ordering::SeqCst),
         timed: timed.load(Ordering::SeqCst),
@@ -1518,7 +1699,7 @@ struct Failed {
 
 /// How long after each failed try the next one waits: the last comes after the five hours a spent
 /// quota of the model may last.
-const WAITS_MS: [i64; 4] = [60_000, 600_000, 3_600_000, 4 * 3_600_000];
+pub(crate) const WAITS_MS: [i64; 4] = [60_000, 600_000, 3_600_000, 4 * 3_600_000];
 
 /// The failed tries of each waiting wake.
 fn tries(d: &Dirs) -> BTreeMap<String, Failed> {
@@ -1944,7 +2125,9 @@ fn read_with(
     }
     let (root, dir) = (root(d), d.runs.join(run));
     mkdir_private(&root)?;
-    let Some(_machine) = try_lock(&root.join(MACHINE_LOCK))? else {
+    let key = key_of(d, run);
+    let lane = lane(d, &key);
+    let Some(_machine) = try_lock(&root.join(lane_file(MACHINE_LOCK, lane)))? else {
         return Ok(Outcome::Busy);
     };
     // Held all along: a chat's own host never keeps a text while this one ends the mark.
@@ -1952,8 +2135,8 @@ fn read_with(
         return Ok(Outcome::Busy);
     };
     let host = super::pending::reader(d, run, port)?;
-    clean(&root, &dir);
-    works(&root, run, &AwayWhy::Read, now_ms())?;
+    clean(&root, lane, &dir);
+    works(&root, lane, run, &AwayWhy::Read, now_ms())?;
     let (began, done) = (Instant::now(), AtomicBool::new(false));
     std::thread::scope(|sc| {
         let looker = sc.spawn(|| {
@@ -1969,7 +2152,7 @@ fn read_with(
         done.store(true, Ordering::SeqCst);
         looker.thread().unpark();
     });
-    clean(&root, &dir);
+    clean(&root, lane, &dir);
     Ok(if super::pending::marks_of(d, run).silent {
         Outcome::NotRun(UNREAD.into())
     } else {
@@ -2171,6 +2354,7 @@ pub fn chat_news(
 pub fn due(d: &Dirs, systemd_run: Option<&Path>, exe: &Path, now_ms: i64) -> Vec<String> {
     // Before the summary of the day, which counts it.
     tell_expired(d, now_ms);
+    clio_toolhost::tasks::close_done(&super::tasks::dir(d), now_ms);
     // Before any run of this pass: what a turn that was cut left to compare (S-96).
     doors::sweep(d, notifier().as_deref());
     let mut out = due_with(d, systemd_run, exe, now_ms, &|run| ready(d, run));
@@ -2468,6 +2652,9 @@ fn resume_with(
         };
         match turn_mark::cut(&m) {
             turn_mark::Cut::Running | turn_mark::Cut::Left => {}
+            // A task's goes on by itself (`task_work::tick`).
+            turn_mark::Cut::Restart if super::task_work::task_of(d, &key_of(d, &run)).is_some() => {
+            }
             turn_mark::Cut::Orphan => {
                 let _ = turn_mark::set_left(&dir);
             }
@@ -2519,7 +2706,7 @@ pub fn lines(d: &Dirs) -> Vec<String> {
             .to_owned(),
         );
     }
-    if let Some(r) = working(&root) {
+    for r in working(&root).into_iter().chain(authors(&root)) {
         out.push(sanitize::line(&crate::tr!(
             "trabajando ahora en la corrida {} ({}) desde las {}",
             "working now in run {} ({}) since {}",
@@ -2572,7 +2759,8 @@ pub fn lines(d: &Dirs) -> Vec<String> {
 
 /// `clio away stop`: the away run working now is asked to stop. What to say.
 pub(crate) fn stop(d: &Dirs) -> Res<String> {
-    let r = working(&root(d)).filter(|r| valid_id(&r.run)).ok_or(pick(
+    let on = working(&root(d)).or_else(|| authors(&root(d)).into_iter().next());
+    let r = on.filter(|r| valid_id(&r.run)).ok_or(pick(
         "ahora no trabaja ninguna corrida sin ti",
         "no away run is working now",
     ))?;
@@ -2660,7 +2848,10 @@ fn place(d: &Dirs, key: &str, head: Option<&(String, String)>) -> Res<Place> {
     // another run of hers works, and none is made for nothing.
     if starting(d, key).is_some()
         || (!left && super::web::chat::held(d, old))
-        || working(&root(d)).is_some()
+        || match lane(d, key) {
+            None => working(&root(d)).is_some(),
+            lane => read_running(&root(d).join(lane_file(RUNNING, lane))).is_some(),
+        }
     {
         return Err(OPEN_ELSEWHERE.into());
     }
@@ -2685,6 +2876,18 @@ fn went_on(d: &Dirs, key: &str, old: &str) -> bool {
     super::chat::local::channel_head(d, key).is_some_and(|(run, _)| run != old)
 }
 
+/// Whose the page's turn for `taken` is, as `Ctx::ordered` and `Ctx::hers` say it. `hers`: one of
+/// Clio's own, and whether the person asked for it; `task`: whether they asked for the task of its
+/// channel, if it is one's. With no words of anyone, a task goes on as whoever asked for it (S-100).
+fn whose(hers: Option<bool>, task: Option<bool>, taken: &super::web::chat::Taken) -> (bool, bool) {
+    match (hers, task) {
+        (Some(ordered), _) => (ordered, true),
+        (None, Some(theirs)) if taken.no_words() => (theirs, !theirs),
+        (None, Some(_)) => (false, false),
+        (None, None) => (taken.after_yes(), false),
+    }
+}
+
 /// `clio away web <key>`: what the page left for channel `key` (`web::chat`) goes as the person's
 /// words in one away run in the channel's conversation (its first session, when it has none), with
 /// its events written for the page. A conversation another holds gives the messages back. A
@@ -2696,7 +2899,8 @@ fn went_on(d: &Dirs, key: &str, old: &str) -> bool {
 /// the person answered there (`web::chat::answered`, S-94).
 fn web(d: &Dirs, key: &str) -> Res<Outcome> {
     use super::chat::carry;
-    use super::web::chat;
+    use super::task_work::Turn;
+    use super::web::chat::{self, Go};
     for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGHUP] {
         signal_hook::flag::register(sig, turn_mark::LEAVING_BY_SIGNAL.clone())
             .map_err(|e| format!("signals: {e}"))?;
@@ -2746,7 +2950,20 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
     let (mut look, mut full) = (true, None::<(String, String)>);
     // The run whose marks nothing ends, left behind by a clean session.
     let mut spent = None::<String>;
+    // Who does a task takes what Clio asks of it meanwhile too (S-100).
+    let works = taken.brief().is_some_and(|b| b.go.is_some());
+    let ordered = super::task_work::task_of(d, key).and_then(|t| Some(t.work?.ordered));
+    let more = || works && super::task_work::may_join(d, key, ordered == Some(true));
+    let wrote = || chat::wrote(d, key) || more() && chat::asked(d, key);
+    let join = || chat::join(d, key, taken.turn);
+    let brief = || {
+        more()
+            .then(|| chat::join_brief(d, key, taken.turn))
+            .flatten()
+    };
     let o = loop {
+        // With what they wrote while it worked, when it goes again in another session.
+        let taken = &chat::whole(d, key, &taken);
         let head = super::chat::local::channel_head(d, key);
         // How a sign-in ended is only for the conversation that waited on it, while no mark holds it;
         // what came of an answer, for the one that set the item aside.
@@ -2760,7 +2977,29 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
         let idea = (taken.idea())
             .and_then(|(n, again)| Some((super::suggestions::get(d, n)?, again)))
             .filter(|(i, _)| i.hidden_ms.is_none());
-        if taken.no_words() && answers.is_empty() && !signed && idea.is_none() {
+        // A turn of hers: the idea, what another conversation of hers asks of this one (a document's
+        // author, S-99, or who does a task), or the look at a task's result (S-100).
+        let hers = match (&idea, taken.brief(), taken.review()) {
+            (Some((i, again)), ..) => Some(Turn {
+                data: format!("{}\n\n{}", i.title, i.prompt),
+                ask: if *again { IDEA_AGAIN_ASK } else { IDEA_ASK },
+                ordered: false,
+                review: None,
+            }),
+            (_, Some(b), _) => match b.go {
+                // In another session: all of it.
+                Some(go) => super::task_work::does(d, key, b, if renew { Go::On } else { go }),
+                None => Some(Turn {
+                    data: b.text.clone(),
+                    ask: DOC_ASK,
+                    ordered: false,
+                    review: None,
+                }),
+            },
+            (.., Some(id)) => super::task_work::looks(d, id),
+            _ => None,
+        };
+        if taken.no_words() && answers.is_empty() && !signed && hers.is_none() {
             break Ok(Outcome::Done);
         }
         let mut clean = false;
@@ -2805,11 +3044,13 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
                 return Err(OPEN_ELSEWHERE.into());
             }
             let source = LocalSource::new(dirs.clone());
-            // Nobody wrote what an idea asks: what it deletes waits too, as in her own turns (S-92).
-            let source = if idea.is_some() {
-                source.initiative()
-            } else {
-                source
+            // Nobody wrote what an idea asks: what it deletes waits too, as in her own turns (S-92). A
+            // task's is as whoever asked for it (S-100), after their yes too.
+            let source = match &hers {
+                Some(t) if works || t.review.is_some() => source.task(t.ordered),
+                Some(_) => source.initiative(),
+                None if taken.no_words() && ordered == Some(false) => source.task(false),
+                None => source,
             };
             let o = source.web().open(&target)?;
             let context = o.refresh.as_ref().and_then(|r| r.stats.context);
@@ -2843,11 +3084,11 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
             }
             Ok(o.session)
         };
-        let (data, ask) = match &idea {
-            Some((i, false)) => (format!("{}\n\n{}", i.title, i.prompt), IDEA_ASK),
-            Some((i, true)) => (format!("{}\n\n{}", i.title, i.prompt), IDEA_AGAIN_ASK),
+        let (data, ask) = match &hers {
+            Some(t) => (t.data.clone(), t.ask),
             None => (taken.text(), ""),
         };
+        let whose = whose(hers.as_ref().map(|t| t.ordered), ordered, taken);
         let o = run_with(
             d,
             &run,
@@ -2868,8 +3109,15 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
                 turned: Some(&turned),
                 acted: Some(&acted),
                 sending: Some(&sending),
-                after_yes: taken.after_yes(),
-                idea: idea.is_some(),
+                ordered: whose.0,
+                hers: whose.1,
+                review: hers.as_ref().and_then(|t| t.review.as_deref()),
+                // Another turn of hers gives way to their words instead (`give_way`).
+                more: (hers.is_none() || works).then_some(Meanwhile {
+                    waits: &wrote,
+                    take: &join,
+                    brief: &brief,
+                }),
             },
         );
         look = false;
@@ -2906,13 +3154,14 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
     } else {
         o
     };
-    let words = !taken.no_words();
+    let (words, task) = (!taken.no_words(), works || taken.review().is_some());
     let how = o.clone().unwrap_or_else(Outcome::NotRun);
     chat::ended(d, key, taken, &how);
     // What `run_with` left to say: a session that could not be renewed, or a message Clio never read
     // (but for one the person stopped).
     let unread = match &how {
-        Outcome::Failed(e) if super::chat::local::stuck(e) => Some(cut_notice(d, key)),
+        // A task's goes on by itself.
+        Outcome::Failed(e) if super::chat::local::stuck(e) && !task => Some(cut_notice(d, key)),
         Outcome::NotRun(_) if words && how != unsent() => Some(
             pick(
                 "No pude leer tu último mensaje. Envíamelo otra vez",

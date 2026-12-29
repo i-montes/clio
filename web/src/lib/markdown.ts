@@ -1,9 +1,11 @@
 import { lexer, type MarkedToken, type Token, type Tokens } from "marked";
 import { createElement as h, Fragment, isValidElement, type ReactNode } from "react";
 
+import { imageSrc } from "./image.ts";
+
 // Clio's Markdown: `marked` reads it (GFM: tables, nested lists, tasks) and this draws its tokens as
 // React nodes, never with marked's own HTML, so the model's text is always text: no HTML of it
-// reaches the page, and no image is fetched.
+// reaches the page, and no image is fetched but the ones Clio keeps (`image:<id>`, S-101).
 
 /** Only `https:` links are links; anything else stays its words. */
 function safeUrl(url: string): string | null {
@@ -70,13 +72,14 @@ function node(token: Token, key: string): ReactNode {
     case "heading":
       return h(
         t.depth === 1 ? "h3" : "h4",
-        { key, className: "mt-4 mb-2 font-display text-[17px] font-semibold" },
+        // Its own level: a document the person edits goes back to Markdown as it was.
+        { key, "data-depth": t.depth, className: "mt-4 mb-2 font-display text-[17px] font-semibold" },
         ...nodes(t.tokens, key),
       );
     case "code":
       return h(
         "pre",
-        { key, className: "my-3 overflow-x-auto rounded-xl bg-hover p-3 font-mono text-[13px] leading-relaxed" },
+        { key, "data-lang": t.lang || undefined, className: "my-3 overflow-x-auto rounded-xl bg-hover p-3 font-mono text-[13px] leading-relaxed" },
         h("code", null, t.text),
       );
     case "blockquote":
@@ -113,8 +116,12 @@ function node(token: Token, key: string): ReactNode {
       return h("del", { key }, ...nodes(t.tokens, key));
     case "codespan":
       return h("code", { key, className: "rounded bg-hover px-1 py-0.5 font-mono text-[0.9em]" }, t.text);
+    case "image": {
+      const src = imageSrc(t.href);
+      if (src) return h("img", { key, src, alt: t.text, className: "my-3 max-h-[70svh] max-w-full rounded-xl border" });
+      return link(t, key);
+    }
     case "link":
-    case "image":
       return link(t, key);
     case "text":
       return "tokens" in t && t.tokens ? h(Fragment, { key }, ...nodes(t.tokens, key)) : t.text;

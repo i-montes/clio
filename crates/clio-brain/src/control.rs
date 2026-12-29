@@ -20,6 +20,11 @@ pub enum Stop {
 }
 
 impl Stop {
+    /// Whether it only ends the turn: work that was asked for may go on in another one by itself.
+    pub fn of_the_turn(self) -> bool {
+        matches!(self, Self::Steps | Self::Time)
+    }
+
     /// Which cap, with the setting that sets it.
     pub fn name(self) -> &'static str {
         match self {

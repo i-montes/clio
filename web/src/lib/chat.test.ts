@@ -67,6 +67,21 @@ test("a turn draws none of its text nor its tools; its cards and notes are lines
   assert.equal(out[1]?.card?.pending_id, "p1");
 });
 
+test("a message written while the turn works joins it, and goes with it", () => {
+  const items = apply(
+    [mine("a"), { ...mine("b", "y esto"), waits: true }],
+    [
+      { seq: 1, kind: "turn_start", turn: 3, client_ids: ["a"], text: "hola" },
+      { seq: 2, kind: "turn_start", turn: 3, client_ids: ["b"], text: "y esto" },
+    ],
+  );
+  assert.deepEqual(shown(items), [
+    ["person", "hola", 3, false],
+    ["person", "y esto", 3, false],
+  ]);
+  assert.deepEqual(apply(items, [{ seq: 3, kind: "turn_end", turn: 3, outcome: "done" }]), []);
+});
+
 /** A channel as the server has it, moment by moment: what is written in each, and what waits then.
  * The person writes twice; the first turn works in steps and leaves a card. */
 const now = Date.now();

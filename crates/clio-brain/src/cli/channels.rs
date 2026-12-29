@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use clio_brain::pi::launch::valid_id;
 use clio_brain::pi::sessions::{list_sessions, read_history};
+use clio_toolhost::artifacts::{self, Doc};
 use clio_toolhost::channels::{self, Channel, MAIN};
 
 use super::Res;
@@ -51,7 +52,141 @@ impl clio_toolhost::ChannelPort for Port {
     fn read(&self, key: &str, turns: usize) -> Result<Vec<String>, String> {
         channel_head(&self.0, key).map_or_else(|| Ok(vec![]), |(_, file)| said_in(&file, turns))
     }
+
+    fn page_up(&self) -> bool {
+        super::web::is_up(&self.0)
+    }
+
+    fn hand(&self, key: &str, from: &str, brief: &str, more: bool) -> Result<(), String> {
+        use super::web::chat::{Go, hand};
+        let task = super::task_work::task_of(&self.0, key);
+        // The person's word lets go on what a limit of theirs stopped there (S-47).
+        if task
+            .as_ref()
+            .and_then(|t| t.work.as_ref())
+            .is_some_and(|w| w.ordered)
+            && let Some((run, _)) = channel_head(&self.0, key)
+        {
+            let _ = std::fs::remove_file(self.0.runs.join(run).join(super::chat::local::STOPPED));
+        }
+        let go = task.map(|_| if more { Go::More } else { Go::First });
+        hand(&self.0, key, from, brief, go)
+    }
+
+    fn words(&self, key: &str, n: Option<usize>) -> Result<Vec<String>, String> {
+        words_in(&self.0, key, n)
+    }
+
+    fn halt(&self, key: &str) {
+        super::web::chat::halt(&self.0, key);
+    }
 }
+
+/// Where the documents are kept (S-99).
+pub(crate) fn docs_dir(d: &Dirs) -> PathBuf {
+    d.data.join("artifacts")
+}
+
+/// The document whose author's conversation channel `key` is (S-99).
+pub(crate) fn doc_of(d: &Dirs, key: &str) -> Option<Doc> {
+    artifacts::get(&docs_dir(d), &channels::get(&dir(d), key)?.doc?)
+        // Another made later may have its id.
+        .filter(|doc| doc.talk.as_deref() == Some(key))
+}
+
+/// Whether channel `key` is of Clio's own work, beside the person's channels (`Channel::hidden`).
+pub(crate) fn is_hidden(d: &Dirs, key: &str) -> bool {
+    channels::get(&dir(d), key).is_some_and(|c| c.hidden())
+}
+
+/// The document of channel `key` is deleted: its author's turn is cut, its conversation closes, and
+/// its sessions go to the trash (30 days, `clio sessions restore`), once that turn is over.
+pub(crate) fn close_doc(d: &Dirs, key: &str) -> Res<()> {
+    let at_work = (chain(d, key).into_iter().next().map(|(run, _)| run))
+        .or_else(|| super::chat::local::starting(d, key));
+    channels::close_hidden(&dir(d), key)?;
+    super::web::chat::clear(d, key);
+    if let Some(run) = &at_work {
+        let _ = super::away::cut(d, run);
+    }
+    let (d, key) = (d.clone(), key.to_owned());
+    let trash = move || {
+        let sessions = super::pi::paths(&d).sessions_dir();
+        let listed = list_sessions(&sessions).sessions;
+        let all = chain(&d, &key);
+        !all.is_empty()
+            && all.iter().all(|(_, f)| {
+                (listed.iter().find(|s| s.path.display().to_string() == *f)).is_none_or(|s| {
+                    super::sessions::plan(&d, &sessions, s)
+                        .and_then(|p| super::sessions::delete(&p))
+                        .is_ok()
+                })
+            })
+    };
+    if at_work.is_some() && !trash() {
+        // shortcut: half a minute for the turn to end; one that outlives it ages as any run does.
+        std::thread::spawn(move || {
+            (0..30).any(|_| {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                trash()
+            })
+        });
+    }
+    Ok(())
+}
+
+/// What a session of a document's author is told: which one it is, and how it works.
+fn author_ask(doc: &Doc) -> String {
+    format!(
+        "this session is the author of one document of the person's, «{}», asked for in the channel {} (channel_read reads it when you need more than what you were told). They see it on their page, with this conversation beside it: what they write here, and each of their comments, is about this document. Write its first text with doc_write and change it with doc_edit; what else they ask that is not about it belongs in their main conversation: say so in one line. Answer here in one or two lines, never with the document's text.",
+        doc.id, doc.channel
+    )
+}
+
+/// The person's own messages in channel `key`, whole, oldest first: the last `n`, or those after
+/// Clio's last whole answer (`None`).
+fn words_in(d: &Dirs, key: &str, n: Option<usize>) -> Result<Vec<String>, String> {
+    let mut out = vec![];
+    // One just renewed has few of its own: the rest are in the session before.
+    for (_, file) in chain_of(d, key, if n.is_some() { 3 } else { 1 }) {
+        let turns = n.unwrap_or(1).max(1) + WORDS_TURNS;
+        let history = read_history(Path::new(&file), None, turns)?.entries;
+        for e in history.iter().rev().filter(|e| e["type"] == "message") {
+            let (m, text) = (
+                &e["message"],
+                super::tui::chat::content_text(&e["message"]["content"]),
+            );
+            match m["role"].as_str() {
+                Some("user") => {
+                    let words = super::chat::carry::person_words(&text);
+                    if !words.is_empty() {
+                        out.push(words.to_owned());
+                    }
+                }
+                // What she answered before this turn: what they wrote until there is answered.
+                Some("assistant")
+                    if n.is_none()
+                        && !text.trim().is_empty()
+                        && matches!(m["stopReason"].as_str(), Some("stop" | "length")) =>
+                {
+                    break;
+                }
+                _ => {}
+            }
+            if n.is_some_and(|n| out.len() >= n) {
+                break;
+            }
+        }
+        if n.is_none_or(|n| out.len() >= n) {
+            break;
+        }
+    }
+    out.reverse();
+    Ok(out)
+}
+
+/// The turns of Clio's own that may come between the person's messages.
+const WORDS_TURNS: usize = 20;
 
 /// What was said in the last `turns` turns of the session in Pi's `file` (`carry::said`).
 pub(crate) fn said_in(file: &str, turns: usize) -> Result<Vec<String>, String> {
@@ -106,6 +241,21 @@ fn told_of(c: &Channel) -> String {
 pub fn news(d: &Dirs, run: &str, again: bool) -> Option<(String, Vec<String>, String)> {
     let (key, _) = of_run(d, run).filter(|(k, _)| k != MAIN)?;
     let c = channels::get(&dir(d), &key)?;
+    if c.doc.is_some() {
+        // Nothing of it changes: said again only to a session that was compacted.
+        let doc = doc_of(d, &key).filter(|_| again)?;
+        return Some((author_ask(&doc), vec![], told_of(&c)));
+    }
+    if c.task.is_some() {
+        // Compacted, it lost the brief.
+        let t = super::task_work::task_of(d, &key).filter(|_| again)?;
+        let all = (t.work.as_ref()).map(|w| clio_toolhost::work::whole(&t, w));
+        return Some((
+            super::task_work::ask_of(&t),
+            all.into_iter().collect(),
+            told_of(&c),
+        ));
+    }
     let now = told_of(&c);
     let was = std::fs::read_to_string(d.runs.join(run).join(TOLD)).unwrap_or_default();
     if now == was && !again {
@@ -145,6 +295,17 @@ pub fn intro(d: &Dirs, key: &str, notes: &[String]) -> Option<(String, Vec<Strin
         return None;
     }
     let c = channels::get(&dir(d), key)?;
+    if c.doc.is_some() {
+        return doc_of(d, key).map(|doc| (author_ask(&doc), vec![]));
+    }
+    if c.task.is_some() {
+        let t = super::task_work::task_of(d, key)?;
+        // Its first session is handed the brief by its first turn.
+        let all = (t.work.as_ref())
+            .filter(|_| channel_head(d, key).is_some())
+            .map(|w| clio_toolhost::work::whole(&t, w));
+        return Some((super::task_work::ask_of(&t), all.into_iter().collect()));
+    }
     let mut lines = vec![format!("channel «{}»: {}", c.name, c.purpose)];
     lines.extend(notes.iter().map(|n| format!("left by principal: {n}")));
     let ask = channel_ask(&c.key, !notes.is_empty());

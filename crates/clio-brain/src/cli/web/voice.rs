@@ -27,7 +27,7 @@ use super::super::home::Dirs;
 use super::super::setup::fetch::{self, ModelPin, Pins};
 use super::super::setup::steps;
 use super::super::words;
-use super::{Reply, files};
+use super::Reply;
 
 /// Where the device takes a file from, a piece at a time.
 pub(crate) const FILE: &str = "/api/voice/file";
@@ -239,7 +239,7 @@ impl Voice {
         let sound = serde_json::from_slice::<Phrase>(body)
             .ok()
             .filter(|p| p.lang == "es" || p.lang == "en")
-            .and_then(|p| Some((p.lang, files::decode(&p.sound)?)))
+            .and_then(|p| Some((p.lang, clio_toolhost::decode(&p.sound)?)))
             .filter(|(_, s)| !s.is_empty() && s.len() % 2 == 0);
         let Some((lang, sound)) = sound else {
             return Reply::error(400, "lang, sound");

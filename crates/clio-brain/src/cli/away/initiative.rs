@@ -881,8 +881,10 @@ fn go(d: &Dirs, key: &str, why: &AwayWhy, data: &str, chain: u8, ask: &'static s
             turned: None,
             acted: Some(&acted),
             sending: None,
-            after_yes: false,
-            idea: false,
+            ordered: false,
+            hers: false,
+            review: None,
+            more: None,
         },
     );
     if let Some(t) = taken.into_inner() {

@@ -1,32 +1,22 @@
 import { Check, ChevronDown, ChevronUp, Plus, SlidersHorizontal } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router";
 import { useSWRConfig } from "swr";
 
 import { CHANNELS, editChannel, orderChannels, useChannels } from "../api/channels";
 import { type Channel, MAIN } from "../api/contract";
 import { fill, useT } from "../i18n";
+import { useMedia } from "../lib/media";
 import { cn } from "../lib/utils";
 import { useUi } from "../store/ui";
 import { ChannelMenu, ChannelSheet, Menu, useChannelAct } from "./channel-menu";
 import { ChannelIcon, colorOf } from "./channel-style";
 import { Enso, press } from "./design";
 
-const wide = window.matchMedia("(min-width: 768px)");
-/** Whether the drawer is fixed at the left (a wide screen) or slides over the page. */
-const useWide = () =>
-  useSyncExternalStore(
-    (f) => {
-      wide.addEventListener("change", f);
-      return () => wide.removeEventListener("change", f);
-    },
-    () => wide.matches,
-  );
-
 /** Whether something new waits in the channel, or Clio works in it now. */
 function Mark({ c }: { c: Channel }) {
   const w = useT().web;
-  if (c.unread) return <span className="size-2 shrink-0 rounded-full bg-seal" role="img" aria-label={w.unread} />;
+  if (c.unread) return <span className="size-2.5 shrink-0 rounded-full bg-seal" role="img" aria-label={w.unread} />;
   if (c.running || c.queued > 0)
     return <span className="size-2 shrink-0 animate-pulse rounded-full bg-muted-foreground" role="img" aria-label={w.working} />;
   return null;
@@ -84,7 +74,7 @@ function Row({
           )}
         </span>
         {/* On a wide screen «⋯» takes its place under the pointer. */}
-        <span className="md:group-focus-within:invisible md:group-hover:invisible">
+        <span className="flex md:group-focus-within:invisible md:group-hover:invisible">
           <Mark c={c} />
         </span>
       </button>
@@ -123,7 +113,8 @@ function Row({
 export function Drawer({ open, onClose, children }: { open: boolean; onClose: () => void; children: ReactNode }) {
   const t = useT();
   const w = t.web;
-  const isWide = useWide();
+  // Fixed at the left, or sliding over the page.
+  const isWide = useMedia("(min-width: 768px)");
   const navigate = useNavigate();
   const chatting = useLocation().pathname === "/";
   const { channel, setChannel } = useUi();
@@ -197,7 +188,7 @@ export function Drawer({ open, onClose, children }: { open: boolean; onClose: ()
         inert={!open && !isWide}
         onKeyDown={(e) => e.key === "Escape" && onClose()}
         className={cn(
-          "fixed inset-y-0 left-0 z-40 flex w-[310px] max-w-[85vw] flex-col border-r bg-sidebar transition-transform duration-300 ease-out",
+          "print:hidden fixed inset-y-0 left-0 z-40 flex w-[310px] max-w-[85vw] flex-col border-r bg-sidebar transition-transform duration-300 ease-out",
           "md:static md:z-auto md:w-[272px] md:translate-x-0",
           open ? "translate-x-0" : "-translate-x-[102%]",
         )}

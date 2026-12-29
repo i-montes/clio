@@ -15,7 +15,16 @@ import { toast } from "./ui/toast";
 
 const NoticesSchema = z.object({
   notices: z.array(
-    z.object({ channel: z.string(), name: z.string(), text: z.string(), alert: z.boolean().optional() }),
+    z.object({
+      channel: z.string(),
+      name: z.string(),
+      text: z.string(),
+      alert: z.boolean().optional(),
+      /** Its channel is this document's conversation: it opens the document. */
+      doc: z.string().nullish(),
+      /** It is this task's: it opens the task's page. */
+      task: z.string().nullish(),
+    }),
   ),
 });
 
@@ -33,7 +42,8 @@ const TOUCHES = ["pointermove", "pointerdown", "keydown", "wheel", "touchmove", 
  * that is how the server knows, and with no page looked at it sends them to the person's devices.
  */
 export function Notices() {
-  const chatting = useLocation().pathname === "/";
+  const path = useLocation().pathname;
+  const chatting = path === "/";
   const navigate = useNavigate();
   const { channel, setChannel } = useUi();
   const { data } = useSWR(
@@ -56,27 +66,36 @@ export function Notices() {
       document.removeEventListener("visibilitychange", touch);
     };
   }, []);
+  /** Where a notice of Clio's own work opens, when it is of no channel of the person's. */
+  const placeOf = (n: { doc?: unknown; task?: unknown }) =>
+    typeof n.doc === "string"
+      ? `/artifacts/${encodeURIComponent(n.doc)}`
+      : typeof n.task === "string"
+        ? `/approvals/${encodeURIComponent(n.task)}`
+        : null;
+  const go = (key: string, place?: string | null) => {
+    if (place) return void navigate(place);
+    setChannel(key);
+    void navigate("/", { replace: true });
+  };
   useEffect(() => {
-    const go = (key: string) => {
-      setChannel(key);
-      void navigate("/", { replace: true });
-    };
     for (const n of data?.notices ?? []) {
-      if (chatting && n.channel === channel && !n.alert) continue;
-      toast({ kind: "note", title: n.name, body: n.text, go: () => go(n.channel) });
+      const place = placeOf(n);
+      const here = place ? path === place : chatting && n.channel === channel;
+      if (here && !n.alert) continue;
+      toast({ kind: "note", title: n.name, body: n.text, go: () => go(n.channel, place) });
     }
     // Each answer once, with the channel on the screen as it came.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data]);
   useEffect(() => {
-    const go = (key: unknown) => {
-      if (typeof key !== "string") return;
-      setChannel(key);
-      void navigate("/", { replace: true });
+    // A notification tapped: with the page closed it opens its address, else it says so here.
+    const asked = new URLSearchParams(window.location.search).get("c");
+    if (asked !== null) go(asked);
+    const hear = (e: MessageEvent) => {
+      const said = e.data as { channel?: unknown; doc?: unknown; task?: unknown } | null;
+      if (typeof said?.channel === "string") go(said.channel, placeOf(said));
     };
-    // A notification tapped: with the page closed it opens this address, else it says so here.
-    go(new URLSearchParams(window.location.search).get("c"));
-    const hear = (e: MessageEvent) => go((e.data as { channel?: unknown } | null)?.channel);
     navigator.serviceWorker?.addEventListener("message", hear);
     pushAgain().catch(() => undefined);
     return () => navigator.serviceWorker?.removeEventListener("message", hear);

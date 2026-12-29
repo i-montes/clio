@@ -26,15 +26,13 @@ pub fn state(dirs: &Dirs) -> PathBuf {
 }
 
 /// What waits for the person, oldest first: one past its time does not wait any more, nor one
-/// an answer began and never finished (`interrupted`).
+/// an answer took (`pending::taken`).
 pub fn waiting(dirs: &Dirs) -> Vec<Pending> {
     let now = now_ms();
     let st = state(dirs);
     pending::list(&st)
         .into_iter()
-        .filter(|p| {
-            p.state == State::Waiting && now < p.expires_ms && !pending::interrupted(&st, p)
-        })
+        .filter(|p| p.state == State::Waiting && now < p.expires_ms && !pending::taken(&st, p))
         .collect()
 }
 
@@ -2143,7 +2141,11 @@ pub(crate) mod tests {
         std::fs::write(dir.join("ab12.json"), item.to_string()).unwrap();
         assert_eq!(waiting(&d).len(), 1);
         assert!(interrupted(&d).is_empty());
-        std::fs::write(dir.join("ab12.ran"), "").unwrap();
+        // While somebody is on it, it neither waits nor was cut.
+        let on_it = std::fs::File::create(dir.join("ab12.ran")).unwrap();
+        on_it.lock().unwrap();
+        assert!(waiting(&d).is_empty() && interrupted(&d).is_empty());
+        drop(on_it);
         assert!(waiting(&d).is_empty());
         let cut = interrupted(&d);
         assert_eq!(cut.len(), 1);

@@ -1114,7 +1114,8 @@ fn components(p: &Path) -> Vec<String> {
 }
 
 /// Does the shell glob `glob` (one component: `*`, `?`, `[…]`, `{a,b}`) match `name`? A glob it cannot
-/// read is taken to match; as in the shell, only a `.` matches a leading one.
+/// read is taken to match; as in the shell, only a `.` matches a leading one, a `]` that comes first in
+/// `[…]` is one of its characters, and a `[` nothing closes is a `[` (`.items[]`).
 fn glob_matches(glob: &str, name: &str) -> bool {
     if name.starts_with('.') && !glob.starts_with('.') {
         return false;
@@ -1126,21 +1127,26 @@ fn glob_matches(glob: &str, name: &str) -> bool {
             '*' => re.push_str(".*"),
             '?' => re.push('.'),
             '[' => {
-                re.push('[');
-                if chars.peek().is_some_and(|c| matches!(c, '!' | '^')) {
-                    chars.next();
-                    re.push('^');
+                let rest: Vec<char> = chars.clone().collect();
+                let not = usize::from(rest.first().is_some_and(|c| matches!(c, '!' | '^')));
+                let end = rest.iter().skip(not + 1).position(|c| *c == ']');
+                let Some(end) = end.map(|n| n + not + 1) else {
+                    re.push_str(r"\[");
+                    continue;
+                };
+                let of = &rest[not..end];
+                if of.contains(&'[') && of.contains(&':') {
+                    return true;
                 }
-                for c in chars.by_ref() {
-                    if c == ']' {
-                        break;
-                    }
-                    if c == '\\' || c == '[' {
+                re.push_str(if not == 1 { "[^" } else { "[" });
+                for c in of {
+                    if matches!(c, '\\' | '[' | ']' | '^' | '&' | '~') {
                         re.push('\\');
                     }
-                    re.push(c);
+                    re.push(*c);
                 }
                 re.push(']');
+                chars.nth(end);
             }
             // `{a,b}`: either (S-74: `~/.{agents,x}`).
             '{' => {
@@ -1894,13 +1900,14 @@ impl HostRules {
                 })
         });
         let texts = [text.clone(), bare(&text)];
+        let opened = may_open(&text);
         self.walls
             .iter()
             .filter(|(_, n)| {
                 texts.iter().any(|t| {
                     n.rooted.is_match(t)
                         || (!moved && n.here.as_ref().is_some_and(|h| h.is_match(t)))
-                        || self.names_by_glob_of(&n.paths, t, false)
+                        || self.names_by_glob_of(&n.paths, t, Some(&opened))
                 })
             })
             .map(|(i, _)| *i)
@@ -1928,12 +1935,19 @@ impl HostRules {
     /// `text` names one of Clio's paths through a glob (`~/.config/cl?o/x`, `/home/u/.loc*/share/
     /// c[l]io`): a word whose components, as globs, match every component of that path.
     fn names_by_glob(&self, text: &str) -> bool {
-        self.names_by_glob_of(&self.control_paths, text, true)
+        self.names_by_glob_of(&self.control_paths, text, None)
     }
 
-    /// `text` names one of `paths` (by component) through a glob, as `names_by_glob`. With
-    /// `stars` false a word of nothing but `*` names none (the home's walls).
-    fn names_by_glob_of(&self, paths: &[Vec<String>], text: &str, stars: bool) -> bool {
+    /// `text` names one of `paths` (by component) through a glob, as `names_by_glob`. `walls`: they
+    /// are the home's, and the words of the text a shell may open there (`may_open`). A word of nothing but `*`
+    /// names none of them, nor one of only what matches any name (`.*?`, `.*`) that the shell does not
+    /// open: a pattern of `sed`, `grep` or a script.
+    fn names_by_glob_of(
+        &self,
+        paths: &[Vec<String>],
+        text: &str,
+        walls: Option<&[String]>,
+    ) -> bool {
         static WORD: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r#"[^\s;&|()<>'"`]+"#).expect("a fixed pattern"));
         let home = components(&self.home);
@@ -1956,12 +1970,17 @@ impl HostRules {
                 .iter()
                 .find_map(|h| w.strip_prefix(h))
                 .unwrap_or(w);
-            if !stars
-                && own
-                    .split('/')
-                    .all(|c| c.is_empty() || c == "*" || c == "**")
-            {
-                return false;
+            if let Some(opened) = walls {
+                let all =
+                    |any: fn(&str) -> bool| own.split('/').all(|c| matches!(c, "" | ".") || any(c));
+                let here = !w.starts_with(['/', '~', '$']);
+                if all(|c| c == "*" || c == "**")
+                    || (here
+                        && all(|c| glob_matches(c, ".no-such-name"))
+                        && opened.iter().all(|o| o != m.as_str()))
+                {
+                    return false;
+                }
             }
             let (absolute, rest) = if let Some(r) = ["~/", "$HOME/", "${HOME}/"]
                 .iter()
@@ -2912,6 +2931,38 @@ fn simple_commands(command: &str) -> Vec<Vec<String>> {
     out
 }
 
+/// The words of `text` a shell may open: each without its quotes, and each piece of one that may be a
+/// script (`eval`, `awk`) or a variable's value. What `find` is given as a name to look for is none.
+fn may_open(text: &str) -> Vec<String> {
+    const NAMES: [&str; 5] = ["-name", "-iname", "-path", "-ipath", "-wholename"];
+    let cut = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '=' | ';' | '&' | '|');
+    let mut out = Vec::new();
+    for words in simple_commands(text).into_iter().chain(split(text)) {
+        let find = words.iter().any(|w| w == "find");
+        let mut name = false;
+        for w in words {
+            if !name {
+                out.extend(w.split(cut).map(str::to_owned));
+            }
+            name = find && NAMES.contains(&w.as_str());
+        }
+    }
+    out
+}
+
+/// Whether `word`, with a `(` right after it, is no program: `open(` in `json.load(open('x'))` is a
+/// function of another language (a here-document's body, a script in quotes read line by line), and no
+/// shell runs it. What it is given is still read: `system("useradd eve")`. One of the shell's own
+/// words (`if(`, `time(`) opens a subshell.
+fn calls(word: Option<&str>) -> bool {
+    const OPENS: [&str; 10] = [
+        "if", "then", "elif", "else", "while", "until", "do", "time", "coproc", "in",
+    ];
+    word.is_some_and(|w| {
+        w.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_') && !OPENS.contains(&w)
+    })
+}
+
 /// A shell line cut into simple commands at `;`, `&`, `|`, new lines, backticks and parentheses
 /// outside quotes. What a double-quoted text runs (`$(…)`, backticks) is a command of its own too.
 /// As in bash, a `#` that starts a word outside quotes comments to the end of its line (even past
@@ -2952,6 +3003,7 @@ pub(crate) fn split(line: &str) -> Vec<Vec<String>> {
                 Some('\n') | None => start = was_start,
                 Some(n) => word.get_or_insert_default().push(n),
             },
+            '(' if words.is_empty() && calls(word.as_deref()) => word = None,
             ';' | '&' | '|' | '\n' | '`' | '(' | ')' => {
                 words.extend(word.take());
                 cmds.push(std::mem::take(&mut words));
@@ -5036,6 +5088,69 @@ mod tests {
         assert!(own_at_command("coproc clio approve 7"));
         assert!(own_at_command("coproc (clio approve 7)"));
         assert!(own_at_command("coproc w { clio approve 7; }"));
+    }
+
+    // A script in another language is not the shell: its calls (`open('x')`) are no programs, and its
+    // patterns (`.*?`, `.items[]`) open no folder of the person's. What a shell would run or open is
+    // still seen, however it is written.
+    #[test]
+    fn a_script_is_not_read_as_the_shell() {
+        let r = rules();
+        for free in [
+            "python3 -c \"\nimport json\nd=json.load(open('a.json'))\nprint(len(d))\"",
+            "python3 -I - <<'E'\nh=open('p.html').read()\nprint(re.findall(r'<a>(.*?)</a>',h))\nE",
+            "curl -s https://x.com | sed -e 's/<b>.*<\\/b>//g'",
+            "curl -s https://x.com | jq -r '.items[]|.path'",
+            "jq -r '.axe[]?|.[]|.id' a.json",
+            "find . -name '*.py' -not -path './.*'",
+            "cat > a.py <<'E'\nre.sub(r'<(b)>.*?</b>','',h)\nE",
+        ] {
+            assert_eq!(r.classify_command(free), None, "{free}");
+            assert!(r.named_walls(free).is_empty(), "{free}");
+        }
+        for kept in [
+            "(open https://x.com)",
+            "x=$(open https://x.com)",
+            "if(open x)then echo;fi",
+            "time(open x)",
+            "f()(open x)",
+            "f() { open x; }",
+            "echo a\\(; open x",
+            "echo \"$(open x)\"",
+            "print('a'); open x",
+            "python3 -c \"\nimport os\nos.system('open x')\"",
+        ] {
+            assert_eq!(r.classify_command(kept), Some(Control), "{kept}");
+        }
+        for named in [
+            "cat .ss[h]/id",
+            "cat .[]s]sh/id",
+            "cat .[[:alpha:]]sh/id",
+            "cat .s*/id",
+            "ls .*",
+            "cat ~/.*/id_rsa",
+            "ls ~/.*",
+            "cat /home/u/.*/x",
+            // A `cd` to somewhere else says nothing: it can fail, be undone or come later.
+            "cd /tmp/x && ls .*",
+            "cd /nope; rm -rf .[!.]*",
+            "(cd /tmp/x && make); rm -rf .??*",
+            "ls .*; cd /tmp",
+            "cd /tmp; env -C ~ ls .*",
+            // Nor do the quotes: another shell reads what is in them.
+            "bash -c 'cat .ss?/id'",
+            "bash -c 'rm -rf .??*'",
+            "eval 'ls .*'",
+            "echo \"$(ls .*)\"",
+            "ls \".\"*",
+            "ls \\.*",
+            "g='.*'; ls $g",
+            "echo $'it\\'s'; ls .*; echo ''",
+            "awk 'BEGIN{system(\"ls .*\")}'",
+            "find . -name x -exec ls .* ;",
+        ] {
+            assert!(!r.named_walls(named).is_empty(), "{named}");
+        }
     }
 
     // S-72 (round 5): a line only the per-line pass makes `control` (the whole text alone would

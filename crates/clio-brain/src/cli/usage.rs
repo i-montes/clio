@@ -445,6 +445,7 @@ fn source(src: &str) -> &str {
         "service" => pick("servicios", "services"),
         "away" => pick("sola", "away"),
         "initiative" => pick("por iniciativa", "on her own"),
+        "task" => pick("tareas", "tasks"),
         "review" => pick("revisor", "reviewer"),
         "subagent" => pick("subagentes", "subagents"),
         "sleep" => pick("sueño", "sleep"),

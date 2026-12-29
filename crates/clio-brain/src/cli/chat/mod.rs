@@ -172,6 +172,9 @@ pub trait Session: Send + Sync {
         cancel: &Cancel,
         on_event: &mut dyn FnMut(&Event),
     ) -> Result<RunSummary, PiError>;
+    /// The next `run_prompt` carries what the person wrote while the last one worked, which was cut
+    /// for it: the model is told to answer both at once (`JOINED_ASK`).
+    fn joins(&self) {}
     /// Adds a message to the run in progress.
     fn steer(&self, text: &str) -> Result<(), PiError>;
     /// The images the person pasted go with the next `run_prompt` or `steer`.
@@ -293,6 +296,11 @@ pub trait Session: Send + Sync {
     /// works in it as in theirs. Whether the tool host took it.
     fn ordered_turn(&self) -> bool {
         self.own_turn(true)
+    }
+    /// `own_turn(true)` for the turn that looks at the result of `task` (S-100), the only one that may
+    /// leave it done; `ordered`, as in `ordered_turn`. Whether the tool host took it.
+    fn review_turn(&self, _task: &str, _ordered: bool) -> bool {
+        false
     }
     /// The memory holds the first day's last entry (`FIRST_DAY_DONE`, S-72).
     fn first_day_over(&self) -> bool {

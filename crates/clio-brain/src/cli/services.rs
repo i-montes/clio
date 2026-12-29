@@ -151,7 +151,8 @@ fn alert(d: &Dirs, name: &str, text: &str, shown: Option<&str>) {
     let key = list_sessions(&super::pi::paths(d).sessions_dir())
         .sessions
         .iter()
-        .find_map(|s| super::channels::of_run(d, &s.id))
+        .filter_map(|s| super::channels::of_run(d, &s.id))
+        .find(|(k, _)| !super::channels::is_hidden(d, k))
         .map_or_else(|| clio_toolhost::channels::MAIN.into(), |(k, _)| k);
     let seen = super::away::told_on_page(d, &key, shown);
     notice_told(&root(d), name, text, seen);

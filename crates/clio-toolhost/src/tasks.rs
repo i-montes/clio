@@ -8,7 +8,7 @@
 //!
 //! The model writes tasks (`task_add`, `task_update`) only in the person's conversation, its texts
 //! through the vault's cleaner and, in a conversation that read outside text, the judge. It never
-//! closes one: `cerrada` is the person's.
+//! closes one: `cerrada` is the person's, or the platform's for what is long done (`close_done`).
 
 use std::fs;
 use std::os::unix::fs::OpenOptionsExt;
@@ -20,6 +20,7 @@ use serde_json::{Map, Value};
 use crate::host::now_ms;
 use crate::judge::one_line;
 use crate::wakes::WakeState;
+use crate::work::{Phase, Settled, Work};
 use crate::{DecisionOut, Request, Response, TextVerdict, ToolHost};
 
 /// Open tasks (any state but `cerrada`) at most, on the machine.
@@ -37,6 +38,8 @@ pub const KEEP_CLOSED_MS: i64 = 90 * DAY_MS;
 /// The person's main conversation: a task of a run without a channel is its.
 pub const MAIN_CHANNEL: &str = crate::channels::MAIN;
 const DAY_MS: i64 = 86_400_000;
+/// A task left `resuelta` closes by itself this long after its last change.
+pub const CLOSE_DONE_MS: i64 = 3 * DAY_MS;
 /// The title of a task made for what waits for the person's yes, before the tool's name.
 pub const ASIDE_TITLE: &str = "Visto bueno: ";
 
@@ -135,6 +138,9 @@ pub struct Task {
     pub pending: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<Ask>,
+    /// It is done apart, and looked at before it is told as done (S-100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<Work>,
     /// The conversation it was made in.
     pub run: String,
     #[serde(default)]
@@ -157,6 +163,7 @@ impl Task {
             wake: None,
             pending: vec![],
             ask: None,
+            work: None,
             run: run.to_owned(),
             log: vec![],
         }
@@ -370,6 +377,41 @@ pub fn close(root: &Path, id: &str, why: &str, now_ms: i64) -> Result<Task, Stri
     })
 }
 
+/// The platform closes what is long done: a task left `resuelta` `CLOSE_DONE_MS` ago, or made only
+/// for what waited for a yes that is answered. Those it closed.
+pub fn close_done(root: &Path, now_ms: i64) -> Vec<Task> {
+    let due = |t: &Task| {
+        t.state == TaskState::Resuelta
+            && t.pending.is_empty()
+            && (t.aside() || now_ms - t.updated_ms >= CLOSE_DONE_MS)
+    };
+    if !list(root).iter().any(due) {
+        return vec![];
+    }
+    let Ok(_guard) = lock(root) else {
+        return vec![];
+    };
+    (list(root).into_iter().filter(due))
+        .filter_map(|t| {
+            change(root, t, now_ms, |t| {
+                t.state = TaskState::Cerrada;
+                t.say(now_ms, "closed by itself: it was done");
+                Ok(())
+            })
+            .ok()
+        })
+        .collect()
+}
+
+/// Task `id` never was: what it was made for could not begin.
+pub(crate) fn forget(root: &Path, id: &str) {
+    if valid_id(id)
+        && let Ok(_guard) = lock(root)
+    {
+        let _ = fs::remove_file(root.join(format!("{id}.json")));
+    }
+}
+
 /// `wake_set`: task `task` (or a new one named after the wake) is held until wake `wake_id` at
 /// `at_ms`.
 pub fn hold_for_wake(
@@ -433,7 +475,10 @@ pub fn wake_settled(root: &Path, wake_id: &str, s: &WakeState, now_ms: i64) {
         let _ = change(root, t, now_ms, |t| {
             match s {
                 WakeState::Fired { .. } => {
-                    if t.state == TaskState::Detenida {
+                    // One done apart that is over is not taken up by it.
+                    if t.state == TaskState::Detenida
+                        && t.work.as_ref().is_none_or(crate::work::Work::on)
+                    {
                         t.state = TaskState::Trabajando;
                     }
                     t.say(now_ms, &format!("wake {wake_id} fired"));
@@ -455,9 +500,9 @@ pub fn wake_settled(root: &Path, wake_id: &str, s: &WakeState, now_ms: i64) {
 /// Waiting, it joins the newest open task of its conversation that Clio works on or that already
 /// waits for the person, or a new one (`ASIDE_TITLE`); the task waits for the person
 /// (`listo_para_ti`). Answered, it leaves its task. A task with nothing more waiting goes on
-/// (`trabajando`) when approved or is held (`detenida`) when not; one made only for what waited has
-/// nothing left to do either way, and is left `resuelta` for the person to close. Best effort: the
-/// item is what counts.
+/// (`trabajando`) when approved or is held (`detenida`) when not; one done apart goes on either way
+/// (who does it is told), and one made only for what waited has nothing left to do, and is closed.
+/// Best effort: the item is what counts.
 pub fn pending_saved(
     root: &Path,
     id: &str,
@@ -485,7 +530,13 @@ pub fn pending_saved(
             t.say(now_ms, &format!("{id} {said}"));
             if t.pending.is_empty() && t.state == TaskState::ListoParaTi {
                 t.state = if t.aside() {
-                    TaskState::Resuelta
+                    TaskState::Cerrada
+                } else if let Some(w) = &t.work {
+                    // Over, nobody goes on with it for that.
+                    match w.on() {
+                        true => TaskState::Trabajando,
+                        false => t.state,
+                    }
                 } else if ok {
                     TaskState::Trabajando
                 } else {
@@ -502,12 +553,15 @@ pub fn pending_saved(
                 t.say(now_ms, &format!("{id} waits for the person's yes"));
                 Ok(())
             };
+            let place = run_channel(root, run);
             let newest = list(root)
                 .into_iter()
-                .filter(|t| {
-                    t.run == run
-                        && matches!(t.state, TaskState::Trabajando | TaskState::ListoParaTi)
+                .filter(|t| match &t.work {
+                    Some(w) if w.key == place => true,
+                    // What the conversation that asked sets aside is not of the work apart.
+                    w => t.run == run && w.is_none(),
                 })
+                .filter(|t| matches!(t.state, TaskState::Trabajando | TaskState::ListoParaTi))
                 .max_by_key(|t| (t.updated_ms, number(&t.id)));
             match newest {
                 Some(t) => change(root, t, now_ms, wait),
@@ -557,6 +611,20 @@ fn line_of(t: &Task) -> String {
     if !t.pending.is_empty() {
         s.push_str(&format!(" · waits for: {}", t.pending.join(", ")));
     }
+    if let Some(w) = t.work.as_ref().filter(|w| w.on()) {
+        let (n, of) = w.progress();
+        s.push_str(match w.phase {
+            Phase::Queued => " · done apart: it waits its turn",
+            Phase::Reviewing => " · done apart: its result is being looked at",
+            _ => " · done apart: on it now",
+        });
+        if of > 0 {
+            s.push_str(&format!(" ({n} of {of} steps)"));
+        }
+        if let Some(now) = w.steps.iter().find(|s| s.state == "now") {
+            s.push_str(&format!(": {}", one_line(&now.text)));
+        }
+    }
     if !t.note.is_empty() {
         let note: String = t.note.chars().take(200).collect();
         s.push_str(&format!("\n  {}", one_line(&note)));
@@ -572,6 +640,9 @@ impl ToolHost {
         let (Some(cfg), Some(h)) = (&self.wakes, &self.host) else {
             return no("tasks/not-here", NOT_HERE);
         };
+        if req.tool == "task_start" {
+            return self.task_start(req, args);
+        }
         let root = beside(&cfg.root);
         let arg = |k: &str| {
             args.get(k)
@@ -631,6 +702,7 @@ impl ToolHost {
         let now = now_ms();
         let id = arg("id").unwrap_or("");
         let shown_id = one_line(&self.clean(id));
+        let mut settled = Settled::default();
         // What costs nothing first: the lengths, and the task there.
         let made = if req.tool == "task_add" {
             let Some(title) = &title else {
@@ -669,11 +741,30 @@ impl ToolHost {
             if state.is_none() && texts.is_empty() {
                 return no("tasks/limit", "say what changes: state, title, note or log");
             }
+            settled = match self.settles(req, args, &t, state) {
+                Ok(s) => s,
+                Err((rule, why)) => return no(rule, &why),
+            };
+            // What the look at it says is kept with the task: a text as the others.
+            for l in settled.looked.iter().flat_map(|(a, b)| a.iter().chain(b)) {
+                match self.try_clean(l) {
+                    None => return no("tasks/vault", NO_VAULT),
+                    Some(c) if c != *l => return no("tasks/secret", SECRET),
+                    Some(_) => {}
+                }
+            }
             None
         };
         let apply = |t: &mut Task| {
             if let Some(s) = state {
                 t.state = s;
+            }
+            if let Some(w) = t.work.as_mut().filter(|_| settled.over) {
+                w.phase = Phase::Over;
+                if let Some((checked, unchecked)) = &settled.looked {
+                    w.checked.clone_from(checked);
+                    w.unchecked.clone_from(unchecked);
+                }
             }
             if let Some(x) = &title {
                 t.title.clone_from(x);
@@ -697,8 +788,11 @@ impl ToolHost {
         }
         // A conversation that read outside text may have been told what to write. With no judge
         // to read it nothing is kept.
-        if self.is_tainted(&req.session) && !texts.is_empty() {
-            let all: Vec<&str> = texts.iter().map(|(_, v)| v.as_str()).collect();
+        if self.is_tainted(&req.session) && !(texts.is_empty() && settled.looked.is_none()) {
+            let looked = settled.looked.iter().flat_map(|(a, b)| a.iter().chain(b));
+            let all: Vec<&str> = (texts.iter().map(|(_, v)| v.as_str()))
+                .chain(looked.map(String::as_str))
+                .collect();
             match self.verdict_own(&all.join("\n"), &req.tool) {
                 TextVerdict::Clean => {}
                 TextVerdict::Injection => {
@@ -736,11 +830,26 @@ impl ToolHost {
         ) {
             eprintln!("clio-toolhost: the action log lost a line: {e}");
         }
-        self.task_yes(
-            req,
-            "tasks/kept",
-            format!("task {} «{}»: {}", t.id, t.title, t.state.name()),
-        )
+        let mut said = format!("task {} «{}»: {}", t.id, t.title, t.state.name());
+        if let Some(w) = t.work.as_ref().filter(|_| settled.over) {
+            if state == Some(TaskState::Detenida)
+                && let Some(port) = &self.channel.port
+            {
+                port.halt(&w.key);
+            }
+            // Its documents go under the answer that tells the person (`chat::shown`).
+            for d in &w.docs {
+                if let Some(d) = crate::artifacts::get(&crate::artifacts::beside(&root), d) {
+                    said.push_str(&format!(
+                        "\ndocument {} · v{} · «{}»",
+                        d.id,
+                        d.version(),
+                        d.title
+                    ));
+                }
+            }
+        }
+        self.task_yes(req, "tasks/kept", said)
     }
 
     pub(crate) fn task_yes(&self, req: &Request, rule: &str, content: String) -> Response {
@@ -1124,11 +1233,11 @@ mod tests {
         // A task made only for what waited has nothing left: resolved, approved or not.
         pending_saved(&root, "aa01", "r1", "exec", Some(false), NOW + 9);
         let t1 = get(&root, "t1").unwrap();
-        assert_eq!((t1.state, t1.pending.len()), (TaskState::Resuelta, 0));
+        assert_eq!((t1.state, t1.pending.len()), (TaskState::Cerrada, 0));
         assert!(t1.log.last().unwrap().text.contains("not done"));
         pending_saved(&root, "ee05", "r9", "exec", None, NOW + 9);
         pending_saved(&root, "ee05", "r9", "exec", Some(true), NOW + 9);
-        assert_eq!(get(&root, "t4").unwrap().state, TaskState::Resuelta);
+        assert_eq!(get(&root, "t4").unwrap().state, TaskState::Cerrada);
         // Answered twice, or never linked: nothing changes.
         let before = list(&root);
         pending_saved(&root, "aa01", "r1", "exec", Some(true), NOW + 10);
@@ -1168,5 +1277,49 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), 8);
+    }
+
+    // S-89: what is long done closes by itself, by the clock of the platform.
+    #[test]
+    fn what_is_done_closes_three_days_later() {
+        let (_t, root) = store();
+        let done = |now: i64| {
+            let t = put(&root, "r1", now);
+            update(&root, &t.id, now, |t| {
+                t.state = TaskState::Resuelta;
+                Ok(())
+            })
+            .unwrap()
+            .id
+        };
+        let (old, new) = (done(NOW), done(NOW + H));
+        let on = put(&root, "r1", NOW).id;
+        assert!(close_done(&root, NOW + CLOSE_DONE_MS - 1).is_empty());
+        let closed: Vec<_> = (close_done(&root, NOW + CLOSE_DONE_MS).into_iter())
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(closed, std::slice::from_ref(&old));
+        let state = |id: &str| get(&root, id).unwrap().state;
+        assert_eq!(state(&old), TaskState::Cerrada);
+        assert_eq!(state(&new), TaskState::Resuelta);
+        assert_eq!(state(&on), TaskState::Trabajando);
+        // One made only for a yes, from before they closed as they were answered: at once.
+        let aside = Task::new("Visto bueno: bash", "r1", TaskState::Resuelta, By::Clio);
+        let id = add(&root, aside, NOW + H).unwrap().id;
+        close_done(&root, NOW + H);
+        assert_eq!(state(&id), TaskState::Cerrada);
+    }
+
+    // A task kept by a Clio from before reads as it was.
+    #[test]
+    fn a_task_from_before_has_no_work() {
+        let (_t, root) = store();
+        let t = put(&root, "r1", NOW);
+        assert!(
+            !fs::read_to_string(root.join("t1.json"))
+                .unwrap()
+                .contains("work")
+        );
+        assert!(t.work.is_none());
     }
 }
