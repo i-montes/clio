@@ -38,8 +38,8 @@ use std::time::{Duration, Instant};
 use clio_brain::control::Stop;
 use clio_brain::pi::launch::valid_id;
 use clio_brain::pi::preprompt::{
-    DOC_ASK, IDEA_AGAIN_ASK, IDEA_ASK, NEWS_ASK, NOTE_ASK, RESUME_ASK, WAKE_ASK, WORK_MORE_ASK,
-    is_nothing, is_reaction,
+    DOC_ASK, IDEA_AGAIN_ASK, IDEA_ASK, LEFT_UNREAD, NEWS_ASK, NOTE_ASK, RESUME_ASK, WAKE_ASK,
+    WORK_MORE_ASK, is_nothing, is_reaction,
 };
 use clio_brain::pi::rpc::{Cancel, ContextUsage, Event, RunSummary};
 use clio_toolhost::grant;
@@ -1072,6 +1072,12 @@ fn run_with(
         super::task_work::begins(d, &key);
     }
     let read = super::web::chat::is_read(d, &key);
+    // Before the session opens, which writes in it.
+    let unread = [WAKE_ASK, NEWS_ASK].contains(&ask) && super::web::chat::left_unread(d, &key);
+    let said = data
+        .filter(|_| unread)
+        .map(|t| format!("{LEFT_UNREAD}\n{t}"));
+    let data = said.as_deref().or(data);
     let s = match (c.open)() {
         Ok(s) => s,
         Err(e) => {

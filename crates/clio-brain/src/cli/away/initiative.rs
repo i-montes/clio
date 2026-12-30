@@ -274,6 +274,8 @@ fn goes_on(d: &Dirs, c: &Channel, now: Now, may: May<'_>) -> bool {
         // One Clio could not even begin waits for the person.
         && (channel_head(d, &c.key).is_some() || o.last_ms > 0)
         && needs_yes(d, &c.key) == 0
+        // More on top of what they have not read is noise.
+        && !chat::left_unread(d, &c.key)
         && free(d, &c.key, may)
 }
 
@@ -803,6 +805,9 @@ fn today(d: &Dirs, c: &Channel, o: &Own, now: Now, quiet: bool) -> String {
     }
     if o.done && o.day == now.day() {
         return "you had your turn there today".into();
+    }
+    if chat::left_unread(d, &c.key) {
+        return "it waits for the person to read your last message there".into();
     }
     "you go on there another day".into()
 }

@@ -447,7 +447,7 @@ fn request(d: &Dirs, st: &St, now: i64) -> String {
             attention(d, since),
         ),
         section(
-            "What earlier rounds told the person, still open (key: state — notice; reuse these keys):",
+            "What earlier rounds told the person, still open (key: state — notice; reuse these keys, and tell one again only when what the person has to know or do changed):",
             told,
         ),
     ]
