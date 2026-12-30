@@ -312,7 +312,10 @@ fn the_rounds_request_is_built_from_clios_records_only() {
         );
     }
     let req = request(&d, &st, now);
-    let told = req.split("reuse these keys):\n").nth(1).unwrap();
+    let told = req
+        .split("what the person has to know or do changed):\n")
+        .nth(1)
+        .unwrap();
     assert_eq!(
         told.lines().count(),
         clio_brain::pi::round::MAX_TOLD,

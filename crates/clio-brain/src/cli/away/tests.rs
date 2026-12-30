@@ -1660,6 +1660,33 @@ fn run_wake(
     .unwrap()
 }
 
+// S-82: a wake's turn is told when the person has not opened, on the page, what she last said there;
+// once they did, or when they read at the terminal, it carries its note alone.
+#[test]
+fn a_wake_knows_when_her_last_messages_are_unread() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    crate::cli::channels::all(&d);
+    pi_session(&d, "r1");
+    let page = d.data.join("web/chat/principal.json");
+    fs::create_dir_all(page.parent().unwrap()).unwrap();
+    for (state, unread) in [
+        (json!({"page": true, "read_ms": 1}), true),
+        (json!({"page": true, "read_ms": i64::MAX}), false),
+        (json!({"page": false, "read_ms": 1}), false),
+        (json!({}), false),
+    ] {
+        fs::write(&page, state.to_string()).unwrap();
+        let w = put_wake(&d, "r1", T0, None);
+        let fake = Arc::new(Fake::new(Box::new(|_, _, _| said("nothing"))));
+        assert_eq!(run_wake(&d, &w.id, T0, &fake, &ok), Outcome::Done);
+        let said = fake.said();
+        let judged = said.iter().find(|x| x.starts_with("judged ")).unwrap();
+        assert_eq!(judged.contains(LEFT_UNREAD), unread, "{state}: {judged}");
+        assert!(judged.contains("wake «"), "{judged}");
+    }
+}
+
 // S-82: a due wake starts `clio away run <run> wake <id>` in its conversation, detached; the look
 // claims nothing (whoever runs it does), and a wake not yet due, or with no `systemd-run`, starts
 // nothing.

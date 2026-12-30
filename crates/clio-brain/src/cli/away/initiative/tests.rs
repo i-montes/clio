@@ -1168,6 +1168,20 @@ fn a_channel_that_waits_for_the_person_does_not_go_on() {
         fs::create_dir_all(&st).unwrap();
         fs::write(st.join("ab12.json"), p.to_string()).unwrap();
     };
+    // Her last message there, left unread on the page: she adds nothing to it until it is opened.
+    let page = |read_ms: i64| {
+        let state = json!({"page": true, "read_ms": read_ms});
+        fs::write(d.data.join("web/chat/casa.json"), state.to_string()).unwrap();
+    };
+    page(1);
+    assert!(!due(at), "unread");
+    let said = facts(&d, at, 0).0;
+    assert!(
+        said.contains("casa · it waits for the person to read your last message there"),
+        "{said}"
+    );
+    page(i64::MAX);
+    assert!(due(at), "read");
     item("r2");
     assert_eq!(pending::waiting(&d).len(), 1);
     assert!(!due(at), "it waits for a yes");

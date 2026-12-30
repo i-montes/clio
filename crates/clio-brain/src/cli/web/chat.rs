@@ -409,6 +409,12 @@ pub(crate) fn is_read(d: &Dirs, key: &str) -> bool {
         .is_none_or(|l| l <= read_ms)
 }
 
+/// Whether the person, who reads channel `key` on the page, has not opened it since the last thing
+/// said there. What is read at the terminal is not known: `false`.
+pub(crate) fn left_unread(d: &Dirs, key: &str) -> bool {
+    with_state(d, key, |s| s.page && s.read_ms > 0).unwrap_or(false) && !is_read(d, key)
+}
+
 /// What was said in channel `key` until now is nothing the person has to read.
 pub(crate) fn mark_read(d: &Dirs, key: &str) {
     if let Err(e) = with_state(d, key, |s| s.read_ms = now_ms()) {
