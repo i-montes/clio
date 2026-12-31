@@ -6,6 +6,9 @@
 //! chats (`cli::work`), and starts the turn that looks at it. That turn alone may leave the task
 //! `resuelta`, once it opened something and said what it looked at and what it did not; or it sends
 //! it back, `MAX_RETURNS` times at most.
+//!
+//! Who does it may ask that conversation something while it works (`task_update`, `question`),
+//! `MAX_ASKS` times at most: the answer is one more `task_start`, or the person's.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -24,6 +27,10 @@ pub const MAX_LINES: usize = 8;
 pub const MAX_LINE: usize = 300;
 /// How often the look at it may send it back; what the person asks for starts the count again.
 pub const MAX_RETURNS: u8 = 2;
+/// How often who does it may ask, and how long a question is; what the person asks for starts the
+/// count again.
+pub const MAX_ASKS: u8 = 3;
+pub const MAX_QUESTION: usize = 2_000;
 /// The person's messages that go with a brief: how many, and how much of each and of all.
 const MAX_MESSAGES: u64 = 10;
 const MAX_MESSAGE: usize = 32_000;
@@ -84,6 +91,23 @@ pub struct Step {
     pub state: String,
 }
 
+/// What who does it asked of the conversation that asked for it, until it is answered.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    pub text: String,
+    /// It went there (the brain's word).
+    #[serde(default)]
+    pub put: bool,
+    /// Only the person can answer it, and they were asked.
+    #[serde(default)]
+    pub person: bool,
+    /// Failed turns in a row there, and when the next one may go.
+    #[serde(default)]
+    pub tries: u8,
+    #[serde(default)]
+    pub next_ms: i64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Work {
     /// The conversation where it is done (`Channel::task`).
@@ -112,6 +136,11 @@ pub struct Work {
     pub most: usize,
     #[serde(default)]
     pub returns: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<Question>,
+    /// The questions it asked.
+    #[serde(default)]
+    pub asks: u8,
     #[serde(default)]
     pub checked: Vec<String>,
     #[serde(default)]
@@ -138,6 +167,11 @@ impl Work {
         self.phase != Phase::Over
     }
 
+    /// What it asked waits for the person's answer.
+    pub fn asks_person(&self) -> bool {
+        self.question.as_ref().is_some_and(|q| q.person)
+    }
+
     /// Its steps done, and all of them.
     pub fn progress(&self) -> (usize, usize) {
         let done = self.steps.iter().filter(|s| s.state == "done").count();
@@ -154,6 +188,9 @@ const NO_VAULT: &str = "the vault could not filter the person's messages: nothin
 const OWN: &str = "this task is yours to do, and its state is kept by itself: end with your report, and the conversation that asked for it looks at the result";
 const LOOKED_AT: &str = "this task is being done apart: only the turn that looks at its result leaves it resuelta. To stop it, detenida; to change what is asked, task_start with its id";
 const LOOK: &str = "you have opened nothing of the result in this turn: the report is not the result. Open the file, the page or the document, or run it, and then say what you looked at";
+const NO_ASK: &str =
+    "only who does a task asks with question, about that task and while it is being done";
+const ASKED: &str = "your last question has no answer yet: it reaches you here when it comes";
 const SAY: &str = "say what you opened or ran (checked, 1 to 8 lines) and what you did not (unchecked, [] when nothing is left)";
 
 fn missing(id: &str) -> String {
@@ -216,6 +253,14 @@ pub fn whole(t: &Task, w: &Work) -> String {
     out
 }
 
+/// What the turn that answers a question of who does it is given.
+pub fn to_answer(t: &Task, w: &Work, question: &str) -> String {
+    format!(
+        "{}\n\nwhat who does it asks, from here to the end:\n{question}",
+        whole(t, w)
+    )
+}
+
 /// What the look at it is given: all that was asked and how it went. `report`: the last message of
 /// who did it.
 pub fn to_review(t: &Task, w: &Work, report: &str) -> String {
@@ -272,6 +317,8 @@ fn fits(k: &str, lines: &[String]) -> Result<(), String> {
 pub(crate) struct Settled {
     pub(crate) looked: Option<(Vec<String>, Vec<String>)>,
     pub(crate) over: bool,
+    /// What who does it asked is the person's to answer.
+    pub(crate) person: bool,
 }
 
 impl ToolHost {
@@ -304,10 +351,34 @@ impl ToolHost {
         t: &Task,
         state: Option<TaskState>,
     ) -> Result<Settled, (&'static str, String)> {
+        let question = args.get("question").and_then(Value::as_str);
+        let does = self.doing().as_deref() == Some(&t.id);
+        if question.is_some() && !(does && t.work.as_ref().is_some_and(Work::on)) {
+            return Err(("work/question", NO_ASK.into()));
+        }
         let Some(w) = &t.work else {
             return Ok(Settled::default());
         };
-        if self.doing().as_deref() == Some(&t.id) {
+        if let Some(q) = question {
+            if w.question.is_some() {
+                return Err(("work/question", ASKED.into()));
+            }
+            if w.asks >= MAX_ASKS {
+                return Err((
+                    "work/question",
+                    format!(
+                        "you asked {MAX_ASKS} times already: decide what is best for what was asked, and say in your report what you assumed"
+                    ),
+                ));
+            }
+            if q.trim().is_empty() || q.chars().count() > MAX_QUESTION {
+                return Err((
+                    "work/question",
+                    format!("a question is 1 to {MAX_QUESTION} characters"),
+                ));
+            }
+        }
+        if does {
             return match state.is_some() || args.contains_key("title") {
                 true => Err(("work/own", OWN.into())),
                 false => Ok(Settled::default()),
@@ -323,6 +394,15 @@ impl ToolHost {
                 true => Err(("work/looked-at", LOOKED_AT.into())),
                 false => Ok(Settled::default()),
             };
+        }
+        // The turn that answers who does it: it goes on, and that answer is the person's.
+        let answers = w.question.is_some()
+            && (self.reviewing(&req.session)).is_some_and(|(id, _)| id == t.id);
+        if state == TaskState::ListoParaTi && answers {
+            return Ok(Settled {
+                person: true,
+                ..Settled::default()
+            });
         }
         // One the person or another conversation changed meanwhile is at work again.
         let review = (self.reviewing(&req.session))
@@ -350,6 +430,7 @@ impl ToolHost {
                 Ok(Settled {
                     looked: Some((checked, unchecked)),
                     over: true,
+                    person: false,
                 })
             }
             _ => Err(("work/looked-at", LOOKED_AT.into())),
@@ -445,7 +526,11 @@ impl ToolHost {
         // The look at it sends it back; the person's own change starts the count again.
         let back = (self.reviewing(&req.session)).is_some_and(|(r, _)| r == id && !id.is_empty());
         let theirs = !back && self.ordered(&req.session);
-        if !theirs && begun.as_ref().is_some_and(|w| w.returns >= MAX_RETURNS) {
+        // The answer to what who does it asked: from the turn that is for it, or the person's.
+        let asked = (begun.as_ref().and_then(|w| w.question.as_ref()))
+            .filter(|q| back || theirs && q.person)
+            .map(|q| q.text.clone());
+        if !theirs && asked.is_none() && begun.as_ref().is_some_and(|w| w.returns >= MAX_RETURNS) {
             return no(
                 "work/returns",
                 &format!(
@@ -479,6 +564,10 @@ impl ToolHost {
                 words.push(short);
             }
         }
+        let brief = &match &asked {
+            Some(q) => format!("you asked: «{q}»\nthe answer: {brief}"),
+            None => brief.to_owned(),
+        };
         let now = now_ms();
         let more = begun.is_some();
         let new = there.is_none();
@@ -529,10 +618,16 @@ impl ToolHost {
                 if !back {
                     w.ordered = theirs;
                 }
+                if theirs {
+                    w.asks = 0;
+                }
                 w.returns = match theirs || !more {
                     true => 0,
-                    false => w.returns + 1,
+                    false => w.returns + u8::from(asked.is_none()),
                 };
+                if asked.is_some() {
+                    w.question = None;
+                }
                 if w.phase != Phase::Working {
                     w.phase = Phase::Queued;
                 }
@@ -543,6 +638,7 @@ impl ToolHost {
                 t.say(
                     now,
                     match (back, more) {
+                        _ if asked.is_some() => "what it asked was answered",
                         (true, _) => "sent back: something was not right",
                         (_, true) => "changed while it is done",
                         _ => "begun apart",
@@ -576,6 +672,16 @@ impl ToolHost {
             None,
         ) {
             eprintln!("clio-toolhost: the action log lost a line: {e}");
+        }
+        if back && asked.is_some() {
+            return self.task_yes(
+                req,
+                "work/answered",
+                format!(
+                    "your answer goes to who does task {}. The person is told nothing of it: end this turn with the word nothing, alone",
+                    t.id
+                ),
+            );
         }
         if back {
             return self.task_yes(

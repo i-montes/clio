@@ -2831,6 +2831,114 @@ fn a_task_is_done_apart_looked_at_sent_back_and_told_once() {
     );
 }
 
+// S-100: the whole way of a question. Who does a task asks where it was asked for, and ends with its
+// checklist open: it is not told to go on until the answer comes, which is Clio's and shown to nobody;
+// then it goes on, and the person hears of it once, at the end.
+#[test]
+fn who_does_a_task_asks_and_goes_on_with_the_answer() {
+    if !can("task_question") {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    let use_it = |name: &str, args: Value| {
+        let mut args = args;
+        args["reason"] = json!("la tarea");
+        json!({"tool_calls": [{"name": name, "arguments": args}]})
+    };
+    let steps = |a: &str, b: &str| {
+        use_it(
+            "todo_write",
+            json!({"items": [{"text": "Buscar las ventas", "status": a},
+                {"text": "Escribir el informe", "status": b}]}),
+        )
+    };
+    let model = json!([
+        // The person's conversation.
+        use_it("task_start", json!({"title": "Informe de ventas", "brief": "Las ventas están en la memoria.",
+            "done": ["trae el total"]})),
+        {"text": "Ya estoy en eso."},
+        // Who does it.
+        steps("done", "in_progress"),
+        use_it("task_update", json!({"id": "t1", "question": "¿Por mes o por tienda? Yo iría por mes."})),
+        {"text": "Espero saber si va por mes."},
+        // The answer.
+        use_it("task_start", json!({"id": "t1", "brief": "Por mes, como los de antes."})),
+        {"text": "nothing"},
+        // It goes on.
+        use_it("doc_write", json!({"title": "Informe de ventas", "body": "## Por mes\n\nTotal: 120.\n"})),
+        steps("done", "done"),
+        {"text": "Escribí el informe, por mes."},
+        // The look at it.
+        use_it("doc_read", json!({"id": "informe-de-ventas"})),
+        use_it("task_update", json!({"id": "t1", "state": "resuelta",
+            "checked": ["abrí el informe: total 120"], "unchecked": []})),
+        {"text": "El informe está listo: se vendieron 120."}
+    ]);
+    let (provider, _vault, _judged) = by_herself(r, &model, |_| {});
+    let (_server, page) = page(r);
+    page("GET", "/api/channels", &json!({}));
+    let ask = json!({"text": "hazme el informe de ventas", "client_id": "c1", "files": []});
+    assert_eq!(page("POST", "/api/channels/principal/send", &ask).0, 200);
+    let turn = |key: &str| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let said = clio_ok(r, &["away", "web", key]);
+            if said.contains("away: done") {
+                return;
+            }
+            let waits = said.contains("away: busy") && std::time::Instant::now() < until;
+            assert!(waits, "{key}: {said}");
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+    };
+    let task = || page("GET", "/api/tasks", &json!({})).1["tasks"][0].clone();
+    turn("principal");
+    let key = task()["work"]["key"].as_str().unwrap().to_owned();
+    turn(&key);
+    // It ended with a step open, and was not told to go on.
+    assert_eq!(provider.requests().len(), 5);
+    turn("principal");
+    turn(&key);
+    turn("principal");
+    let t = task();
+    assert_eq!(
+        (&t["state"], &t["work"]["phase"], &t["work"]["asks"]),
+        (&json!("resuelta"), &json!("over"), &json!(false)),
+        "{t}"
+    );
+    let asked = provider.requests();
+    assert_eq!(asked.len(), 13);
+    use clio_brain::pi::preprompt::{QUESTION_ASK, WORK_MORE_ASK};
+    for (n, parts) in [
+        (5, [QUESTION_ASK, "¿Por mes o por tienda? Yo iría por mes."]),
+        (
+            7,
+            [WORK_MORE_ASK, "the answer: Por mes, como los de antes."],
+        ),
+    ] {
+        let body = asked[n]["body"].to_string();
+        for part in parts {
+            assert!(body.contains(part), "{n}: {part}");
+        }
+    }
+    let (_, all) = page("GET", "/api/channels/principal/messages", &json!({}));
+    let texts: Vec<&str> = (all["items"].as_array().unwrap().iter())
+        .filter_map(|m| m["text"].as_str().filter(|t| !t.is_empty()))
+        .collect();
+    let last = "El informe está listo: se vendieron 120.";
+    assert_eq!(
+        texts,
+        ["hazme el informe de ventas", "Ya estoy en eso.", last],
+        "{all}"
+    );
+    let (_, told) = page("POST", "/api/notices", &json!({}));
+    let told: Vec<&str> = (told["notices"].as_array().unwrap().iter())
+        .map(|n| n["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(told, ["Ya estoy en eso.", last]);
+}
+
 /// What a test of bypass from the page needs: `by_herself` with principal begun, and bypass turned
 /// off by a judge's flag, as one before 2026-12-23 left it. What must live as long as the test, what
 /// the judge was sent, Clio's data and the conversation.

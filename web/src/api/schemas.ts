@@ -319,6 +319,8 @@ export const TasksSchema = z.object({
         .object({
           key: z.string(),
           phase: z.enum(["queued", "working", "reviewing", "over"]),
+          /** It asked something only the person can answer, in the channel that asked for it. */
+          asks: z.boolean().optional(),
           steps: z.array(z.object({ text: z.string(), state: z.enum(["done", "now", "next"]) })),
           checked: z.array(z.string()),
           unchecked: z.array(z.string()),

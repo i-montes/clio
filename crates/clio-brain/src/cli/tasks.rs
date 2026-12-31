@@ -205,6 +205,7 @@ pub(crate) fn json_of(t: &Task) -> serde_json::Value {
         "work": t.work.as_ref().map(|w| serde_json::json!({
             "key": w.key,
             "phase": w.phase,
+            "asks": w.on() && w.asks_person(),
             "steps": w.steps.iter().map(|s| serde_json::json!({
                 "text": sanitize::line(&s.text),
                 "state": s.state,
