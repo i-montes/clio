@@ -79,6 +79,14 @@ fn answer(v: &Value) -> Value {
         _ => "Para",
     };
     match v["op"].as_str().unwrap() {
+        "look" if a["fields"].is_array() => {
+            let seen = |f: &Value| match f["ref"].as_str() {
+                Some("e7") => json!({ "role": "checkbox", "name": "Allow access", "text": "" }),
+                _ => json!({ "role": "textbox", "name": "Para", "text": "" }),
+            };
+            let all: Vec<_> = a["fields"].as_array().unwrap().iter().map(seen).collect();
+            json!({ "ok": true, "data": { "site": "correo.example", "fields": all } })
+        }
         "look" if a["ref"] == "e9" => json!({ "ok": false, "text": "Ref e9 is gone" }),
         "look" => json!({ "ok": true, "data": {
             "role": "button", "name": name, "text": name, "site": "correo.example",
@@ -221,9 +229,26 @@ fn she_uses_it_alone_but_what_is_done_in_the_persons_name_waits() {
     assert!(!grant::covers(&p), "nor does a window");
     let r = ask(&h, on("press", json!({ "ref": "e2", "key": "Enter" })));
     assert_eq!(r.decision.outcome, "ask");
-    let r = ask(&h, on("dialog", json!({ "accept": true })));
+    let r = ask(
+        &h,
+        on(
+            "dialog",
+            json!({ "accept": true, "text": "eva@example.com" }),
+        ),
+    );
     assert_eq!(r.decision.outcome, "ask");
-    assert_eq!(e.waiting().len(), 3);
+    // A box that gives permission is ticked by the person's yes too, and it says which one.
+    let tick = json!({ "fields": [{ "ref": "e1", "value": "x" }, { "ref": "e7", "value": true }] });
+    let r = ask(&h, on("fill", tick));
+    assert_eq!(r.decision.outcome, "ask", "{r:?}");
+    let whats: Vec<String> = e.waiting().iter().map(|p| p.what.clone()).collect();
+    for what in [
+        "accept «¿Borrar todo?» writing «eva@example.com» on correo.example",
+        "fill on correo.example: [[\"Para\",\"x\"],[\"Allow access\",\"true\"]]",
+    ] {
+        assert!(whats.iter().any(|w| w == what), "{whats:?}");
+    }
+    assert_eq!(e.waiting().len(), 4);
     assert_eq!(e.acts().len(), 8, "none of them was done");
 
     // The person's yes does it once, exactly as it was shown.

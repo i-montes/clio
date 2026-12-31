@@ -1084,6 +1084,7 @@ mod tests {
                 Some(crate::mcp::ASK_ARGS),
                 Some(UNLISTED_KEPT),
                 Some(crate::manage::ALLOW_TOOL),
+                Some(PAGE_ACT),
                 Some(SERVER_CONFIRMS),
                 Some("another reason"),
             ] {

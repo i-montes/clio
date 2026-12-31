@@ -196,6 +196,37 @@ fn an_order_goes_to_its_browser_and_its_answer_comes_back() {
     assert_eq!(said["ok"], false);
 }
 
+// S-102: an order waits for the browser to end what it is doing, also when that takes longer than
+// a free one has to answer (an approved act behind a long wait is not lost).
+#[test]
+fn an_order_behind_a_long_one_is_not_lost() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    let r = start(&d);
+    let who = login(&r);
+    let port = r.port;
+    let (key, id) = connect(&r, &who, "Chrome · macOS");
+    ext(port, "next", &key, &json!({ "focused_ms": 0 }));
+    std::thread::scope(|s| {
+        let first = s.spawn(|| order(&d, &json!({ "op": "wait", "browser": id })));
+        let job = value(&ext(port, "next", &key, &json!({ "focused_ms": 0 })));
+        assert_eq!(job["op"], "wait");
+        let second = s.spawn(|| order(&d, &json!({ "op": "click", "browser": id })));
+        std::thread::sleep(Duration::from_millis(2500));
+        ext(
+            port,
+            "done",
+            &key,
+            &json!({ "n": job["n"], "ok": true, "text": "waited" }),
+        );
+        // It takes a moment to ask again.
+        std::thread::sleep(Duration::from_millis(600));
+        answers_one(port, &key, 0).join().unwrap();
+        assert_eq!(first.join().unwrap()["text"], "waited");
+        assert_eq!(second.join().unwrap()["ok"], true);
+    });
+}
+
 // The extension comes from the page as a zip its reader opens, for the person's session only.
 #[test]
 fn the_page_hands_over_the_extension() {

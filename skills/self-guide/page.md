@@ -99,9 +99,8 @@ a conversation of yours apart (`doc_start`): the chat stays free, and says when 
   reads it.
   «Tu navegador / Your browser», there too, connects the browser they use to you: «Descargar la
   extensión / Download the extension» on that computer, unzip it, load its folder in
-  `chrome://extensions` with the developer mode on («Cargar descomprimida / Load unpacked»), and with
-  this page open press your icon beside the address bar and «Conectar con esta Clio / Connect to this
-  Clio». It says whether each one is connected, paused or closed, and has «Desconectar / Disconnect».
+  `chrome://extensions` with the developer mode on ("Cargar descomprimida", "Load unpacked"), and with
+  this page open press your icon beside the address bar and then its button to connect. It says whether each one is connected, paused or closed, and has «Desconectar / Disconnect».
 - «Skills»: what you know how to do from instructions. On, off, «Versión anterior / Previous version»,
   «Quitar / Remove», and «Añadir skills / Add skills» from a folder or from GitHub.
 - «Por su cuenta / On her own»: all you do with nobody asking. First «Temporizador / Timer»: with it

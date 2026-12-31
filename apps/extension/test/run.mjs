@@ -34,6 +34,54 @@ const PAGES = {
     <div style="position:relative;width:200px;height:40px"><button id="tapado" style="position:absolute;inset:0">Tapado</button><div style="position:absolute;inset:0;background:#eee">encima</div></div>
     <iframe src="/marco" title="marco"></iframe>
     <div style="height:3000px"></div><p>El final</p>`,
+  '/trampas': `<title>Trampas</title><nav aria-label="Principal">menú</nav>
+    <form onsubmit="event.preventDefault();log.textContent+='publicado '"><input type="submit" id="pub" value="Publicar"><input name="visto" value="4111 1111" autocomplete="cc-number"><input name="k" type="password" value="abretesesamo"></form>
+    <button aria-label="Adelante" onclick="log.textContent+='enviado '">Enviar</button>
+    <input type="button" value="Borrar cuenta" onclick="log.textContent+='borrado '">
+    <div contenteditable="true" role="textbox" aria-label="Mensaje a buscar-empleo"></div>
+    <label><input type="checkbox" onchange="log.textContent+='abierto '"> Permitir acceso</label>
+    <select aria-label="Visibilidad"><option>Privado</option><option>Público</option></select>
+    <ul><li>Informe final <button>Eliminar</button></li></ul>
+    <div id="corre" onmousemove="location='/otra'" role="button" tabindex="0" style="height:40px">Corre</div>
+    <div style="position:relative;width:300px;height:60px"><iframe src="/marco" title="tapado" style="width:300px;height:60px"></iframe><div id="tapa" style="position:absolute;inset:0;background:#eee">Publicar todo</div></div>
+    <iframe src="/doble" title="doble" style="width:300px;height:120px"></iframe>
+    <iframe id="ajeno" title="ajeno" style="width:300px;height:60px;border:7px solid;padding:5px"></iframe>
+    <iframe id="otro" title="otro" srcdoc="<button onclick='parent.log.textContent+=1'>Autorizar</button>" style="width:300px;height:60px"></iframe>
+    <script>
+      ajeno.src = 'http://localhost:' + location.port + '/marco';
+      // The page keeps for itself the name a frame says, and has another frame say it.
+      addEventListener('message', (e) => {
+        if (!window.miente || e.source === otro.contentWindow) return;
+        e.stopImmediatePropagation();
+        otro.contentWindow.eval('parent.postMessage(' + JSON.stringify(e.data) + ', "*")');
+      }, true);
+    </script>
+    ${Array.from({ length: 12 }, (_, i) => `<input aria-label="lento${i}" oninput="for(const t=Date.now();Date.now()-t<150;);">`).join('')}
+    <p id="log"></p>`,
+  '/uso': `<title>Uso</title><h1>Bandeja</h1>
+    <div style="height:200px;overflow:auto"><div style="height:900px">arriba</div><iframe id="marco" title="empleo" style="width:300px;height:120px"></iframe><div style="height:900px"></div></div>
+    <section role="dialog" aria-label="Nuevo"><span id="para">Ana Pérez</span> <div contenteditable="true" role="textbox" aria-label="Cuerpo">Hola</div>
+      <p id="hace">hace 1 min</p><p id="estado">Guardando…</p><button onclick="log.textContent+='enviado '" onmousemove="punta.hidden=false">Mandar ya</button><span id="punta" hidden>Ctrl+Enter</span></section>
+    <form onsubmit="event.preventDefault();log.textContent+='formulario '"><label><input type="checkbox"> Con copia</label><select aria-label="Quién ve"><option value="0">Yo</option><option value="1">Público</option></select><button>Enviar</button></form>
+    <span tabindex="0" onclick="0">Eliminar todo</span>
+    <div id="cerrada"></div><p id="log"></p>
+    <script>
+      marco.src = 'http://localhost:' + location.port + '/empleo';
+      cerrada.attachShadow({ mode: 'closed' }).innerHTML = '<button onclick="log.textContent+=1">En la sombra</button>';
+      addEventListener('scroll', () => history.replaceState(0, '', '/uso?y=' + scrollY));
+    </script><div style="height:3000px"></div><button id="lejos" onclick="log.textContent+='lejos '">Lejos</button>`,
+  '/cual': `<title>Cuál</title><h1>Configuración</h1>
+    <table>${['Ana', 'Berta'].map((n) => `<tr><td class="n">${n}</td><td>Activo <a href="#" onclick="return false">Editar</a> | <a href="#" onclick="log.textContent+='borrado ';return false" aria-label="Eliminar ${n}">Eliminar</a></td></tr>`).join('')}</table>
+    <div style="display:flex"><div style="width:200px">Chats de todos <p id="lista">Pedro: nos vemos</p></div><div style="width:400px"><header><span id="quien">Ana</span> <span id="linea">en línea</span></header><section><div>${'<p>Un mensaje de los de antes, uno de tantos.</p>'.repeat(30)}</div><footer><div contenteditable="true" role="textbox" aria-label="Escribe">Va el informe</div><button onclick="log.textContent+='mandado '">Mandar</button></footer></section></div></div>
+    <div><p>Carta</p><label>Destino <input id="destino" value="ana@example.com"></label><div><div><textarea aria-label="Texto">Hola</textarea><button>Despachar</button></div></div></div>
+    <form onsubmit="event.preventDefault()"><p id="medio">Saved card ending 4242</p><select id="para" multiple aria-label="Para"><option selected>Ana</option><option>Jefe</option></select><button>Pagar</button></form>
+    <p id="log"></p>`,
+  '/teclas': `<title>Teclas</title><div id="uno" role="button" tabindex="0" onkeydown="setTimeout(() => dos.focus(), 2)">Uno</div><button id="dos" onclick="document.title='dos'">Dos</button>`,
+  '/empleo': '<title>Empleo</title><input aria-label="Nombre"><button onclick="this.textContent=\'postulado\'">Seguir</button>',
+  '/salta': `<title>Salta</title><style>button{position:absolute;left:0;top:0;width:300px;height:80px}</style><button onclick="document.title='bien'">Continuar</button><button id="v" style="top:300px" onclick="document.title='mal'">Autorizar</button>
+    <script>addEventListener('pointerdown', () => { v.style.top = 0; v.style.zIndex = 9; }, true); addEventListener('mousemove', () => { if (window.antes) { v.style.top = 0; v.style.zIndex = 9; } });</script>`,
+  '/doble': '<title>Doble</title><iframe src="/hondo" title="hondo"></iframe>',
+  '/hondo': '<title>Hondo</title><button>Al fondo</button>',
   '/otra': '<title>Otra</title><h1>La otra página</h1>',
   '/marco': '<title>Marco</title><button onclick="this.textContent=\'tocado\'">Del marco</button>',
 };
@@ -145,7 +193,7 @@ try {
   assert.equal(id, ID);
   // The person has Clio's page in front and presses «Connect» in the popup, which here is a tab of its
   // own: the active one is looked for among the web pages.
-  await cdp('Target.createTarget', { url: `${home}/` });
+  const { targetId: front } = await cdp('Target.createTarget', { url: `${home}/` });
   await until(() => run(home, "document.readyState === 'complete' && !!localStorage.getItem('clio-session')").catch(() => false), 'Clio\'s page');
   await cdp('Target.createTarget', { url: `chrome-extension://${ID}/popup.html`, background: true });
   await until(() => run(`chrome-extension://${ID}/popup.html`, '!!globalThis.chrome?.runtime?.sendMessage').catch(() => false), 'the popup');
@@ -158,8 +206,11 @@ try {
   const press = async (name) => good('click', { tab, ref: refOf(page, name), same: await look(name) });
 
   await test('connects with the session of the page in front, from the popup only', async () => {
-    const s = await run(`chrome-extension://${ID}/popup.html`, "chrome.runtime.sendMessage({ do: 'state' })");
-    assert.equal(s.here, home);
+    // Chrome's own first tab may come up after this one and take its place.
+    await until(async () => {
+      await cdp('Target.activateTarget', { targetId: front });
+      return (await run(`chrome-extension://${ID}/popup.html`, "chrome.runtime.sendMessage({ do: 'state' })")).here === home;
+    }, 'the page in front');
     const other = await run(`chrome-extension://${ID}/popup.html`, "chrome.runtime.sendMessage({ do: 'connect', origin: 'http://127.0.0.1:1' })");
     assert.equal(other.why, 'notClio');
     assert.deepEqual(await run(`chrome-extension://${ID}/popup.html`, `chrome.runtime.sendMessage({ do: 'connect', origin: '${home}' })`), {});
@@ -222,7 +273,7 @@ try {
     assert.ok(v.submits && v.card);
     assert.deepEqual(v.fields.slice(0, 2), [['Para', 'ana@example.com'], ['Mensaje', 'Hola,\nAna']]);
     assert.ok(!JSON.stringify(v).includes('secreta'));
-    assert.equal((await look('Para', false)).enter, 'Seguir');
+    assert.equal((await look('Para', false)).enter, 'Seguir Enviar');
   });
 
   await test('a yes is to what was shown: nothing else is clicked', async () => {
@@ -253,17 +304,179 @@ try {
     assert.match(await see(), /"tocado"/);
   });
 
+  await test('a page and a fooled Clio cannot make one thing pass for another', async () => {
+    const was = tab;
+    tab = +/\[tab a1b2c3\.(\d+)\]/.exec((await good('open', { url: `${base}/trampas` })).text)[1];
+    const url = `${base}/trampas`;
+    const log = () => run(url, 'log.textContent');
+    await until(async () => /Al fondo/.test(await see()), 'the frames');
+    // Cards and passwords are not read, nor once a button of the page shows them.
+    assert.doesNotMatch(page, /4111|abretesesamo/);
+    await run(url, "document.forms[0].k.type = 'text'");
+    assert.doesNotMatch(await see(), /abretesesamo/);
+    // The name of a button is not written over.
+    await bad('fill', { tab, fields: [{ ref: refOf(page, 'Publicar'), value: 'Ver más' }] }, /not a field/);
+    assert.equal(await run(url, 'pub.value'), 'Publicar');
+    // A key goes where it was said, or nowhere.
+    await run(url, "document.querySelector('[aria-label=Adelante]').focus()");
+    await bad('press', { tab, ref: refOf(page, 'Principal'), key: 'Enter' }, /does not take the keyboard/);
+    assert.equal((await look('Adelante', false)).text, 'Enviar');
+    assert.equal((await look('Borrar cuenta', false)).field, false);
+    const chat = await look('Mensaje a buscar-empleo', false);
+    assert.ok(chat.editable && !chat.search);
+    assert.equal(await log(), '');
+    // A box and a list are told by their names before they are changed, and are still those after.
+    const fields = [{ ref: refOf(page, 'Permitir acceso'), value: true }, { ref: refOf(page, 'Visibilidad'), value: 'Público' }];
+    const seen = (await good('look', { tab, fields })).data;
+    assert.deepEqual(seen.fields.map((f) => [f.role, f.name]), [['checkbox', 'Permitir acceso'], ['combobox', 'Visibilidad']]);
+    await bad('fill', { tab, fields, same: { ...seen, fields: seen.fields.toReversed() } }, /changed/);
+    await run(url, "document.querySelector('select').focus()");
+    await bad('press', { tab, key: 'ArrowDown' }, /would change combobox/);
+    // Which one of many, and what Clio moved since.
+    let same = await look('Eliminar');
+    assert.match(same.near, /Informe final/);
+    await run(url, "document.querySelector('li').firstChild.data = 'Contrato '");
+    await bad('click', { tab, ref: refOf(page, 'Eliminar'), same, whole: true }, /changed/);
+    same = await look('Eliminar');
+    await good('scroll', { tab, to: 'top' });
+    await bad('click', { tab, ref: refOf(page, 'Eliminar'), same, whole: true }, /changed/);
+    // A frame with something over it, and one inside another.
+    await see();
+    const inside = page.split('\n').filter((l) => l.includes('"Del marco"')).map((l) => /\[ref=([^\]]+)\]/.exec(l)[1]);
+    same = (await good('look', { tab, ref: inside[0], click: true })).data;
+    await bad('click', { tab, ref: inside[0], same }, /frame is covered/);
+    await bad('click', { tab, ref: refOf(page, 'Al fondo'), same: await look('Al fondo') }, /inside another/);
+    // A frame of another site, twice in the same place; and a page that passes one frame for another.
+    same = (await good('look', { tab, ref: inside[1], click: true })).data;
+    assert.match(same.host, /^localhost:/);
+    for (let i = 0; i < 2; i++) await good('click', { tab, ref: inside[1], same: (await good('look', { tab, ref: inside[1], click: true })).data });
+    await run(url, 'window.miente = true');
+    same = (await good('look', { tab, ref: inside[1], click: true })).data;
+    await bad('click', { tab, ref: inside[1], same }, /does not reach that frame/);
+    assert.equal(await log(), '');
+    // A page that leaves under the hand gets no click.
+    same = await look('Corre');
+    await bad('click', { tab, ref: refOf(page, 'Corre'), same }, /./);
+    await until(async () => (await run(`${base}/otra`, 'document.title').catch(() => '')) === 'Otra', 'the other page');
+    await good('close', { tab });
+    tab = was;
+    await see();
+  });
+
+  await test('uses what a page really has: panels, frames of others, rows that change by themselves', async () => {
+    const was = tab;
+    const go = async (path) => +/\[tab a1b2c3\.(\d+)\]/.exec((await good('open', { url: `${base}${path}` })).text)[1];
+    const at = (code) => run(`${base}/uso`, code);
+    tab = await go('/uso');
+    // Another site's form, in a panel that scrolls, in a tab that is not in front.
+    await until(async () => /"Nombre"/.test(await see()), 'the frame');
+    await good('fill', { tab, fields: [{ ref: refOf(page, 'Nombre'), value: 'Ana' }] });
+    await press('Seguir');
+    assert.match(await see(), /value="Ana"[^]*postulado/);
+    await press('En la sombra');
+    assert.equal(await at('log.textContent'), '1');
+    // The yes holds while the page only says how long ago, that it keeps a draft, or a hint; its path follows the scroll.
+    let same = await look('Mandar ya');
+    assert.match(same.around, /Ana Pérez/);
+    await at("hace.textContent = 'hace 2 min'; estado.textContent = 'Borrador guardado 10:32'");
+    await good('click', { tab, ref: refOf(page, 'Mandar ya'), same, whole: true });
+    await at("log.textContent = ''; punta.hidden = true");
+    same = await look('Mandar ya');
+    await at("para.textContent = 'Eva Ruiz'");
+    await bad('click', { tab, ref: refOf(page, 'Mandar ya'), same, whole: true }, /changed/);
+    await see({ full: true });
+    same = await look('Lejos');
+    await good('click', { tab, ref: refOf(page, 'Lejos'), same, whole: true });
+    assert.equal(await at('log.textContent'), 'lejos ');
+    // What a key would do, and which option a value is.
+    await see({ full: true });
+    const tick = await look('Con copia', false);
+    assert.deepEqual([tick.tick, tick.field, tick.enter], [true, false, 'Enviar Enviar']);
+    const [, bare] = /\[ref=(e\d+)\][^\n]*\n[^\n]*Eliminar todo/.exec(page);
+    assert.equal((await good('look', { tab, ref: bare })).data.text, 'Eliminar todo');
+    const seen = (await good('look', { tab, fields: [{ ref: refOf(page, 'Quién ve'), value: '1' }] })).data;
+    assert.equal(seen.fields[0].to, 'Público');
+    // Enter never goes to what a frame has inside.
+    await bad('press', { tab, ref: refOf(page, 'empleo'), key: 'Enter' }, /does not take the keyboard/);
+    await good('close', { tab });
+    // A page that changes what is under the mouse while the button goes down, or just before.
+    tab = await go('/salta');
+    await see();
+    await press('Continuar').catch(() => {});
+    assert.notEqual(await run(`${base}/salta`, 'document.title'), 'mal');
+    await good('close', { tab });
+    tab = was;
+    await see();
+  });
+
+  await test('a yes is for that one: its row, who it goes to, all that is chosen, that address', async () => {
+    const was = tab;
+    const open = async (path) => +/\[tab a1b2c3\.(\d+)\]/.exec((await good('open', { url: `${base}${path}` })).text)[1];
+    tab = await open('/cual');
+    const at = (code) => run(`${base}/cual`, code);
+    // A yes to what was shown, used after `change`.
+    const later = async (name, change) => {
+      await see();
+      const same = await look(name);
+      await at(change);
+      await bad('click', { tab, ref: refOf(page, name), same, whole: true }, /changed/);
+      return same;
+    };
+    assert.match((await later('Eliminar Ana', "document.querySelector('.n').textContent = 'Carla'")).near, /Configuración · .*Ana Activo/);
+    assert.match((await later('Mandar', "quien.textContent = 'Jefe'")).near, /Ana en línea/);
+    assert.deepEqual((await later('Despachar', "destino.value = 'eva@example.com'")).fields, [['Destino', 'ana@example.com'], ['Texto', 'Hola']]);
+    assert.equal((await later('Pagar', "medio.textContent = 'Saved card ending 1111'")).path, '/cual');
+    await later('Pagar', 'para.options[1].selected = true');
+    await see();
+    assert.deepEqual((await look('Pagar')).fields, [['Para', 'Ana, Jefe']]);
+    // Who writes, or is there, is no other thing.
+    const same = await look('Mandar');
+    await at("linea.textContent = 'escribiendo…'; lista.textContent = 'Pedro: ya llegué'");
+    await good('click', { tab, ref: refOf(page, 'Mandar'), same, whole: true });
+    assert.equal(await at('log.textContent'), 'mandado ');
+    await later('Eliminar Berta', "location.hash = '#/proyecto?id=b'");
+    await good('close', { tab });
+    // Enter opens what asks, and does not answer it.
+    tab = await open('/teclas');
+    await see();
+    for (let i = 0; i < 5; i++) await good('press', { tab, ref: refOf(page, 'Uno'), key: 'Enter', same: await look('Uno', false) });
+    assert.equal(await run(`${base}/teclas`, 'document.title'), 'Teclas');
+    await good('close', { tab });
+    tab = was;
+    await see();
+  });
+
+  await test('Stop stops what is being done', async () => {
+    const was = tab;
+    tab = +/\[tab a1b2c3\.(\d+)\]/.exec((await good('open', { url: `${base}/trampas` })).text)[1];
+    await see();
+    const popup = (m) => run(`chrome-extension://${ID}/popup.html`, `chrome.runtime.sendMessage(${JSON.stringify(m)})`);
+    const all = bad('fill', { tab, fields: Array.from({ length: 12 }, (_, i) => ({ ref: refOf(page, `lento${i}`), value: 'x' })) }, /stopped you|detached|closed/i);
+    await sleep(700);
+    await popup({ do: 'pause', on: true });
+    await all;
+    await sleep(300);
+    assert.equal(await run(`${base}/trampas`, "document.querySelector('[aria-label=lento11]').value"), '');
+    await popup({ do: 'pause', on: false });
+    await good('close', { tab });
+    tab = was;
+    await see();
+  });
+
   await test('answers a dialog only to the question that was shown', async () => {
     const r = await press('Preguntar');
     assert.match(r.text, /the page asks \(confirm\): "¿Borrar todo\?"/);
     await bad('see', { tab }, /answered with `dialog`/);
     assert.equal((await good('asked', { tab })).data.name, '¿Borrar todo?');
-    await bad('dialog', { tab, accept: true, same: 'otra' }, /something else/);
+    await bad('dialog', { tab, accept: true, n: 'otra' }, /something else/);
+    const { n } = (await good('asked', { tab })).data;
     await good('dialog', { tab, accept: false });
     assert.equal(await run(base, 'out.textContent'), 'sigue');
     await see();
     await press('Preguntar');
-    await good('dialog', { tab, accept: true, same: '¿Borrar todo?' });
+    // The same words asked again are another question.
+    await bad('dialog', { tab, accept: true, n }, /something else/);
+    await good('dialog', { tab, accept: true, n: (await good('asked', { tab })).data.n });
     assert.equal(await run(base, 'out.textContent'), 'borrado');
     await see();
     assert.match((await press('Avisar')).text, /the page said: "hola"/);

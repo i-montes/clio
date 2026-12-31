@@ -1043,7 +1043,11 @@ impl BlockAsk {
     fn browser(p: &clio_toolhost::pending::Pending, suspect: bool) -> Self {
         let (a, look) = (&p.args["args"], &p.args["args"]["same"]);
         let line = |v: &serde_json::Value| {
-            let s = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+            let s = match v {
+                serde_json::Value::Null => String::new(),
+                serde_json::Value::String(s) => s.clone(),
+                v => v.to_string(),
+            };
             sanitize::line(&s).trim().to_owned()
         };
         let (name, site) = (line(&look["name"]), line(&look["site"]));
@@ -1070,6 +1074,10 @@ impl BlockAsk {
                 "Clio wants to answer yes to «{}», on {}.",
                 line(look),
                 line(&a["site"])
+            ),
+            "fill" => crate::tr!(
+                "Clio quiere llenar esto en {site}.",
+                "Clio wants to fill this in on {site}."
             ),
             "open" => crate::tr!(
                 "Clio quiere abrir {} en tu navegador.",
@@ -1113,14 +1121,71 @@ impl BlockAsk {
                 .trim()
             ),
         ));
-        let fields = look["fields"].as_array().map_or(&[][..], Vec::as_slice);
+        let path = line(&look["path"]);
+        if !path.is_empty() && path != "/" {
+            rows.push((
+                Part::Label,
+                crate::tr!("en la página {path}", "on the page {path}"),
+            ));
+        }
+        // Which one of many it is, and who it goes to.
+        let (near, around) = (line(&look["near"]), line(&look["around"]));
+        if !near.is_empty() {
+            rows.push((
+                Part::Label,
+                crate::tr!("a su lado dice: {near}", "beside it, it says: {near}"),
+            ));
+        }
+        if !around.is_empty() && !near.contains(&around) {
+            rows.push((
+                Part::Label,
+                crate::tr!(
+                    "en su recuadro dice: {around}",
+                    "in its box, it says: {around}"
+                ),
+            ));
+        }
+        if look["blind"] == true {
+            rows.push((
+                Part::Warn,
+                crate::cli::words::pick(
+                    "tiene al lado una parte de otro sitio, que Clio no puede leer",
+                    "part of it is another site's, which Clio cannot read",
+                )
+                .into(),
+            ));
+        }
+        // For a yes to what the page asks, what is answered; to fill, what is written in each.
+        let mut fields: Vec<serde_json::Value> = match action {
+            "fill" => (look["fields"].as_array().into_iter().flatten())
+                .zip(a["fields"].as_array().into_iter().flatten())
+                .map(|(seen, f)| {
+                    let mut name = line(&seen["name"]);
+                    // A box to tick, or a list, is one of many as a button is.
+                    let near = line(&seen["near"]);
+                    let picks = f["value"].is_boolean() || seen["to"].is_string();
+                    if picks && !near.is_empty() {
+                        name = format!("{name} ({near})");
+                    }
+                    if line(&seen["host"]) != site && seen["host"].is_string() {
+                        name = format!("{name} [{}]", line(&seen["host"]));
+                    }
+                    serde_json::json!([name, clio_toolhost::browser::filled(f, seen)])
+                })
+                .collect(),
+            _ => look["fields"].as_array().cloned().unwrap_or_default(),
+        };
+        if let ("dialog", Some(t)) = (action, a["text"].as_str().filter(|t| !t.is_empty())) {
+            let answer = crate::cli::words::pick("respuesta", "answer");
+            fields.push(serde_json::json!([answer, t]));
+        }
         if !fields.is_empty() {
             rows.push((
                 Part::Label,
                 crate::cli::words::pick("lo que está escrito:", "what is written:").into(),
             ));
         }
-        for f in fields {
+        for f in &fields {
             let text = format!("{}: {}", line(&f[0]), f[1].as_str().unwrap_or(""));
             rows.extend(
                 sanitize::multiline(&text)

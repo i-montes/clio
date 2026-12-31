@@ -1070,11 +1070,11 @@ Clio can read and use the pages open in your own browser, where you are signed i
 2. In Chrome, Edge or Brave (125 or later) open `chrome://extensions`, turn on **Developer mode**, press **Load unpacked** and choose the folder `clio-navegador`. Keep it: the browser uses it from there.
 3. Go back to Clio's page, press Clio's icon beside the address bar and **Connect to this Clio**.
 
-From then on just ask: "mira en LinkedIn quién me escribió", "llena este formulario con mis datos". She opens what she needs in tabs of her own, behind yours, or uses one you have open. With bypass on she reads, opens, fills and moves around without asking. **What sends, pays, publishes, deletes, shares or authorizes waits for your yes every time**: the card says the button, the site and what is written there, and if any of it changes before you answer it is not done. Passwords, cards and one-time codes you type yourself; she uses the page afterwards.
+From then on just ask: "mira en LinkedIn quién me escribió", "llena este formulario con mis datos". She opens what she needs in tabs of her own, behind yours, or uses one you have open. With bypass on she reads, opens, fills and moves around without asking. **What sends, pays, publishes, deletes, shares or authorizes waits for your yes every time**: the card says the button, the site and what is written there, and if any of it changes before you answer it is not done. The same goes for ticking a box or choosing an option that gives permission or makes something public, which many pages keep at once. Passwords, cards and one-time codes you type yourself, and she does not see them; she uses the page afterwards.
 
 A page she is using has a frame and a **Stop** button, and Chrome its own bar («Clio started debugging this browser»). The extension's icon has **Pause** and **Disconnect**; **Disconnect** on the page does the same from anywhere, and `clio web --logout` disconnects them all. Several browsers can be connected at once. When a Clio update brings a new extension the card says so: download it, replace the folder and press reload in `chrome://extensions`.
 
-What it does not do: upload or download files, click by coordinates (a map, a drawing), Firefox and Safari.
+What it does not do: upload or download files, click by coordinates (a map, a drawing), or in a frame inside another; Firefox and Safari. Chrome lets nobody else use a page where another extension has something of its own open (a password manager's box, often): close it there, and she goes on.
 
 ## The page (`clio web`)
 

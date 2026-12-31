@@ -218,7 +218,13 @@ impl Hub {
                 return v;
             }
             let busy = s.out.values().any(|b| b == id);
-            let late = asked.elapsed() > if busy { ANSWER } else { TAKEN };
+            // Not asking since then: what kept it busy may have ended only now.
+            let last = s.live.get(id).map_or(asked, |l| l.at.max(asked));
+            let late = if busy {
+                asked.elapsed() > ANSWER
+            } else {
+                last.elapsed() > TAKEN
+            };
             // Gone while this waited: disconnected by the person, or it stopped asking.
             if late || s.closed || !s.live.contains_key(id) {
                 let taken = s.out.remove(&n).is_some();
@@ -251,7 +257,9 @@ impl Hub {
                 .find(|b| b.id == id)
                 .map_or("", |b| b.name.as_str())
         };
-        let here = self.here();
+        // One the person took off, or the code's alarm did, may still be asking.
+        let mut here = self.here();
+        here.retain(|id| kept.iter().any(|b| b.id == *id));
         if kept.is_empty() {
             return failed(
                 "no browser of the person's is connected. They connect one from Clio's page, in Connections, «Tu navegador» («Your browser»): it is downloaded there",

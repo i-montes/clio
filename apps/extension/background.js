@@ -255,7 +255,13 @@ chrome.tabs.onRemoved.addListener((id) => { mine.delete(id); delete acts[id]; at
 // ------------------------------------------------------------------ input, as the keyboard and the mouse
 const attached = new Map();
 
+/** «Stop» stops what is being done too, not only what comes after. */
+function going() {
+  if (paused || !clio) throw new Error('the person stopped you in this browser: what you were doing may be half done');
+}
+
 async function cdp(id, method, params = {}) {
+  going();
   let st = attached.get(id);
   if (!st) {
     st = { dialog: null, said: '' };
@@ -268,9 +274,12 @@ async function cdp(id, method, params = {}) {
       });
       await chrome.debugger.sendCommand({ tabId: id }, 'Page.enable');
       // A tab that is not in front takes input as if it were, so the person keeps theirs.
-      await chrome.debugger.sendCommand({ tabId: id }, 'Emulation.setFocusEmulationEnabled', { enabled: true });
+      await behind({ tabId: id });
     } catch (e) {
       attached.delete(id);
+      if (/chrome-extension:/.test(e.message)) {
+        throw new Error('another extension has something open in this page (a password manager, often) and the browser lets nobody else use it meanwhile: ask the person to close it there, or to turn that extension off for this site');
+      }
       throw new Error(`the browser does not let this tab be used (${e.message})`);
     }
   }
@@ -284,6 +293,12 @@ async function cdp(id, method, params = {}) {
   const dialog = new Promise((r) => { bell = r; });
   st.bell = bell;
   return Promise.race([done, dialog]);
+}
+
+/** The page, or another site's frame in it, takes the keyboard without being in front; so do its frames. */
+async function behind(at) {
+  await chrome.debugger.sendCommand(at, 'Emulation.setFocusEmulationEnabled', { enabled: true });
+  await chrome.debugger.sendCommand(at, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true, filter: [{ type: 'iframe' }] });
 }
 
 function detach(id) {
@@ -301,6 +316,7 @@ chrome.debugger.onDetach.addListener(({ tabId }, why) => {
 chrome.debugger.onEvent.addListener(({ tabId }, method, p) => {
   const st = attached.get(tabId);
   if (!st) return;
+  if (method === 'Target.attachedToTarget') behind({ tabId, sessionId: p.sessionId }).catch(() => {});
   if (method === 'Page.javascriptDialogOpening') {
     if (p.type === 'alert') {
       // It only says something.
@@ -308,7 +324,7 @@ chrome.debugger.onEvent.addListener(({ tabId }, method, p) => {
       chrome.debugger.sendCommand({ tabId }, 'Page.handleJavaScriptDialog', { accept: true }).catch(() => {});
       return;
     }
-    st.dialog = { type: p.type, message: p.message.slice(0, 1000) };
+    st.dialog = { n: crypto.randomUUID(), type: p.type, message: p.message.slice(0, 1000) };
     st.bell?.();
   }
   if (method === 'Page.javascriptDialogClosed') st.dialog = null;
@@ -328,14 +344,20 @@ async function key(id, name) {
   const [vk, text] = Object.hasOwn(KEYS, code) ? KEYS[code] : [];
   if (!vk) throw new Error(`«${name}» is not one of the keys: ${Object.keys(KEYS).join(', ')}, Shift+Tab. To write, use fill`);
   const base = { modifiers: shift ? 8 : 0, windowsVirtualKeyCode: vk, code, key: code === 'Space' ? ' ' : code };
+  // In one piece: with a gap, what the page opened on the first half would get the second.
   await cdp(id, 'Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...base, ...(text ? { text, unmodifiedText: text } : {}) });
   if (!attached.get(id)?.dialog) await cdp(id, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base });
 }
 
-async function click(id, x, y) {
-  await cdp(id, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+/** Presses at (x, y), and lets go there only if it was on what `look` aimed at, in frame `frameId`. */
+async function click(id, { x, y }, frameId) {
   await cdp(id, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
-  if (!attached.get(id)?.dialog) await cdp(id, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+  if (attached.get(id)?.dialog) return;
+  const ok = await ask(id, 'pressed', {}, frameId, 5000).catch(() => false);
+  if (attached.get(id)?.dialog) return;
+  // Let go away from it, what was pressed is not clicked.
+  await cdp(id, 'Input.dispatchMouseEvent', { type: 'mouseReleased', ...(ok === true ? { x, y } : { x: -9, y: -9 }), button: 'left', clickCount: 1 });
+  if (!ok) throw new Error('the page put something else under the mouse: it was not clicked. Look again');
 }
 
 // ------------------------------------------------------------------ the page
@@ -348,7 +370,13 @@ function place(ref) {
 
 const late = (ms) => sleep(ms).then(() => { throw new Error('the page did not answer'); });
 
-async function ask(id, op, args = {}, frameId = 0, ms = 15_000) {
+async function ask(id, op, args, frameId, ms) {
+  going();
+  return tell(id, op, args, frameId, ms);
+}
+
+/** `ask`, also after «Stop»: only to put back what was changed on the page. */
+async function tell(id, op, args = {}, frameId = 0, ms = 15_000) {
   const send = () => Promise.race([chrome.tabs.sendMessage(id, { __clio: true, op, args }, { frameId }), late(ms)]);
   const r = await send().catch(async (e) => {
     if (!/Receiving end|message port closed/.test(e.message)) throw e;
@@ -358,6 +386,20 @@ async function ask(id, op, args = {}, frameId = 0, ms = 15_000) {
   });
   if (!r || r.error) throw new Error(r?.error || 'the page did not answer');
   return r.result;
+}
+
+/** Runs `op` in every frame of the tab: their answers, with the frames that gave none left out. */
+async function all(id, op, args, to = ask) {
+  const at = await chrome.scripting.executeScript({ target: { tabId: id, allFrames: true }, files: ['content.js'] });
+  const said = await Promise.all(at.map((f) => to(id, op, args, f.frameId, 2000).catch(() => null)));
+  return said.filter(Boolean);
+}
+
+/** Where on the page `ref` is, with nothing over it. `nonce`: the name its frame goes by (`hello`). */
+async function point(id, { frameId, ref }, nonce) {
+  const p = await ask(id, 'resolve', { ref }, frameId);
+  if (!frameId) return p;
+  return { ...p, in: p, ...(await ask(id, 'where', { nonce, x: p.x, y: p.y })) };
 }
 
 const head = (t, title, url) => `page: ${title || '(no title)'} — ${url} [tab ${nameOf(t.id)}]`;
@@ -410,19 +452,52 @@ async function act(tab, f) {
 
 const mark = (tab, at = {}) => ask(tab.id, 'activity', at, 0, 1000).catch(() => {});
 
-async function look(tab, ref, click) {
+/** The tab ready to be used: the browser's own bar is up and the mark is drawn, so nothing moves later. */
+async function prepare(tab) {
+  await cdp(tab.id, 'Page.getLayoutMetrics');
+  await mark(tab);
+}
+
+/** Right before the hand goes down: the tab is still on the site that was looked at, and stays. */
+async function still(tab) {
+  const now = await tabOf(tab.id);
+  // Its path may follow what is in sight; another page has none of the refs.
+  const of = (t) => new URL(t.url).origin;
+  if (now.pendingUrl || of(now) !== of(tab)) throw new Error('the page went elsewhere meanwhile: nothing more was done. Look again');
+}
+
+async function sum(v) {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(v)));
+  return [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function look(tab, ref, click, value) {
   const at = place(ref);
-  const v = await ask(tab.id, 'look', { ref: at.ref, click }, at.frameId);
-  return { ...v, site: new URL(tab.url).host, title: tab.title || '', acts: acts[tab.id] || 0 };
+  const { words, ...v } = await ask(tab.id, 'look', { ref: at.ref, click, value }, at.frameId);
+  // All that is written counts (`seal`), and all that is said around (`spot`); what is shown of it
+  // says where it is cut.
+  const cut = (s) => (s.length > 4000 ? `${s.slice(0, 4000)}… [+${s.length - 4000}]` : s);
+  const fields = v.fields.slice(0, 20).map(([name, value]) => [name, cut(value)]);
+  if (v.fields.length > 20) fields.push(['…', `+${v.fields.length - 20}`]);
+  return {
+    ...v,
+    fields,
+    seal: await sum(v.fields),
+    spot: await sum(words),
+    site: new URL(tab.url).host,
+    title: tab.title || '',
+    acts: acts[tab.id] || 0,
+  };
 }
 
 /**
  * What the act is on is still what was looked at (`same`), and with `whole`, a yes of the person's to
- * what they were shown, so is what is written there and Clio did nothing in the tab meanwhile.
+ * what they were shown, so is what is written there and Clio did nothing in the tab meanwhile;
+ * `around`: and what is said around it, which tells which one of many it is, or who it goes to.
  */
-async function unchanged(tab, { ref, same, whole }, click) {
+async function unchanged(tab, { ref, same, whole }, click, around) {
   const now = await look(tab, ref, click);
-  const of = (v) => JSON.stringify([v.role, v.name, v.text, v.host, v.site, ...(whole ? [v.fields, v.acts] : [])]);
+  const of = (v) => JSON.stringify([v.role, v.name, v.text, v.host, v.site, ...(whole ? [v.seal, v.acts] : []), ...(around ? [v.spot] : [])]);
   if (!same || of(now) !== of(same)) throw new Error('the page changed since it was looked at: nothing was done. Look again');
 }
 
@@ -459,6 +534,7 @@ const ops = {
   async screenshot({ tab }) {
     const t = await tabOf(tab);
     await ask(t.id, 'overlay', { visible: false }, 0, 1000).catch(() => {});
+    await all(t.id, 'veil', { on: true });
     try {
       const { cssVisualViewport: v } = await cdp(t.id, 'Page.getLayoutMetrics');
       const scale = Math.min(1, 1280 / v.clientWidth);
@@ -471,31 +547,63 @@ const ops = {
       throw new Error('the picture is too large');
     } finally {
       cdp(t.id, 'Page.stopScreencast').catch(() => {});
-      ask(t.id, 'overlay', { visible: true }, 0, 1000).catch(() => {});
+      tell(t.id, 'overlay', { visible: true }, 0, 1000).catch(() => {});
+      all(t.id, 'veil', { on: false }, tell).catch(() => {});
     }
   },
 
   /** For Clio's tool host, before a click or a key. */
-  async look({ tab, ref, click }) { return { data: await look(await tabOf(tab), ref, click) }; },
+  async look({ tab, ref, click, fields }) {
+    const t = await tabOf(tab);
+    if (!fields) return { data: await look(t, ref, click) };
+    // What `fill` would change, each by its name, and the option it would choose by what it says.
+    const seen = [];
+    for (const f of fields) {
+      const { role, name, text, host, to, near, spot } = await look(t, f.ref, false, f.value);
+      seen.push({ role, name, text, host, to, near, spot });
+    }
+    return { data: { site: new URL(t.url).host, title: t.title || '', acts: acts[t.id] || 0, fields: seen } };
+  },
 
   async click(a) {
     const t = await tabOf(a.tab);
     const at = place(a.ref);
+    // All that takes time or moves the page comes first: the browser's own bar, the mouse, the mark.
+    // What is said around it is compared before: a page says more to a mouse that comes near.
+    await cdp(t.id, 'Page.getLayoutMetrics');
+    await unchanged(t, a, true, a.whole);
+    const nonce = crypto.randomUUID();
+    if (at.frameId) await ask(t.id, 'hello', { nonce }, at.frameId);
+    let over;
+    for (let i = 0; ; i++) {
+      over = await point(t.id, at, nonce);
+      await cdp(t.id, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: over.x + (i % 2), y: over.y });
+      // Another site's frame that just came takes a moment to get it.
+      if (!at.frameId || await ask(t.id, 'reached', over.in, at.frameId)) break;
+      if (i === 4) throw new Error('the mouse does not reach that frame: nothing was clicked');
+    }
+    await mark(t, { x: over.x, y: over.y, click: true });
     await unchanged(t, a, true);
-    const p = await ask(t.id, 'resolve', { ref: at.ref }, at.frameId);
-    await mark(t, { x: p.x, y: p.y, click: true });
+    const p = await point(t.id, at, nonce);
+    await still(t);
     return act(t, async () => {
-      await click(t.id, p.x, p.y);
+      await click(t.id, p, at.frameId);
       return after(t, `clicked ${p.desc}`);
     });
   },
 
-  async fill({ tab, fields }) {
+  async fill({ tab, fields, same, whole }) {
     const t = await tabOf(tab);
-    await mark(t);
+    await prepare(t);
+    if (same) {
+      const now = await ops.look({ tab, fields });
+      const of = (v) => JSON.stringify([v.site, v.fields.map((f) => [f.role, f.name, f.text, f.host, f.to, ...(whole ? [f.spot] : [])]), ...(whole ? [v.acts] : [])]);
+      if (of(now.data) !== of(same)) throw new Error('the page changed since it was looked at: nothing was done. Look again');
+    }
     return act(t, async () => {
       const done = [];
       for (const { ref, value, add } of fields) {
+        await still(t);
         const at = place(ref);
         const r = await ask(t.id, 'field', { ref: at.ref, value, add }, at.frameId);
         if (r.type && value) {
@@ -511,12 +619,18 @@ const ops = {
 
   async press(a) {
     const t = await tabOf(a.tab);
+    await prepare(t);
     if (a.ref) {
       const at = place(a.ref);
-      if (a.same) await unchanged(t, a, false);
+      await ask(t.id, 'focus', { ref: at.ref }, at.frameId);
+      if (a.same) await unchanged(t, a, false, a.whole);
       await ask(t.id, 'focus', { ref: at.ref }, at.frameId);
     }
-    await mark(t);
+    if (!['Enter', 'Space', 'Tab', 'Shift+Tab', 'Escape'].includes(a.key)) {
+      const [it] = await all(t.id, 'chooses');
+      if (it) throw new Error(`that key would change ${it}: use fill`);
+    }
+    await still(t);
     return act(t, async () => {
       await key(t.id, a.key);
       return after(t, `pressed ${a.key}`);
@@ -526,6 +640,8 @@ const ops = {
   async scroll({ tab, to }) {
     const t = await tabOf(tab);
     await mark(t);
+    // A list that draws only what is in sight puts another row in the same place.
+    acts[t.id] = (acts[t.id] || 0) + 1;
     const moved = await ask(t.id, 'scroll', { to });
     await sleep(400);
     return after(t, moved ? `scrolled ${to || 'down'}` : 'it does not go further that way');
@@ -550,11 +666,11 @@ const ops = {
     return after(t, text ? (there ? `«${text}» is there` : `«${text}» did not come`) : 'waited');
   },
 
-  async dialog({ tab, accept, text, same }) {
+  async dialog({ tab, accept, text, n }) {
     const id = Number(tab);
     const d = attached.get(id)?.dialog;
     if (!d) throw new Error('that tab asks nothing');
-    if (accept && same !== d.message) throw new Error('the page asks something else now: nothing was answered');
+    if (accept && n !== d.n) throw new Error('the page asks something else now: nothing was answered');
     const t = await chrome.tabs.get(id);
     if (!open(t.url)) throw new Error('that is not a page you use');
     return act(t, async () => {
@@ -569,7 +685,8 @@ const ops = {
     const d = attached.get(Number(tab))?.dialog;
     if (!d) throw new Error('that tab asks nothing');
     const t = await chrome.tabs.get(Number(tab));
-    return { data: { role: d.type, name: d.message, site: new URL(t.url).host, title: t.title || '' } };
+    if (!open(t.url)) throw new Error('that is not a page you use');
+    return { data: { n: d.n, role: d.type, name: d.message, site: new URL(t.url).host, title: t.title || '' } };
   },
 
   async close({ tab }) {

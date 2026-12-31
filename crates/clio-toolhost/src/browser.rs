@@ -335,62 +335,200 @@ fn one_of(list: &[&str], w: &str) -> bool {
         })
 }
 
+/// Of `DONE`, the ones that are a thing too («Función Pública», «Tipo de reserva», «Annual Report»):
+/// an act only where a verb goes.
+const THINGS: [&str; 5] = ["publica", "reserva", "firma", "report", "block"];
+
+/// Whether the word at `i` is where a verb goes: first, after a yes or an «and», or what another verb
+/// is done to («Completa tu reserva»).
+fn leads(w: &[String], i: usize) -> bool {
+    const BEFORE: [&str; 9] = ["si", "yes", "ok", "y", "and", "o", "or", "ahora", "now"];
+    const LOOKS: [&str; 4] = ["ver", "por", "buscar", "consultar"];
+    const OF: [&str; 19] = [
+        "la", "el", "las", "los", "una", "un", "tu", "tus", "mi", "mis", "su", "sus", "a", "an",
+        "the", "your", "my", "this", "esta",
+    ];
+    const DO: [&str; 12] = [
+        "completa", "finaliza", "termina", "haz", "realiza", "file", "make", "complete", "finish",
+        "submit", "place", "do",
+    ];
+    if i == 0 {
+        return true;
+    }
+    let before = w[..i].iter().rev().find(|p| !OF.contains(&p.as_str()));
+    before.is_some_and(|p| {
+        let p = p.as_str();
+        BEFORE.contains(&p) || DO.contains(&p) || p.ends_with('r') && !LOOKS.contains(&p)
+    })
+}
+
 /// Whether a text names an act done in the person's name.
 fn names_one(text: &str, written: bool) -> bool {
     let w = words(text);
     let whole = format!(" {} ", w.join(" "));
-    w.iter()
-        .any(|w| one_of(&DONE, w) || (written && one_of(&SAID, w)))
+    let done = |(i, v): (usize, &String)| {
+        one_of(&DONE, v) && (!THINGS.contains(&v.as_str()) || leads(&w, i))
+    };
+    w.iter().enumerate().any(done)
+        || written && w.iter().any(|w| one_of(&SAID, w))
         || PHRASES.iter().any(|p| whole.contains(&format!(" {p} ")))
         // «Cancelar» alone leaves things as they are; «Cancelar suscripción» does not.
         || w.len() > 1 && matches!(w[0].as_str(), "cancelar" | "cancel" | "anular")
+}
+
+/// Who sees it: an option of a list or a box that opens something to others does it at once on many pages.
+const OPENS: [&str; 5] = ["publico", "public", "cualquiera", "everyone", "anyone"];
+const OPENS_ALL: [&str; 3] = ["todo el mundo", "cualquier persona", "cualquier usuario"];
+/// A box or a list: it is what it says, also when it is not a verb.
+const CHOICES: [&str; 9] = [
+    "checkbox",
+    "radio",
+    "switch",
+    "option",
+    "combobox",
+    "listbox",
+    "menuitemcheckbox",
+    "menuitemradio",
+    "label",
+];
+
+fn opens(text: &str) -> bool {
+    let w = words(text);
+    let whole = w.join(" ");
+    w.iter().any(|w| OPENS.contains(&w.as_str())) || OPENS_ALL.iter().any(|p| whole.contains(p))
+}
+
+/// Yes to a page's cookies, and to nothing else: no word in it says anything more.
+fn only_cookies(name: &str) -> bool {
+    const WITH: [&str; 34] = [
+        "aceptar",
+        "acepto",
+        "permitir",
+        "confirmar",
+        "accept",
+        "allow",
+        "agree",
+        "confirm",
+        "todas",
+        "todos",
+        "las",
+        "los",
+        "all",
+        "the",
+        "to",
+        "y",
+        "and",
+        "solo",
+        "only",
+        "necesarias",
+        "necessary",
+        "esenciales",
+        "essential",
+        "opcionales",
+        "optional",
+        "continuar",
+        "continue",
+        "cerrar",
+        "close",
+        "ok",
+        "si",
+        "yes",
+        "cookies",
+        "cookie",
+    ];
+    let w = words(name);
+    w.iter().any(|w| w.starts_with("cookie")) && w.iter().all(|w| WITH.contains(&w.as_str()))
+}
+
+/// A name that says nothing by itself.
+fn is_bare(name: &str) -> bool {
+    let w = words(name);
+    !w.is_empty() && w.iter().all(|w| BARE.contains(&w.as_str()))
 }
 
 /// Whether what the extension looked at (`look`) is done in the person's name: a click on it, or with
 /// `enter` the key pressed in it.
 fn yours(look: &Value, enter: bool) -> bool {
     let s = |k: &str| look[k].as_str().unwrap_or("");
-    let written = look["fields"].as_array().is_some_and(|f| !f.is_empty());
+    let is = |k: &str| look[k] == true;
+    // What another site's frame holds is not seen: as if something were written there.
+    let written = is("blind") || look["fields"].as_array().is_some_and(|f| !f.is_empty());
     // A key in a field sends its form, by its own button's name. A box of a chat sends with none.
-    let key = enter && look["field"] == true;
-    if key && look["search"] == true {
+    let key = enter && is("field");
+    if key && is("search") {
         return false;
     }
-    if key && look["editable"] == true {
+    if key && is("editable") {
         return true;
     }
-    let named = if key {
+    // In a box to tick it sends the form too.
+    let named = if key || enter && is("tick") {
         match look["enter"].as_str() {
-            Some(n) => vec![n],
+            Some(n) if key => vec![n],
+            Some(n) => vec![s("name"), s("text"), n],
             None => return true,
         }
     } else {
         vec![s("name"), s("text")]
     };
-    let all: Vec<String> = named.iter().flat_map(|n| words(n)).collect();
-    if all.iter().any(|w| w.starts_with("cookie")) {
-        return false;
-    }
     // A card is written there: whatever its button says.
-    if look["card"] == true && (key || s("role") == "button") {
+    if is("card") && (key || s("role") == "button") {
         return true;
     }
-    // A link of many words is something to read, not something done.
-    if !key && s("role") == "link" && words(s("name")).len() > 4 {
+    if named.iter().any(|n| only_cookies(n))
+        && !named
+            .iter()
+            .any(|n| names_one(n, written) && !only_cookies(n))
+    {
         return false;
+    }
+    // A link of many words is something to read, unless it speaks of what is the person's («eliminar
+    // mi cuenta») or goes nowhere: a button by another name.
+    if !key && s("role") == "link" && words(s("name")).len() > 4 {
+        let mine = words(s("name"))
+            .iter()
+            .any(|w| matches!(w.as_str(), "mi" | "mis" | "my" | "me"));
+        return (mine || !is("goes")) && named.iter().any(|n| names_one(n, written));
     }
     if named.iter().any(|n| names_one(n, written)) {
         return true;
     }
+    if CHOICES.contains(&s("role")) && named.iter().any(|n| opens(n)) {
+        return true;
+    }
     // A button with no words (an arrow, a paper plane) beside something written.
-    if all.is_empty() {
+    if named.iter().all(|n| words(n).is_empty()) {
         return written && s("role") != "link";
     }
-    let bare = named.iter().any(|n| {
-        let w = words(n);
-        !w.is_empty() && w.iter().all(|w| BARE.contains(&w.as_str()))
-    });
-    bare && names_one(s("around"), written)
+    // What it answers is in its box or beside it, or is the option chosen there.
+    let asked = match s("around") {
+        "" => s("near"),
+        a => a,
+    };
+    named.iter().any(|n| is_bare(n)) && [asked, s("chosen")].iter().any(|t| names_one(t, written))
+}
+
+/// Whether writing `value` where `field` was looked at changes something by itself: a box ticked or
+/// another option of a list, which many pages keep at once. A text does nothing until it is sent.
+fn chooses(field: &Value, value: &Value) -> bool {
+    let s = |k: &str| field[k].as_str().unwrap_or("");
+    let said = match s("role") {
+        // The option acts, by what it says; the name of its list is a thing («Tipo de reserva»).
+        "combobox" | "listbox" => vec![s("to"), value.as_str().unwrap_or("")],
+        r if CHOICES.contains(&r) => vec![s("name"), s("text")],
+        _ => return false,
+    };
+    said.iter()
+        .any(|t| !only_cookies(t) && (names_one(t, true) || opens(t)))
+}
+
+/// What `fill` writes in a field it looked at, as the page says it: of a list, the option chosen.
+pub fn filled(field: &Value, seen: &Value) -> String {
+    match (seen["to"].as_str(), &field["value"]) {
+        (Some(to), _) if !to.is_empty() => to.to_owned(),
+        (_, Value::String(s)) => s.clone(),
+        (_, v) => v.to_string(),
+    }
 }
 
 /// The order in one line, as it is shown, logged and checked again when it is approved: built from
@@ -414,14 +552,25 @@ fn call_text(op: &str, args: &Value) -> String {
         "press" if look.is_object() => format!("press {} in {on}{written}", s("key")),
         "press" => format!("press {} in tab {}", s("key"), args["tab"]),
         "dialog" if args["accept"] == true => {
+            let said = match s("text") {
+                "" => String::new(),
+                t => format!(" writing «{t}»"),
+            };
             format!(
-                "accept «{}» on {}",
+                "accept «{}»{said} on {}",
                 args["same"].as_str().unwrap_or(""),
                 s("site")
             )
         }
         "open" => format!("open {}", s("url")),
-        "fill" => format!("fill {}", args["fields"]),
+        "fill" => {
+            let on = args["same"]["site"].as_str().unwrap_or("");
+            let all: Vec<_> = (args["fields"].as_array().into_iter().flatten())
+                .zip(args["same"]["fields"].as_array().into_iter().flatten())
+                .map(|(f, seen)| json!([seen["name"], filled(f, seen)]))
+                .collect();
+            format!("fill on {on}: {}", Value::Array(all))
+        }
         _ => format!("{op} tab {}", args["tab"]),
     }
 }
@@ -461,6 +610,7 @@ impl ToolHost {
         let asked = match o.op {
             "click" => json!({ "tab": o.args["tab"], "ref": o.args["ref"], "click": true }),
             "press" if enter => json!({ "tab": o.args["tab"], "ref": o.args["ref"] }),
+            "fill" => json!({ "tab": o.args["tab"], "fields": o.args["fields"] }),
             "dialog" if o.args["accept"] == true => json!({ "tab": o.args["tab"] }),
             _ => return Ok(Ok(false)),
         };
@@ -472,9 +622,22 @@ impl ToolHost {
         if o.op == "dialog" {
             o.args["same"] = v["data"]["name"].clone();
             o.args["site"] = v["data"]["site"].clone();
+            // That question and no other: the same words may be asked by another page.
+            o.args["n"] = v["data"]["n"].clone();
             return Ok(Ok(true));
         }
         o.args["same"] = v["data"].clone();
+        if o.op == "fill" {
+            let (fields, seen) = (o.args["fields"].as_array(), v["data"]["fields"].as_array());
+            let (Some(fields), Some(seen)) = (
+                fields,
+                seen.filter(|s| fields.is_some_and(|f| f.len() == s.len())),
+            ) else {
+                return Ok(Err("the page did not say what those fields are".into()));
+            };
+            let mut all = fields.iter().zip(seen);
+            return Ok(Ok(all.any(|(f, s)| chooses(s, &f["value"]))));
+        }
         // A space in a field is a space; on a button it is a click.
         let types = key == "Space" && v["data"]["field"] == true;
         Ok(Ok(!types && yours(&v["data"], enter)))
@@ -647,13 +810,75 @@ mod tests {
         assert!(click("button", "Continue", &[], "You are about to pay $30"));
         assert!(!click("button", "Continuar", &[], "Elige tu idioma"));
         // A headline is read, a short link may act.
+        assert!(click("link", "Eliminar", &[], ""));
+        let link = |name: &str, goes: bool| {
+            yours(
+                &json!({ "role": "link", "name": name, "text": name, "goes": goes }),
+                false,
+            )
+        };
+        assert!(!link("Cómo eliminar manchas de vino de la ropa", true));
+        assert!(!link("Gobierno aprueba reforma y firma el decreto", true));
+        assert!(link("Sí, eliminar mi cuenta definitivamente", true));
+        assert!(link("Yes, permanently delete this whole repository", false));
+        // Cookies are only that when nothing else is said.
+        for name in ["Delete Cookies.pdf", "Enviar receta de cookies"] {
+            assert!(click("button", name, &[], ""), "{name}");
+        }
+        assert!(yours(
+            &json!({ "role": "button", "name": "Aceptar cookies", "text": "Enviar" }),
+            false
+        ));
+        // Another site's frame may hold what is written.
+        assert!(yours(
+            &json!({ "role": "button", "name": "Reply", "text": "Reply", "blind": true }),
+            false
+        ));
+        // A box or an option is what it says.
+        assert!(click("switch", "Público", &[], ""));
+        assert!(click("option", "Cualquier persona con el enlace", &[], ""));
+        assert!(!click("option", "Todos", &[], ""));
+        assert!(click("button", "Confirm order: 2 cookies", &[], ""));
         assert!(!click(
-            "link",
-            "Cómo eliminar manchas de vino de la ropa",
+            "button",
+            "Aceptar solo las cookies necesarias",
             &[],
             ""
         ));
-        assert!(click("link", "Eliminar", &[], ""));
+        // A word that is a thing too is an act where a verb goes.
+        for name in [
+            "Función Pública",
+            "Tipo de reserva",
+            "Annual Report",
+            "Ver reserva",
+            "Mi reserva",
+            "Ver tu reserva",
+        ] {
+            assert!(!click("button", name, &[], ""), "{name}");
+        }
+        for name in [
+            "Publica",
+            "Sí, reserva",
+            "Completar reserva",
+            "Report abuse",
+            "Finalizar la reserva",
+            "Completa tu reserva",
+            "Realizar la firma",
+            "File a report",
+        ] {
+            assert!(click("button", name, &[], ""), "{name}");
+        }
+        // «Continuar» does what the list beside it says.
+        assert!(yours(
+            &json!({ "role": "button", "name": "Continuar", "text": "Continuar", "around": "Qué hacer",
+                "chosen": "Eliminar cuenta", "fields": [["Acción", "Eliminar cuenta"]] }),
+            false
+        ));
+        // With no box, a bare word answers what is beside it.
+        assert!(yours(
+            &json!({ "role": "button", "name": "Sí", "text": "Sí", "near": "¿Eliminar la cuenta?" }),
+            false
+        ));
         // The name for screen readers does not hide what it says.
         assert!(yours(
             &json!({ "role": "button", "name": "Seguir", "text": "Enviar" }),
@@ -684,9 +909,39 @@ mod tests {
             "nobody says what it does"
         );
         assert!(enter(field(json!({ "editable": true }))));
+        assert!(enter(field(json!({ "enter": "Seguir Enviar" }))));
+        // A button is no field, whatever its tag: the key presses it.
+        assert!(enter(
+            json!({ "role": "button", "name": "Delete", "field": false, "enter": "Filter" })
+        ));
+        // In a box to tick too, it sends the form.
+        let tick = |sends: Value| json!({ "role": "checkbox", "name": "Con copia", "tick": true, "enter": sends });
+        assert!(enter(tick(json!("Enviar"))) && enter(tick(Value::Null)));
+        assert!(!enter(tick(json!("Filtrar"))));
         assert!(enter(
             json!({ "role": "button", "name": "Pagar", "text": "Pagar" })
         ));
+    }
+
+    // S-102: a text written does nothing by itself; a box or a list may, at once.
+    #[test]
+    fn a_box_ticked_or_an_option_chosen_may_be_an_act() {
+        let sel = |role: &str, name: &str, v: Value| {
+            chooses(&json!({ "role": role, "name": name, "text": "" }), &v)
+        };
+        assert!(sel("checkbox", "Allow access", json!(true)));
+        assert!(sel("checkbox", "Acepto los términos", json!(true)));
+        assert!(sel("combobox", "Visibility", json!("Public")));
+        assert!(sel("combobox", "Acción", json!("Eliminar")));
+        assert!(!sel("combobox", "Tipo de reserva", json!("Ida")));
+        // By what the option says, not by its value in the page's code.
+        let seen = json!({ "role": "combobox", "name": "Visibilidad", "to": "Público" });
+        assert!(chooses(&seen, &json!("1")));
+        assert_eq!(filled(&json!({ "value": "1" }), &seen), "Público");
+        assert!(!sel("combobox", "País", json!("Colombia")));
+        assert!(!sel("combobox", "Estado", json!("Todos")));
+        assert!(!sel("checkbox", "Con copia", json!(true)));
+        assert!(!sel("textbox", "Enviar a", json!("Eliminar y pagar")));
     }
 
     // S-102: an order is one of the list, on one tab, with what it needs, and Enter says where.
