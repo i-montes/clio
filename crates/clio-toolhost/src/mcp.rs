@@ -2027,7 +2027,12 @@ impl ToolHost {
         source: &str,
     ) -> Response {
         let text = cut(&self.clean(raw), MAX_RESULT);
-        self.mark(&req.session, "mcp");
+        let from = if req.tool == crate::browser::TOOL {
+            "browser"
+        } else {
+            "mcp"
+        };
+        self.mark(&req.session, from);
         self.judge_later(req, source);
         Response {
             id: req.id.clone(),
@@ -2037,7 +2042,7 @@ impl ToolHost {
             decision: DecisionOut {
                 outcome: "allow".into(),
                 rule: rule.into(),
-                reason: "an MCP server's text".into(),
+                reason: "outside text".into(),
             },
             tainted: self.is_tainted(&req.session),
             external: true,

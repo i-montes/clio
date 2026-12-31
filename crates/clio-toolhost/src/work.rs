@@ -43,11 +43,12 @@ const MAX_CHANGES: usize = 10;
 const MAX_KEPT: usize = 30;
 
 /// Tools that look at something: a turn that used none of them looked at nothing.
-const LOOKS: [&str; 7] = [
+const LOOKS: [&str; 8] = [
     "fs_read",
     "exec",
     "doc_read",
     "mcp_call",
+    "browser",
     "subagent",
     "job_output",
     "service_status",

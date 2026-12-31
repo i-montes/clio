@@ -102,6 +102,7 @@ fn the_catalog_of_the_guard_is_one_jev_can_be_asked_about() {
             "doc_read",
             "doc_reply",
             "image_show",
+            "browser",
             "self_check"
         ]
     );

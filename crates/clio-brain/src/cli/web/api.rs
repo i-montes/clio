@@ -182,6 +182,50 @@ fn take_secret(v: &mut Value, k: &str) -> Option<SecretValue> {
     }
 }
 
+/// `POST /api/pending/approve` or `/api/pending/<id>/approve`.
+pub(crate) fn approves(path: &str) -> bool {
+    path.strip_prefix("/api/pending/")
+        .is_some_and(|p| p == "approve" || p.ends_with("/approve"))
+}
+
+/// The person's yes to what waits (`approves`), run apart from the page's loop (`Server::apart`):
+/// what was approved takes as long as it takes, and an act in their browser (S-102) is answered
+/// through this same page.
+pub(crate) fn approval(d: &Dirs, path: &str, v: &Value) -> Out {
+    let rest = path.strip_prefix("/api/pending/").unwrap_or("");
+    let s = Scrubber::default();
+    if rest == "approve" {
+        let items: Option<Vec<(String, String)>> = v["items"].as_array().map(|a| {
+            a.iter()
+                .map(|i| (str_of(&i["id"]), str_of(&i["digest"])))
+                .collect()
+        });
+        return match (items, v["window"].as_bool()) {
+            (Some(i), Some(window)) if !i.is_empty() => {
+                approve(d, &s, &i, (window, v["always"] == true))
+            }
+            _ => err(
+                400,
+                &crate::tr!(
+                    "items: [{{id, digest}}] y window: true o false",
+                    "items: [{{id, digest}}] and window: true or false"
+                ),
+            ),
+        };
+    }
+    let id = rest.strip_suffix("/approve").unwrap_or("");
+    match v["window"].as_bool() {
+        Some(window) => {
+            let item = (id.to_owned(), str_of(&v["digest"]));
+            approve(d, &s, &[item], (window, v["always"] == true))
+        }
+        None => err(
+            400,
+            &crate::tr!("window: true o false", "window: true or false"),
+        ),
+    }
+}
+
 /// The page's own POSTs that carry what only the person may do (`None`: none of them). The body
 /// may hold a key, a passphrase, a secret's value, the file of the person's Google client or the
 /// address a sign-in stopped at (its code):
@@ -222,35 +266,6 @@ pub(crate) fn delicate(
     std::hint::black_box(&body);
     let s = Scrubber::default();
     Some(match (method, w.as_slice()) {
-        ("POST", ["pending", "approve"]) => {
-            let items: Option<Vec<(String, String)>> = v["items"].as_array().map(|a| {
-                a.iter()
-                    .map(|i| (str_of(&i["id"]), str_of(&i["digest"])))
-                    .collect()
-            });
-            match (items, v["window"].as_bool()) {
-                (Some(i), Some(window)) if !i.is_empty() => {
-                    approve(d, &s, &i, (window, v["always"] == true))
-                }
-                _ => err(
-                    400,
-                    &crate::tr!(
-                        "items: [{{id, digest}}] y window: true o false",
-                        "items: [{{id, digest}}] and window: true or false"
-                    ),
-                ),
-            }
-        }
-        ("POST", ["pending", id, "approve"]) => match v["window"].as_bool() {
-            Some(window) => {
-                let item = ((*id).to_owned(), str_of(&v["digest"]));
-                approve(d, &s, &[item], (window, v["always"] == true))
-            }
-            None => err(
-                400,
-                &crate::tr!("window: true o false", "window: true or false"),
-            ),
-        },
         ("POST", ["pending", id, "reject"]) => reject(d, &s, id),
         ("POST", ["pending", id, "secret"]) => match take_secret(&mut v, "value") {
             Some(value) => answer_secret(d, &s, id, &str_of(&v["digest"]), &value),

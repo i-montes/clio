@@ -880,6 +880,9 @@ impl BlockAsk {
         if p.tool == "mcp_call" {
             return Some(Self::mcp_call(p, suspect));
         }
+        if p.tool == clio_toolhost::browser::TOOL {
+            return Some(Self::browser(p, suspect));
+        }
         // A skill from outside: what it is, where from and what the judge said, every list whole.
         if p.tool == clio_toolhost::skill_add::TOOL {
             let mut b = Self::rows(
@@ -1033,6 +1036,105 @@ impl BlockAsk {
             skill: None,
             plain: Some((rows, yes.to_owned())),
         }
+    }
+
+    /// An act in the person's browser set aside (S-102): the button, the site, why it waits, and
+    /// all that is written there, from what the extension saw, never from the model's words.
+    fn browser(p: &clio_toolhost::pending::Pending, suspect: bool) -> Self {
+        let (a, look) = (&p.args["args"], &p.args["args"]["same"]);
+        let line = |v: &serde_json::Value| {
+            let s = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+            sanitize::line(&s).trim().to_owned()
+        };
+        let (name, site) = (line(&look["name"]), line(&look["site"]));
+        // A button with no name for a screen reader says what it shows.
+        let said = line(&look["text"]);
+        let button = if name.is_empty() {
+            said.clone()
+        } else {
+            name.clone()
+        };
+        let action = p.args["action"].as_str().unwrap_or("");
+        let head = match action {
+            "click" => crate::tr!(
+                "Clio quiere pulsar «{button}» en {site}.",
+                "Clio wants to press «{button}» on {site}."
+            ),
+            "press" if look.is_object() => crate::tr!(
+                "Clio quiere pulsar la tecla {} en «{button}», en {site}.",
+                "Clio wants to press the {} key in «{button}», on {site}.",
+                line(&a["key"])
+            ),
+            "dialog" => crate::tr!(
+                "Clio quiere responder que sí a «{}», en {}.",
+                "Clio wants to answer yes to «{}», on {}.",
+                line(look),
+                line(&a["site"])
+            ),
+            "open" => crate::tr!(
+                "Clio quiere abrir {} en tu navegador.",
+                "Clio wants to open {} in your browser.",
+                line(&a["url"])
+            ),
+            _ => crate::tr!(
+                "Clio quiere usar tu navegador: {}.",
+                "Clio wants to use your browser: {}.",
+                line(&p.args["call"])
+            ),
+        };
+        let mut rows = vec![(Part::Head, head)];
+        if !said.is_empty() && said != button {
+            rows.push((
+                Part::Warn,
+                crate::tr!(
+                    "en la pantalla dice «{said}»",
+                    "on the screen it says «{said}»"
+                ),
+            ));
+        }
+        if look["host"].is_string() && line(&look["host"]) != site {
+            rows.push((
+                Part::Warn,
+                crate::tr!(
+                    "está en un recuadro de {}",
+                    "it is in a frame of {}",
+                    line(&look["host"])
+                ),
+            ));
+        }
+        rows.push((
+            Part::Label,
+            crate::tr!(
+                "por qué te espera: {}",
+                "why it waits for you: {}",
+                sanitize::line(&crate::cli::pending::reason_shown(
+                    p.reason.as_deref().unwrap_or("")
+                ))
+                .trim()
+            ),
+        ));
+        let fields = look["fields"].as_array().map_or(&[][..], Vec::as_slice);
+        if !fields.is_empty() {
+            rows.push((
+                Part::Label,
+                crate::cli::words::pick("lo que está escrito:", "what is written:").into(),
+            ));
+        }
+        for f in fields {
+            let text = format!("{}: {}", line(&f[0]), f[1].as_str().unwrap_or(""));
+            rows.extend(
+                sanitize::multiline(&text)
+                    .lines()
+                    .map(|l| (Part::Text, if l.is_empty() { " ".into() } else { l.into() })),
+            );
+        }
+        let mut b = Self::rows(
+            &site,
+            rows,
+            crate::cli::words::pick(" sí, hazlo", " yes, do it"),
+        );
+        b.suspect = suspect;
+        b
     }
 
     /// An MCP tool's call set aside (S-70): the server, the tool, why it waits, and the whole

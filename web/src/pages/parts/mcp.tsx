@@ -50,6 +50,7 @@ import { PendingBody, RowList } from "../approvals";
 import { SecretInput } from "../../components/secret-input";
 import { Failed, Loading } from "../state/tabs";
 import { Confirm, Empty, Lines, PartsPage, ShowDialog, useAct } from "./common";
+import { Browsers } from "./browsers";
 import { Watch } from "./watch";
 
 const LIST = "/api/parts/mcp";
@@ -790,6 +791,7 @@ export function McpPage() {
               </Grid>
             )}
           </section>
+          <Browsers />
           {available.length > 0 && (
             <section className="flex flex-col gap-3">
               <div className="flex flex-col gap-1">

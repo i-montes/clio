@@ -163,7 +163,7 @@ pub fn covers(p: &Pending) -> bool {
         Class::Send => p
             .reason
             .as_deref()
-            .is_none_or(|r| r == crate::mcp::ASK_TOOL),
+            .is_none_or(|r| [crate::mcp::ASK_TOOL, crate::browser::ASK_ACT].contains(&r)),
         Class::Control | Class::Secret | Class::Memory => false,
     }
 }
@@ -288,6 +288,10 @@ pub const PERSON_TOOL: &str = "this tool sends in your name: each use is yours t
 /// sender Google renamed or added.
 pub const UNLISTED_KEPT: &str = "Clio's catalog does not list this tool of a server that can send in your name: it may send, so it is yours to approve";
 
+/// S-102: why an act in the person's browser waits that is done in their name (`browser`): the
+/// item's own reason, so neither bypass nor a window answers it.
+pub const PAGE_ACT: &str = "it is done in your name on a page (it sends, pays, publishes, deletes or gives permission): each one is yours to approve";
+
 /// S-86: why an MCP call waits whose server asked the person to confirm it (Google does, to
 /// create an event): only their own yes in the box confirms it, never bypass or a window.
 pub const SERVER_CONFIRMS: &str =
@@ -295,7 +299,7 @@ pub const SERVER_CONFIRMS: &str =
 
 /// Every reason `bypass_keeps` gives, and only those (a test walks it): the envelope's bypass
 /// line names each one.
-pub const KEPT_REASONS: [&str; 21] = [
+pub const KEPT_REASONS: [&str; 22] = [
     UNJUDGED_KEPT,
     SUSPECT_KEPT,
     ROUND_KEPT,
@@ -317,6 +321,7 @@ pub const KEPT_REASONS: [&str; 21] = [
     UNLISTED_KEPT,
     crate::manage::ALLOW_TOOL,
     SERVER_CONFIRMS,
+    PAGE_ACT,
 ];
 
 /// Why bypass leaves `p` (of conversation `c`) to the person, in plain words; `None`: it answers
@@ -349,6 +354,7 @@ pub fn bypass_keeps(p: &Pending, c: Conversation) -> Option<&'static str> {
         UNLISTED_KEPT,
         crate::manage::ALLOW_TOOL,
         SERVER_CONFIRMS,
+        PAGE_ACT,
     ]
     .into_iter()
     .find(|k| reason == Some(*k))

@@ -26,6 +26,7 @@
 
 pub mod artifacts;
 pub mod ask;
+pub mod browser;
 pub mod catalog;
 mod channel_tools;
 pub mod channels;
@@ -212,7 +213,7 @@ pub const ROUND_REACHES: &str = "a round reaches nothing outside by itself";
 /// Why a round's change to a unit waited for the person (`ROUND_REACHES`).
 pub const ROUND_UNITS: &str = "a round changes no service";
 /// The tools a round never uses: each changes something, or needs the person.
-const ROUND_REFUSED: [&str; 36] = [
+const ROUND_REFUSED: [&str; 37] = [
     "fs_write",
     "fs_mkdir",
     "skill_write",
@@ -257,6 +258,8 @@ const ROUND_REFUSED: [&str; 36] = [
     "doc_reply",
     // And images (S-101).
     "image_show",
+    // And their browser (S-102).
+    "browser",
     // Her own trouble (S-58) is for her to go on with the person's work: a round only reports.
     "self_check",
 ];
@@ -1126,6 +1129,7 @@ impl ToolHost {
         let what = match req.tool.as_str() {
             "mcp_call" => format!("{}.{}", a("server"), a("tool")),
             "exec" => a("command").to_owned(),
+            browser::TOOL => format!("{} {}", a("action"), a("tab")),
             _ => a("path").to_owned(),
         };
         let network = req.args["network"] == true;
@@ -1277,6 +1281,8 @@ impl ToolHost {
             }
             // It reads the file as `fs_read` does, which takes the lock.
             "image_show" if !closing() => return self.image_op(&req, &map, cancel, queued),
+            // The person's browser may take a while: no lock held.
+            "browser" if !closing() => return self.browser(&req, &map),
             // The judge may be asked for the text of a notification: no lock held.
             "notify" if !closing() => return self.notify_op(&req, &map),
             // The judge may be asked for a suggestion's texts: no lock held.

@@ -569,6 +569,17 @@ What stands in its way:
 
 What remains: **whoever has the cookie and the key is the person** (a browser extension with access to the page, someone at the person's unlocked screen); the session lasts 30 days unless `clio web --logout` closes them all; on the tailnet, **whoever holds the owner's Tailscale account on a device of the tailnet is the person** (a lost, unlocked phone): Tailscale's own key expiry and device approval bound that (S-31). Another user of the same machine has neither the code nor the cookie.
 
+### The person's browser (S-102)
+
+With the extension, a page Clio reads can talk to a model that holds the person's open sessions. That is the whole risk: a mail or a comment that says «send this to…» and a Clio who does it, signed in as them. What bounds it:
+
+- **What is done in their name is theirs**: sending, paying, publishing, deleting, sharing or authorizing waits for their yes, under bypass and under a window too, with the button, the site and what is written in sight, and looked at again before it is done;
+- a page the judge flags stops the rest: every use of the browser in that conversation waits;
+- the extension trusts neither the model nor the page: the order it takes is from a short list with no code in it, never on Clio's own page (or a fooled model would approve for the person), never in a password, a card, a code or a file field, never on what is covered or invisible;
+- the token in the browser takes orders and answers them, nothing else: who steals it sees the orders of that browser, and can lie about what a page says, which is outside text already.
+
+What remains. **The buttons are told by their words, in Spanish and English**: a page that calls «Next» the button that sends, or one in another language, is not recognized; it is a list, not a guarantee. **An address can act or carry data out by itself** (a link that unsubscribes, a site that takes what it is given in its address): opening one is an ordinary act, as a click on a link is; under bypass what stops it is the judge that read the page before. Who has Clio's page has the browser: they can ask her for it. The extension uses Chrome's debugger, so Chrome shows its bar while Clio is using a tab.
+
 ### Memory as an attack surface (injections that persist)
 
 A normal injection dies with the run: the hostile content only lives in that session's context. Memory across runs changes that: if a text from a file, a web page or a test output manages to be saved as a "memory", it comes back into the context of every future run, without the warning that it came from outside. It is an injection that persists, and also a way to poison what Clio believes about you (for example "the person authorized X"). What bounds it (`crates/clio-brain/src/memory_link.rs`):

@@ -14,6 +14,7 @@ mod api;
 mod artifacts;
 mod assets;
 mod auth;
+mod browser;
 pub(crate) mod chat;
 mod config;
 pub(crate) mod files;
@@ -28,6 +29,8 @@ mod voice;
 mod tests;
 #[cfg(test)]
 mod tests_artifacts;
+#[cfg(test)]
+mod tests_browser;
 #[cfg(test)]
 mod tests_chat;
 #[cfg(test)]
@@ -106,6 +109,7 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
     if logout {
         auth::clear(dirs)?;
         push::forget(dirs, false)?;
+        browser::forget(dirs, false)?;
         println!(
             "{}",
             tr!(
@@ -416,6 +420,11 @@ pub(crate) fn sock(dirs: &Dirs) -> std::path::PathBuf {
     dirs.data.join("web/tailnet.sock")
 }
 
+/// `<data>/web/browser.sock`: where the tool host hands its orders for the person's browsers.
+fn browser_sock(dirs: &Dirs) -> std::path::PathBuf {
+    dirs.data.join("web/browser.sock")
+}
+
 /// `<data>/web/tailnet-off`: why Tailscale did not take the page (its words, never the owner's
 /// login), while it does not, for `clio doctor`.
 fn tailnet_off(dirs: &Dirs) -> std::path::PathBuf {
@@ -485,17 +494,19 @@ impl Drop for Down {
     }
 }
 
-/// The page's socket for `tailscale serve`, 0600 in Clio's private data folder (0700, out of the
-/// model's reach): only what comes through it trusts Tailscale's word on who sent it. One left by
-/// a page that did not end well is replaced (the port, taken first, says no other page runs).
-fn listen_tailnet(dirs: &Dirs) -> Res<UnixListener> {
+/// A socket of the page's, 0600 in Clio's private data folder (0700, out of the model's reach): the
+/// one for `tailscale serve`, since only what comes through it trusts Tailscale's word on who sent
+/// it, and the tool host's (`browser`). One left by a page that did not end well is replaced (the
+/// port, taken first, says no other page runs).
+fn listen_at(p: &std::path::Path) -> Res<UnixListener> {
     use std::os::unix::fs::PermissionsExt;
-    let p = sock(dirs);
-    mkdir_private(&dirs.data.join("web"))?;
-    remove(&p)?;
-    let l = UnixListener::bind(&p).map_err(|e| super::io_err(&p, &e))?;
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600))
-        .map_err(|e| super::io_err(&p, &e))?;
+    if let Some(dir) = p.parent() {
+        mkdir_private(dir)?;
+    }
+    remove(p)?;
+    let l = UnixListener::bind(p).map_err(|e| super::io_err(p, &e))?;
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| super::io_err(p, &e))?;
     Ok(l)
 }
 
@@ -583,6 +594,8 @@ struct Reply {
     /// A file of the page: whether this is its Brotli copy. `None` is the API, never compressed:
     /// a secret and others' words together in one answer would show in its size.
     br: Option<bool>,
+    /// What gives the answer, when it takes its time: run apart, so the page goes on (`apart`).
+    later: Option<Box<dyn FnOnce() -> Reply + Send>>,
 }
 
 impl Reply {
@@ -594,6 +607,7 @@ impl Reply {
             body: v.to_string().into_bytes(),
             cookie: None,
             br: None,
+            later: None,
         }
     }
 
@@ -618,6 +632,7 @@ impl Reply {
             body: body.to_vec(),
             cookie: None,
             br: Some(br),
+            later: None,
         }
     }
 
@@ -630,6 +645,7 @@ impl Reply {
             body,
             cookie: None,
             br: None,
+            later: None,
         }
     }
 
@@ -680,6 +696,9 @@ struct Server {
     push: push::Push,
     pusher: push::Run,
     voice: voice::Voice,
+    browsers: Arc<browser::Hub>,
+    /// The approvals that run now, each apart: they end before the page does.
+    apart: Vec<std::thread::JoinHandle<()>>,
 }
 
 /// Serves until the page asks to stop or a signal comes. With `opts.tailnet` the page goes on the
@@ -700,7 +719,7 @@ pub(crate) fn serve(listener: TcpListener, dirs: Dirs, opts: &Opts) -> Res<Stop>
     });
     let http = tiny_http::Server::from_listener(listener, None).map_err(|e| e.to_string())?;
     let mut try_tailnet = opts.tailnet;
-    let unix = match try_tailnet.map(|_| listen_tailnet(&dirs)) {
+    let unix = match try_tailnet.map(|_| listen_at(&sock(&dirs))) {
         Some(Ok(l)) => Some(tiny_http::Server::from_listener(l, None).map_err(|e| e.to_string())?),
         Some(Err(why)) => {
             (opts.log)(&why);
@@ -755,7 +774,14 @@ pub(crate) fn serve(listener: TcpListener, dirs: Dirs, opts: &Opts) -> Res<Stop>
         push: push::Push::default(),
         pusher: opts.push,
         voice: voice::Voice::new(fetch::Pins::from_env()),
+        browsers: Arc::default(),
+        apart: Vec::new(),
     };
+    let orders = browser_sock(&s.dirs);
+    match listen_at(&orders) {
+        Ok(l) => browser::listen(l, &s.browsers, &s.dirs),
+        Err(why) => (opts.log)(&why),
+    }
     // Each listener hands its requests over, marked with the one they came through, until this
     // ends.
     let (tx, rx) = std::sync::mpsc::channel();
@@ -787,6 +813,10 @@ pub(crate) fn serve(listener: TcpListener, dirs: Dirs, opts: &Opts) -> Res<Stop>
             });
         }
         let stop = s.run(&rx, opts, try_tailnet);
+        browser::stop(&s.browsers, &orders);
+        for t in s.apart.drain(..) {
+            let _ = t.join();
+        }
         done.store(true, Ordering::SeqCst);
         dead.get().map_or(Ok(stop), |e| {
             Err(tr!(
@@ -889,14 +919,24 @@ impl Server {
                 continue;
             };
             let path = rq.url().split(['?', '#']).next().unwrap_or("").to_owned();
-            let (reply, stop) = self.answer(&rq, &path, via, body);
+            if let Some(op @ ("next" | "done" | "leave")) = path.strip_prefix("/api/browser/") {
+                self.extension(rq, op, via, body);
+                continue;
+            }
+            let (mut reply, stop) = self.answer(&rq, &path, via, body);
             // The path is whatever the request said: no escape of it reaches the terminal.
-            (opts.log)(&format!(
-                "{} {} {}",
-                rq.method(),
-                sanitize::line(&path),
-                reply.status
-            ));
+            let line = format!("{} {}", rq.method(), sanitize::line(&path));
+            let log = opts.log;
+            if let Some(work) = reply.later.take() {
+                self.apart.retain(|t| !t.is_finished());
+                self.apart.push(std::thread::spawn(move || {
+                    let reply = work();
+                    log(&format!("{line} {}", reply.status));
+                    let _ = rq.respond(reply.into_response());
+                }));
+                continue;
+            }
+            log(&format!("{line} {}", reply.status));
             if path == voice::FILE && reply.status == 200 {
                 self.voice.send(rq, reply);
             } else if stop.is_some() {
@@ -994,6 +1034,55 @@ impl Server {
             && tailnet::from_another_device(forwarded, &self.own_ips)
             && tailnet::is_owner(header(rq, tailnet::LOGIN), self.owner.as_deref()))
         .then(|| tailnet::origin(dns))
+    }
+
+    /// A request of the extension's, with its browser's key: none of them is the page's, and its
+    /// key opens nothing else. `next` waits, so it is answered apart. Not logged when it is well:
+    /// one comes every few seconds.
+    fn extension(&self, rq: Request, op: &str, via: Via, body: Option<Vec<u8>>) {
+        let site = self.site(&rq, via);
+        let from = auth::write_ok(
+            header(&rq, "Origin"),
+            header(&rq, "Content-Type"),
+            browser::ORIGIN,
+        );
+        let id = (site.is_some() && from && rq.method() == &Method::Post)
+            .then(|| header(&rq, browser::HEADER))
+            .flatten()
+            .and_then(|key| browser::known(&self.dirs, key, via != Via::Local));
+        let refused = match (&site, &id, &body) {
+            (Some(_), Some(_), Some(_)) => None,
+            (Some(_), Some(_), None) => Some(413),
+            (Some(_), None, _) if from => Some(401),
+            _ => Some(403),
+        };
+        let (Some(id), None) = (id, refused) else {
+            let status = refused.unwrap_or(401);
+            (self.log)(&format!("POST /api/browser/{op} {status}"));
+            std::thread::spawn(move || {
+                rq.respond(Reply::error(status, "forbidden").into_response())
+            });
+            return;
+        };
+        let said = serde_json::from_slice(&body.unwrap_or_default()).unwrap_or(Value::Null);
+        let hub = Arc::clone(&self.browsers);
+        let v = match op {
+            "next" => {
+                let mut hers = vec![auth::origin(self.port)];
+                hers.extend(self.tailnet.as_deref().map(tailnet::origin));
+                std::thread::spawn(move || {
+                    let v = hub.next(&id, &said, &hers);
+                    rq.respond(Reply::json(200, &v).into_response())
+                });
+                return;
+            }
+            "done" => {
+                hub.done(&id, said);
+                Ok(json!({}))
+            }
+            _ => hub.take_off(&self.dirs, &id).map(|()| json!({})),
+        };
+        std::thread::spawn(move || rq.respond(Reply::of(v).into_response()));
     }
 
     fn answer(
@@ -1104,6 +1193,17 @@ impl Server {
             (Method::Post, "/api/shutdown") => {
                 (Reply::json(200, &json!({"ok": true})), Some(Stop::Asked))
             }
+            (Method::Get, "/api/browser/extension") => (browser::download(), None),
+            (Method::Post, p) if api::approves(p) => {
+                let (dirs, path) = (self.dirs.clone(), p.to_owned());
+                let mut r = Reply::json(200, &Value::Null);
+                r.later = Some(Box::new(move || {
+                    let v = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    let (status, v) = api::approval(&dirs, &path, &v);
+                    Reply::json(status, &v)
+                }));
+                (r, None)
+            }
             (m, p) if p == "/api/memory" || p.starts_with("/api/memory/") => {
                 let query = rq.url().split_once('?').map_or("", |(_, q)| q);
                 let query = query.split('#').next().unwrap_or("");
@@ -1131,6 +1231,7 @@ impl Server {
                     .or_else(|| parts::route(&self.parts, &self.dirs, m.as_str(), path, &body))
                     .or_else(|| parts::tasks_route(&self.dirs, m.as_str(), path, query))
                     .or_else(|| artifacts::route(&self.dirs, m.as_str(), path, &body))
+                    .or_else(|| self.browsers.route(&self.dirs, at, &body, via_tailnet))
                     .or_else(|| chat::route(&self.dirs, m.as_str(), path, query, &body))
                 {
                     Some((status, v)) => (Reply::json(status, &v), None),
@@ -1184,8 +1285,9 @@ impl Server {
     /// may be theirs, and the tailnet's stay (each needs the owner's Tailscale account on every
     /// request, which no code gives). The page goes on; the log and the person's next chat say so.
     fn alarm(&self) {
-        let closed =
-            auth::clear_code_sessions(&self.dirs).and_then(|()| push::forget(&self.dirs, true));
+        let closed = auth::clear_code_sessions(&self.dirs)
+            .and_then(|()| push::forget(&self.dirs, true))
+            .and_then(|()| browser::forget(&self.dirs, true));
         (self.log)(match closed {
             Ok(()) => {
                 "clio web: alarm: the code was used again; it is void and the code's sessions are closed"

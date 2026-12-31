@@ -1,0 +1,17 @@
+{
+  "name": { "message": "Clio en tu navegador" },
+  "description": { "message": "Deja que tu Clio lea y use las pestañas de este navegador, a la vista y con tu sí para lo que sale en tu nombre." },
+  "using": { "message": "Clio está usando esta pestaña" },
+  "stop": { "message": "Detener" },
+  "connect": { "message": "Conectar con esta Clio" },
+  "connectHelp": { "message": "Clio podrá leer y usar las pestañas de este navegador. Conéctalo solo con tu propia Clio." },
+  "openClio": { "message": "Abre la página de tu Clio en esta pestaña y vuelve a tocar este ícono para conectarla." },
+  "connected": { "message": "Clio puede usar este navegador" },
+  "paused": { "message": "En pausa: Clio no puede usar este navegador" },
+  "unreachable": { "message": "Clio no responde. Se conecta sola cuando vuelva." },
+  "pause": { "message": "Pausar" },
+  "resume": { "message": "Seguir" },
+  "disconnect": { "message": "Desconectar" },
+  "signIn": { "message": "Entra primero a la página de Clio y luego conéctala." },
+  "notClio": { "message": "Esta página no respondió como Clio." }
+}

@@ -217,6 +217,18 @@ jobs:
           test -z "$(git status --porcelain -- dist)"
         working-directory: web
 
+  # S-102: the browser extension in a real Chromium (the runner's own; the branded Chrome loads no
+  # extension from outside). It has no packages.
+  extension:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - run: CHROME=$(command -v chromium || command -v chromium-browser) node apps/extension/test/run.mjs
+        timeout-minutes: 5
+
   # S-42 and S-70: the same for the MCP bridge, the program that holds every remote server's
   # token: its SDK only from the lockfile, without install scripts, audited, and its own tests.
   bridge-lock:

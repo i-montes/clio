@@ -143,7 +143,7 @@ const BAD_NAME: &str =
     "a channel's name is 1 to 60 characters in one line, without «» nor hidden characters";
 
 /// `c` in lower case without its accent (`é` → `e`); a combining mark is dropped.
-fn plain(c: char) -> Option<char> {
+pub(crate) fn plain(c: char) -> Option<char> {
     if ('\u{300}'..='\u{36F}').contains(&c) {
         return None;
     }

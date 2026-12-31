@@ -972,6 +972,9 @@ pub fn kind_words(p: &Pending) -> &'static str {
     match p.class {
         Class::Delete => pick("borrar archivos o datos", "delete files or data"),
         Class::Spend => pick("gastar dinero", "spend money"),
+        Class::Send if p.tool == clio_toolhost::browser::TOOL => {
+            pick("hacer algo en tu navegador", "do something in your browser")
+        }
         Class::Send if p.tool != "mcp_call" => {
             pick("enviar algo por internet", "send something out")
         }
@@ -1132,6 +1135,12 @@ fn spanish(why: &str) -> Option<&'static str> {
         manage::ALLOW_TOOL => "solo tu sí libera una herramienta",
         grant::SERVER_CONFIRMS => {
             "el servidor pide que confirmes esta llamada: solo tu propio sí aquí la confirma"
+        }
+        grant::PAGE_ACT => {
+            "se hace a tu nombre en una página (envía, paga, publica, borra o da permiso): cada vez lo apruebas tú"
+        }
+        clio_toolhost::browser::ASK_ACT => {
+            "actúa en tu propio navegador, con tus sesiones abiertas"
         }
         super::agent_service::AGENT_KEPT => {
             "bypass prueba y conserva un servicio de agente solo si no llega a ninguno de tus archivos (no lee ninguno, escribe solo una carpeta nueva que guarda solo lo que escribió su prueba, y sus herramientas web solo leen, en servidores sin archivos), fue tu propio mensaje el que empezó el turno que lo escribió, la conversación no está marcada, hoy se probaron menos de 3 y, para conservarlo, su prueba corrió limpia"

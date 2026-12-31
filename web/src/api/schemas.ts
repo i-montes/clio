@@ -376,6 +376,13 @@ export const WatchOptionsSchema = z.object({
   places: z.array(WatchPlaceSchema.extend({ task: z.boolean() })),
 });
 
+/** The person's browsers with Clio's extension (S-102). */
+export const BrowsersSchema = z.object({
+  browsers: z.array(
+    z.object({ id: z.string(), name: z.string(), on: z.boolean(), paused: z.boolean(), old: z.boolean() }),
+  ),
+});
+
 export const McpListSchema = z.object({
   servers: z.array(
     z.object({
