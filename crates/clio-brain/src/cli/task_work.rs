@@ -330,20 +330,37 @@ fn asker(d: &Dirs, t: &Task) -> String {
 }
 
 /// What task `t` needs now, if anything.
-fn look(d: &Dirs, t: &Task, now: i64) {
+pub(crate) fn look(d: &Dirs, t: &Task, now: i64) {
     let Some(w) = t.work.as_ref().filter(|w| w.on()) else {
         return;
     };
     let from = asker(d, t);
-    if w.phase == Phase::Reviewing {
-        if !chat::reviewing(d, &from, &t.id) {
-            unsettled(d, t, w, &from, now);
-        }
+    let looked_at = w.phase == Phase::Reviewing;
+    if !looked_at {
+        consult(d, t, w, &from, now);
+    }
+    if match looked_at {
+        true => chat::reviewing(d, &from, &t.id),
+        // It waits for its turn, or works.
+        false => chat::busy(d, &w.key),
+    } {
         return;
     }
-    consult(d, t, w, &from, now);
-    // It waits for its turn, or works; or for a wake it set, or the person's yes.
-    if chat::busy(d, &w.key) || waits_for_wake(d, t) || !t.pending.is_empty() {
+    // Read again: a turn that ended since `t` was read said how before it was over, and is not one
+    // that died.
+    let Some(t) = &tasks::get(&super::tasks::dir(d), &t.id) else {
+        return;
+    };
+    let Some(w) =
+        (t.work.as_ref()).filter(|w| w.on() && looked_at == (w.phase == Phase::Reviewing))
+    else {
+        return;
+    };
+    if looked_at {
+        return unsettled(d, t, w, &from, now);
+    }
+    // It waits for a wake it set, or the person's yes.
+    if waits_for_wake(d, t) || !t.pending.is_empty() {
         return;
     }
     let open = w.steps.is_empty() || w.steps.iter().any(|s| s.state != "done");

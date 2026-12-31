@@ -643,3 +643,26 @@ fn a_stopped_task_asks_nothing() {
     assert_eq!(e.is(), (TaskState::Detenida, Phase::Over));
     assert!(e.question().is_none() && task_work::looks(&e.d, "t1").is_none());
 }
+
+// S-100: a turn that ends while the page looks at its task, read before that, did not die: its result
+// is looked at now, not after the wait of a failure; and one settled meanwhile is left as it is.
+#[test]
+fn a_turn_that_ends_during_the_look_did_not_die() {
+    let e = env();
+    let works = e.takes(&e.key).unwrap();
+    let before = e.task();
+    chat::ended(&e.d, &e.key, works, &Outcome::Done);
+    task_work::look(&e.d, &before, now_ms());
+    assert_eq!(e.is().1, Phase::Reviewing);
+    let look = e.takes("viajes").unwrap();
+    assert_eq!(look.review(), Some("t1"));
+    let before = e.task();
+    e.change(|t| {
+        t.state = TaskState::Resuelta;
+        t.work.as_mut().unwrap().phase = Phase::Over;
+    });
+    chat::ended(&e.d, "viajes", look, &Outcome::Done);
+    task_work::look(&e.d, &before, now_ms());
+    assert_eq!(e.is(), (TaskState::Resuelta, Phase::Over));
+    assert!(e.task().work.unwrap().ended.is_none());
+}
