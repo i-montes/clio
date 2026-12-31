@@ -1366,7 +1366,7 @@ export default function clioGuard(pi: ExtensionAPI) {
 			name: "task_update",
 			label: "task_update",
 			description:
-				"Change a task on the person's board, by its id (task_list shows them): its state, title or note, or add a line (at most 300 characters) of what happened. Leave it resuelta when you finish it: it closes by itself three days later, or the person closes it, and a closed one does not change. One done apart (task_start) is left resuelta only in the turn that looks at its result, with `checked` and `unchecked`; detenida stops it.",
+				"Change a task on the person's board, by its id (task_list shows them): its state, title or note, or add a line (at most 300 characters) of what happened. Leave it resuelta when you finish it: it closes by itself three days later, or the person closes it, and a closed one does not change. One done apart (task_start) is left resuelta only in the turn that looks at its result, with `checked` and `unchecked`; detenida stops it. When this session does a task, `question` asks something of the conversation that handed it over.",
 			promptSnippet: "Change a task on the person's board.",
 			parameters: {
 				type: "object",
@@ -1378,6 +1378,7 @@ export default function clioGuard(pi: ExtensionAPI) {
 					log: { type: "string", minLength: 1, maxLength: 300, description: "A line of what happened." },
 					checked: lines("Of a task done apart, with resuelta: what you opened or ran of its result, and what you saw."),
 					unchecked: lines("With it: what you could not check; [] when nothing is left."),
+					question: { type: "string", minLength: 1, maxLength: 2000, description: "Only where a task is done, about that task (3 at most): a decision that changes what the person gets, its scope or its direction, or is dear to undo, and that nothing you were told settles. What you know, the options and the one you would take. The answer reaches you there; go on meanwhile." },
 				},
 				required: ["id"],
 				additionalProperties: false,

@@ -14,13 +14,14 @@ test("a ready task waits unless an approval already stands for it", () => {
 });
 
 test("a task done apart says who is on it, and how far", () => {
-  const w = { queued: "En fila", working: "Trabajando", steps: "{n} de {of}", reviewing: "Revisando" };
+  const w = { asks: "Espera tu respuesta", queued: "En fila", working: "Trabajando", steps: "{n} de {of}", reviewing: "Revisando" };
   const steps = (["done", "now", "next"] as const).map((state) => ({ text: state, state }));
   assert.equal(onIt({ phase: "queued", steps }, w), "En fila");
   assert.equal(onIt({ phase: "working", steps: [] }, w), "Trabajando");
   assert.equal(onIt({ phase: "working", steps }, w), "Trabajando · 1 de 3");
   assert.equal(onIt({ phase: "reviewing", steps }, w), "Revisando");
   assert.equal(onIt({ phase: "over", steps }, w), null);
+  assert.equal(onIt({ phase: "working", steps, asks: true }, w), "Espera tu respuesta");
 });
 
 test("an item is told by its kind and its name, never by its code or the server's sentence", () => {

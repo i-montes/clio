@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use clio_toolhost::tasks::{self, By, Task, TaskState};
-use clio_toolhost::work::{End, Phase, Step, Work};
+use clio_toolhost::work::{End, Phase, Question, Step, Work};
 use clio_toolhost::{channels, wakes};
 use serde_json::{Value, json};
 
@@ -533,4 +533,113 @@ fn a_change_joins_the_turn_that_works() {
     e.change(|t| t.work.as_mut().unwrap().ordered = false);
     assert!(!task_work::may_join(&e.d, &e.key, true));
     assert!(task_work::may_join(&e.d, &e.key, false));
+}
+
+impl Env {
+    /// Who does the task asks something (`task_update`).
+    fn asks(&self, text: &str) {
+        self.change(|t| {
+            t.work.as_mut().unwrap().question = Some(Question {
+                text: text.into(),
+                ..Question::default()
+            });
+        });
+    }
+    fn question(&self) -> Option<Question> {
+        self.task().work.unwrap().question
+    }
+}
+
+// S-100: what who does it asks goes, while they work, to the conversation that asked for it, once;
+// a result is not looked at before the answer, and with none they are told to decide.
+#[test]
+fn a_question_goes_where_the_task_was_asked_for() {
+    let e = env();
+    let works = e.takes(&e.key).unwrap();
+    e.asks("¿con desayuno o sin él?");
+    assert!(task_work::asks(&e.d, &e.key));
+    e.tick(0);
+    e.tick(0);
+    let turn = e.takes("viajes").unwrap();
+    assert_eq!((turn.review(), turn.no_words()), (Some("t1"), true));
+    let what = task_work::looks(&e.d, "t1").unwrap();
+    assert_eq!(what.ask, clio_brain::pi::preprompt::QUESTION_ASK);
+    assert!(what.ordered && what.data.ends_with("¿con desayuno o sin él?"));
+    assert!(what.data.contains("búscame un hotel en Pasto"));
+    // Done with all else meanwhile, it waits.
+    chat::ended(&e.d, &e.key, works, &Outcome::Done);
+    e.tick(0);
+    assert_eq!(e.is(), (TaskState::Trabajando, Phase::Working));
+    assert!(e.question().is_some() && !chat::asked(&e.d, &e.key));
+    chat::ended(&e.d, "viajes", turn, &Outcome::Done);
+    assert!(e.takes("viajes").is_none(), "once");
+    e.tick(0);
+    e.tick(0);
+    assert!(e.question().is_none());
+    let told = e.takes(&e.key).unwrap();
+    let brief = told.brief().unwrap();
+    assert_eq!(
+        (brief.text.as_str(), brief.go),
+        (clio_brain::pi::preprompt::NO_ANSWER, Some(Go::More))
+    );
+    chat::ended(&e.d, &e.key, told, &Outcome::Done);
+    e.tick(0);
+    assert_eq!(e.is().1, Phase::Reviewing);
+}
+
+// A turn there that failed is tried again, each time later, and then they decide.
+#[test]
+fn a_question_whose_turn_failed_goes_again() {
+    let e = env();
+    e.takes(&e.key).unwrap();
+    e.asks("¿?");
+    let broke = Outcome::Failed("the model is out".into());
+    for n in 0..usize::from(MAX_TRIES) {
+        let wait = n.checked_sub(1).map_or(0, |n| WAITS_MS[n]);
+        if n > 0 {
+            e.tick(wait - 5_000);
+            assert!(e.takes("viajes").is_none(), "{n}: not yet");
+        }
+        e.tick(wait + 1);
+        let turn = e.takes("viajes").unwrap();
+        chat::ended(&e.d, "viajes", turn, &broke);
+    }
+    assert!(e.question().is_some());
+    e.tick(0);
+    assert!(e.question().is_none() && chat::asked(&e.d, &e.key));
+}
+
+// What only the person can answer waits for them, however long; what they write where it is done
+// answers it too.
+#[test]
+fn a_question_left_for_the_person_waits_for_them() {
+    let e = env();
+    e.asks("¿cuál de los dos?");
+    e.change(|t| {
+        t.state = TaskState::ListoParaTi;
+        t.work.as_mut().unwrap().question.as_mut().unwrap().person = true;
+    });
+    // It goes on with the rest, and the board says still that it waits for them.
+    e.works(&Outcome::Done);
+    e.tick(0);
+    e.tick(WAITS_MS[0]);
+    assert_eq!(e.is(), (TaskState::ListoParaTi, Phase::Working));
+    assert!(e.takes("viajes").is_none() && !chat::asked(&e.d, &e.key));
+    let word = task_work::word(&e.task().work.unwrap());
+    assert_eq!(word.as_deref(), Some("waits for your answer"));
+    task_work::heard(&e.d, &e.key);
+    assert!(e.question().is_none());
+    assert_eq!(e.is().0, TaskState::Trabajando);
+    e.tick(0);
+    assert_eq!(e.is().1, Phase::Reviewing);
+}
+
+// Stopped by the person, nothing of what it asked is left.
+#[test]
+fn a_stopped_task_asks_nothing() {
+    let e = env();
+    e.asks("¿?");
+    task_work::stop(&e.d, &e.key);
+    assert_eq!(e.is(), (TaskState::Detenida, Phase::Over));
+    assert!(e.question().is_none() && task_work::looks(&e.d, "t1").is_none());
 }

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use clio_toolhost::ask::HostRules;
 use clio_toolhost::subagent::Child;
 use clio_toolhost::tasks::{self, Task, TaskState};
-use clio_toolhost::work::{MAX_RETURNS, Phase};
+use clio_toolhost::work::{MAX_ASKS, MAX_RETURNS, Phase};
 use clio_toolhost::{
     ChannelPort, ChannelsCfg, Config, Found, HostCfg, JailMode, Judging, MemoryItem, MemoryPort,
     ProposalDraft, Proposed, Request, Response, TextVerdict, ToolHost, artifacts, channels,
@@ -536,4 +536,82 @@ fn what_waits_in_it_is_in_its_task() {
     tasks::pending_saved(&root, "p2", "r-principal", "bash", None, 3);
     assert!(e.task("t1").pending.is_empty());
     assert_eq!(tasks::list(&root).len(), 2);
+}
+
+// S-100: who does it asks the conversation that handed it over, a few times and one at a time; its
+// answer reaches them and is not one more return, nor gives them more than they had.
+#[test]
+fn who_does_it_asks_and_is_answered() {
+    let e = env();
+    let h = e.chat();
+    assert!(start(&h).ok);
+    let there = e.host(&e.task("t1").work.unwrap().key, |_| {});
+    let ask =
+        |h: &ToolHost, id: &str, q: &str| call(h, "task_update", json!({"id": id, "question": q}));
+    // Only who does it, about that task, something that can be kept.
+    assert_eq!(ask(&h, "t1", "¿?").decision.rule, "work/question");
+    assert!(start(&h).ok);
+    assert_eq!(ask(&there, "t2", "¿?").decision.rule, "work/question");
+    let long = "x".repeat(2_001);
+    assert_eq!(ask(&there, "t1", &long).decision.rule, "work/question");
+    let answer = |brief: &str| call(&h, "task_start", json!({"id": "t1", "brief": brief}));
+    for n in 1..=MAX_ASKS {
+        let r = ask(&there, "t1", "¿por mes o por tienda?");
+        assert!(r.ok, "{}", r.content);
+        assert_eq!(ask(&there, "t1", "¿y?").decision.rule, "work/question");
+        reviews(&h, "t1");
+        // It is no look at a result.
+        let all = json!({"checked": ["x"], "unchecked": []});
+        assert_eq!(settle(&h, all).decision.rule, "work/looked-at");
+        let r = answer("por mes");
+        assert!(r.ok && r.content.contains("nothing"), "{}", r.content);
+        let w = e.task("t1").work.unwrap();
+        assert_eq!((w.returns, w.asks, w.ordered), (0, n, true));
+        assert!(w.question.is_none());
+        let (_, _, text, more) = e.handed().pop().unwrap();
+        assert!(more && text.contains("«¿por mes o por tienda?»\nthe answer: por mes"));
+    }
+    let r = ask(&there, "t1", "¿otra?");
+    assert!(r.content.contains("times already"), "{}", r.content);
+}
+
+// S-100: what only the person can answer waits for them, while who does it goes on; their answer
+// takes it there, and a turn of Clio's own does not answer for them.
+#[test]
+fn a_question_for_the_person_waits_for_their_answer() {
+    let e = env();
+    let h = e.chat();
+    assert!(start(&h).ok);
+    let there = e.host(&e.task("t1").work.unwrap().key, |_| {});
+    let ask = json!({"id": "t1", "question": "¿lo publico en inglés?"});
+    assert!(call(&there, "task_update", ask).ok);
+    let left = json!({"id": "t1", "state": "listo_para_ti"});
+    let own = |on: bool| assert!(call(&h, "own_turn", json!({"token": "tok", "on": on})).ok);
+    own(true);
+    assert_eq!(
+        call(&h, "task_update", left.clone()).decision.rule,
+        "work/looked-at"
+    );
+    reviews(&h, "t1");
+    let r = call(&h, "task_update", left);
+    assert!(
+        r.ok && r.content.contains("Ask the person"),
+        "{}",
+        r.content
+    );
+    let t = e.task("t1");
+    assert_eq!(t.state, TaskState::ListoParaTi);
+    assert!(t.work.as_ref().is_some_and(|w| w.on() && w.asks_person()));
+    let list = call(&h, "task_list", json!({})).content;
+    assert!(list.contains("¿lo publico en inglés?"), "{list}");
+    let answer = json!({"id": "t1", "brief": "sí, en inglés"});
+    own(true);
+    assert!(call(&h, "task_start", answer.clone()).ok);
+    assert!(e.task("t1").work.unwrap().asks_person());
+    own(false);
+    assert!(call(&h, "task_start", answer).ok);
+    let t = e.task("t1");
+    let w = t.work.unwrap();
+    assert_eq!((t.state, w.asks), (TaskState::Trabajando, 0));
+    assert!(w.question.is_none());
 }

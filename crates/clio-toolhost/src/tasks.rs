@@ -20,7 +20,7 @@ use serde_json::{Map, Value};
 use crate::host::now_ms;
 use crate::judge::one_line;
 use crate::wakes::WakeState;
-use crate::work::{Phase, Settled, Work};
+use crate::work::{Phase, Question, Settled, Work};
 use crate::{DecisionOut, Request, Response, TextVerdict, ToolHost};
 
 /// Open tasks (any state but `cerrada`) at most, on the machine.
@@ -533,7 +533,7 @@ pub fn pending_saved(
                     TaskState::Cerrada
                 } else if let Some(w) = &t.work {
                     // Over, nobody goes on with it for that.
-                    match w.on() {
+                    match w.on() && !w.asks_person() {
                         true => TaskState::Trabajando,
                         false => t.state,
                     }
@@ -624,6 +624,13 @@ fn line_of(t: &Task) -> String {
         if let Some(now) = w.steps.iter().find(|s| s.state == "now") {
             s.push_str(&format!(": {}", one_line(&now.text)));
         }
+        if let Some(q) = w.question.as_ref().filter(|q| q.person) {
+            let q: String = q.text.chars().take(300).collect();
+            s.push_str(&format!(
+                " · it asked, and waits for the person's answer (task_start with its id takes it there): {}",
+                one_line(&q)
+            ));
+        }
     }
     if !t.note.is_empty() {
         let note: String = t.note.chars().take(200).collect();
@@ -689,7 +696,7 @@ impl ToolHost {
         // The vault's cleaner first: a text it would change (a secret, a hidden character) is
         // not kept, and a vault that cannot answer lets nothing through.
         let mut texts = vec![];
-        for k in ["title", "note", "log"] {
+        for k in ["title", "note", "log", "question"] {
             let Some(v) = arg(k) else { continue };
             match self.try_clean(v) {
                 None => return no("tasks/vault", NO_VAULT),
@@ -739,7 +746,10 @@ impl ToolHost {
                 return no("tasks/closed", &format!("task «{shown_id}» is closed"));
             }
             if state.is_none() && texts.is_empty() {
-                return no("tasks/limit", "say what changes: state, title, note or log");
+                return no(
+                    "tasks/limit",
+                    "say what changes: state, title, note, log or question",
+                );
             }
             settled = match self.settles(req, args, &t, state) {
                 Ok(s) => s,
@@ -764,6 +774,20 @@ impl ToolHost {
                 if let Some((checked, unchecked)) = &settled.looked {
                     w.checked.clone_from(checked);
                     w.unchecked.clone_from(unchecked);
+                }
+                w.question = None;
+            }
+            if let Some(w) = &mut t.work {
+                if let Some(q) = w.question.as_mut().filter(|_| settled.person) {
+                    q.person = true;
+                }
+                if let Some(text) = text("question") {
+                    w.asks += 1;
+                    w.question = Some(Question {
+                        text,
+                        ..Question::default()
+                    });
+                    t.say(now, "asked the conversation that handed it over");
                 }
             }
             if let Some(x) = &title {
@@ -831,6 +855,12 @@ impl ToolHost {
             eprintln!("clio-toolhost: the action log lost a line: {e}");
         }
         let mut said = format!("task {} «{}»: {}", t.id, t.title, t.state.name());
+        if text("question").is_some() {
+            said.push_str(". Your question goes to the conversation that handed it to you, and the answer reaches you here. Go on with what does not hang on it; with nothing else left, end your turn with one line that says what you wait for: you go on when it comes");
+        }
+        if settled.person {
+            said.push_str(". Ask the person that one thing now, in your last message: what they answer here goes to who does it with task_start and its id");
+        }
         if let Some(w) = t.work.as_ref().filter(|_| settled.over) {
             if state == Some(TaskState::Detenida)
                 && let Some(port) = &self.channel.port

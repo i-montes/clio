@@ -11,10 +11,11 @@ export const waits = (t: Pick<Task, "aside" | "state" | "pending">) =>
 
 /** Who is on a task that is done apart, in one line; `null` once nobody is. */
 export function onIt(
-  work: Pick<NonNullable<Task["work"]>, "phase" | "steps">,
-  w: { queued: string; working: string; steps: string; reviewing: string },
+  work: Pick<NonNullable<Task["work"]>, "phase" | "steps" | "asks">,
+  w: { asks: string; queued: string; working: string; steps: string; reviewing: string },
 ): string | null {
   if (work.phase === "over") return null;
+  if (work.asks) return w.asks;
   if (work.phase !== "working" || !work.steps.length) return w[work.phase];
   const done = work.steps.filter((s) => s.state === "done").length;
   return `${w.working} · ${w.steps.replace("{n}", String(done)).replace("{of}", String(work.steps.length))}`;

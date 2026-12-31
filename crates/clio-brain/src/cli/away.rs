@@ -1483,7 +1483,9 @@ fn go(
         if let Some(f) = c.acted {
             f(s);
         }
-        let open = list.iter().any(|(st, _)| *st != todo::Status::Done);
+        // What is left hangs on what it asked: it goes on when the answer comes.
+        let open = list.iter().any(|(st, _)| *st != todo::Status::Done)
+            && !super::task_work::asks(d, &key_of(d, run));
         let next = onward::next(&sum, open, false);
         if next.is_none() && !owed {
             break Outcome::Done;
@@ -2961,7 +2963,17 @@ fn web(d: &Dirs, key: &str) -> Res<Outcome> {
     let ordered = super::task_work::task_of(d, key).and_then(|t| Some(t.work?.ordered));
     let more = || works && super::task_work::may_join(d, key, ordered == Some(true));
     let wrote = || chat::wrote(d, key) || more() && chat::asked(d, key);
-    let join = || chat::join(d, key, taken.turn);
+    // What they write to who does a task answers what it had asked them.
+    let join = || {
+        let said = chat::join(d, key, taken.turn);
+        if said.is_some() {
+            super::task_work::heard(d, key);
+        }
+        said
+    };
+    if !taken.no_words() {
+        super::task_work::heard(d, key);
+    }
     let brief = || {
         more()
             .then(|| chat::join_brief(d, key, taken.turn))

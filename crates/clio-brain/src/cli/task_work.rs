@@ -6,11 +6,17 @@
 //! for the person's yes; one that a failure or a restart cut goes on, `MAX_TRIES` times, and then
 //! the person is told; one that was closed closes its conversation. What each turn came to is kept
 //! as it ends (`ended`, `reviewed`), so a machine that restarts takes up where it was.
+//!
+//! What who does it asks meanwhile (`Work::question`) goes to that conversation too, in a turn of its
+//! own (`consult`): the answer is one more thing asked of them, and until it comes a turn of theirs
+//! that ended is not looked at.
 
 use std::path::Path;
 
 use clio_brain::control::Stop;
-use clio_brain::pi::preprompt::{RESULT_ASK, WORK_ASK, WORK_MORE_ASK, WORK_ON_ASK};
+use clio_brain::pi::preprompt::{
+    NO_ANSWER, QUESTION_ASK, RESULT_ASK, WORK_ASK, WORK_MORE_ASK, WORK_ON_ASK,
+};
 use clio_brain::pi::sessions::read_history;
 use clio_toolhost::channels::{self, MAIN};
 use clio_toolhost::tasks::{self, Task, TaskState};
@@ -70,7 +76,7 @@ pub(crate) struct Turn {
     pub ask: &'static str,
     /// It goes on with what the person asked for in a turn of theirs, and no more than that.
     pub ordered: bool,
-    /// The task whose result it looks at.
+    /// The task whose result it looks at, or whose question it answers.
     pub review: Option<String>,
 }
 
@@ -92,14 +98,22 @@ pub(crate) fn does(d: &Dirs, key: &str, brief: &Brief, go: Go) -> Option<Turn> {
     })
 }
 
-/// The turn that looks at the result of task `id`; `None` when it is not there to be looked at.
+/// The turn that looks at the result of task `id`, or that answers what who does it asked; `None`
+/// when there is neither.
 pub(crate) fn looks(d: &Dirs, id: &str) -> Option<Turn> {
     let t = tasks::get(&super::tasks::dir(d), id)?;
-    let w = (t.work.as_ref()).filter(|w| w.phase == Phase::Reviewing)?;
-    let report = last_words(d, &w.key).unwrap_or_default();
+    let w = t.work.as_ref().filter(|w| w.on())?;
+    let (data, ask) = match &w.question {
+        Some(q) if !q.person => (work::to_answer(&t, w, &q.text), QUESTION_ASK),
+        _ if w.phase == Phase::Reviewing => {
+            let report = last_words(d, &w.key).unwrap_or_default();
+            (work::to_review(&t, w, &report), RESULT_ASK)
+        }
+        _ => return None,
+    };
     Some(Turn {
-        data: work::to_review(&t, w, &report),
-        ask: RESULT_ASK,
+        data,
+        ask,
         ordered: w.ordered,
         review: Some(id.to_owned()),
     })
@@ -132,7 +146,27 @@ pub(crate) fn begins(d: &Dirs, key: &str) {
             return;
         }
         (w.phase, w.ended) = (Phase::Working, None);
-        if t.pending.is_empty() {
+        if t.pending.is_empty() && !w.asks_person() {
+            t.state = TaskState::Trabajando;
+        }
+    });
+}
+
+/// Whether what who works in channel `key` asked has no answer yet.
+pub(crate) fn asks(d: &Dirs, key: &str) -> bool {
+    task_of(d, key).is_some_and(|t| t.work.is_some_and(|w| w.question.is_some()))
+}
+
+/// The person wrote where the task of channel `key` is done: what waited for their answer there does
+/// not wait any more.
+pub(crate) fn heard(d: &Dirs, key: &str) {
+    let asks = |t: &Task| t.work.as_ref().is_some_and(Work::asks_person);
+    let Some(t) = task_of(d, key).filter(asks) else {
+        return;
+    };
+    change(d, &t.id, |t, w| {
+        w.question = None;
+        if t.pending.is_empty() && w.on() {
             t.state = TaskState::Trabajando;
         }
     });
@@ -214,12 +248,17 @@ pub(crate) fn ended(d: &Dirs, key: &str, o: &Outcome) {
     });
 }
 
-/// The turn that looked at the result of task `id` ended: kept when it did not settle it.
+/// The turn that looked at the result of task `id`, or was to answer who does it, ended: kept when it
+/// did not settle it.
 pub(crate) fn reviewed(d: &Dirs, id: &str, o: &Outcome) {
     let Some(end) = end_of(o) else { return };
     change(d, id, |_, w| {
         if w.phase == Phase::Reviewing {
             keep(w, end, now_ms());
+        } else if let Some(q) = w.question.as_mut().filter(|q| q.put && end == End::Failed) {
+            q.tries = q.tries.saturating_add(1);
+            q.next_ms = now_ms() + wait_ms(q.tries);
+            q.put = q.tries >= MAX_TRIES;
         }
     });
 }
@@ -302,6 +341,7 @@ fn look(d: &Dirs, t: &Task, now: i64) {
         }
         return;
     }
+    consult(d, t, w, &from, now);
     // It waits for its turn, or works; or for a wake it set, or the person's yes.
     if chat::busy(d, &w.key) || waits_for_wake(d, t) || !t.pending.is_empty() {
         return;
@@ -311,6 +351,8 @@ fn look(d: &Dirs, t: &Task, now: i64) {
         Some(End::Done | End::Limit) if sign_in(d, t, w, &from) => {}
         // Its turn's steps or time were up, with work left: it goes on.
         Some(End::Limit) if open && w.tries < MAX_TRIES && !capped(d, &w.key) => go_on(d, t, w),
+        // It waits for the answer to what it asked.
+        Some(End::Done | End::Limit) if w.question.is_some() => {}
         // The judge flagged that conversation: nothing of it goes into the one that asked.
         Some(End::Done | End::Limit) if suspect(d, &w.key) => unchecked(d, t, &from),
         Some(End::Done | End::Limit) => ask_look(d, t, &from),
@@ -334,6 +376,45 @@ fn look(d: &Dirs, t: &Task, now: i64) {
         }
         // Its process died and said nothing.
         None => change(d, &t.id, |_, w| keep(w, End::Failed, now)),
+    }
+}
+
+/// What who does `t` asked goes to conversation `from`, which asked for the task. When that turn
+/// ended with no answer, and left it to nobody, they decide; nothing of a flagged conversation goes.
+fn consult(d: &Dirs, t: &Task, w: &Work, from: &str, now: i64) {
+    let Some(q) = w.question.as_ref().filter(|q| !q.person) else {
+        return;
+    };
+    if chat::reviewing(d, from, &t.id) {
+        return;
+    }
+    let flagged = suspect(d, &w.key);
+    if !flagged && !q.put {
+        if now >= q.next_ms {
+            change(d, &t.id, |_, w| {
+                if let Some(q) = &mut w.question {
+                    q.put = true;
+                }
+            });
+            if let Err(e) = chat::ask_look(d, from, &t.id) {
+                eprintln!("clio: the question of task {} did not go: {e}", t.id);
+            }
+        }
+        return;
+    }
+    // Answered, or left for the person, since `t` was read: not this.
+    let mut none = false;
+    change(d, &t.id, |_, w| {
+        none = w.question.as_ref().is_some_and(|q| !q.person);
+        if none {
+            w.question = None;
+        }
+    });
+    if none
+        && !flagged
+        && let Err(e) = chat::hand(d, &w.key, &t.channel, NO_ANSWER, Some(Go::More))
+    {
+        eprintln!("clio: task {} was not told to decide: {e}", t.id);
     }
 }
 
@@ -438,7 +519,7 @@ fn unchecked(d: &Dirs, t: &Task, from: &str) {
 /// Nobody is on it any more.
 fn over(d: &Dirs, t: &Task, state: TaskState, why: &str) {
     change(d, &t.id, |t, w| {
-        w.phase = Phase::Over;
+        (w.phase, w.question) = (Phase::Over, None);
         t.state = state;
         t.say(now_ms(), why);
     });
@@ -454,6 +535,9 @@ fn tell(d: &Dirs, from: &str, text: &str) {
 pub(crate) fn word(w: &Work) -> Option<String> {
     let (n, of) = w.progress();
     Some(match w.phase {
+        Phase::Queued | Phase::Working if w.asks_person() => {
+            tr!("espera tu respuesta", "waits for your answer")
+        }
         Phase::Queued => tr!("en fila", "in line"),
         Phase::Working if of > 0 => tr!("trabajando · {n} de {of}", "working · {n} of {of}"),
         Phase::Working => tr!("trabajando", "working"),

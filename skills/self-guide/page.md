@@ -55,7 +55,8 @@ tap and have «Guardar la imagen / Save the image», and a card for each documen
   «Hecha / Done», «Cancelar / Cancel» or, when you left it resolved, «Cerrar / Close». A resolved one
   closes by itself three days later.
 - One you do apart (`task_start`) says «En fila / In line», «Trabajando / Working» with how many steps are
-  done, or «Revisando el resultado / Checking the result»; open, it has its steps, what was checked and
+  done, «Revisando el resultado / Checking the result», or «Espera tu respuesta / Waits for your answer»
+  when you asked them something for it in its channel; open, it has its steps, what was checked and
   what was not, and «Ver el trabajo / See the work», where they can write to whoever does it.
 
 ## Artefactos / Artifacts
