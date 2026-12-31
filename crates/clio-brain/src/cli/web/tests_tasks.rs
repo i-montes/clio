@@ -666,3 +666,51 @@ fn a_turn_that_ends_during_the_look_did_not_die() {
     assert_eq!(e.is(), (TaskState::Resuelta, Phase::Over));
     assert!(e.task().work.unwrap().ended.is_none());
 }
+
+// S-100: the person's yes came while a turn worked and a limit cut that turn: the answer, held there for
+// their next message, is nobody at work. The task goes on by itself, or is looked at, as with no answer.
+#[test]
+fn an_answer_that_a_limit_holds_does_not_hold_its_task() {
+    let run = "20261201-aaaa";
+    let cut = |o: &Outcome, stop: &str| {
+        let e = env();
+        session(&e.d, run, Some(&e.key), None, &[("user", "haz")]);
+        waits_for_a_yes(&e, "ab12");
+        let t = e.takes(&e.key).unwrap();
+        let p = super::super::super::pending::state(&e.d).join("pending/ab12.json");
+        let mut p: Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
+        p["run"] = json!(run);
+        chat::answered(&e.d, &serde_json::from_value(p).unwrap(), true);
+        e.change(|t| t.pending.clear());
+        std::fs::write(e.d.runs.join(run).join("stopped.json"), stop).unwrap();
+        chat::ended(&e.d, &e.key, t, o);
+        e
+    };
+    let stopped = |e: &Env| e.d.runs.join(run).join("stopped.json").exists();
+    let up = Outcome::Stopped("a limit cut her turn: x".into());
+    let broke = Outcome::Failed("Prompt is too long".into());
+
+    let e = cut(&up, "\"Time\"");
+    e.tick(0);
+    assert_eq!((e.is().1, stopped(&e)), (Phase::Queued, false));
+    let t = e.takes(&e.key).unwrap();
+    assert!(t.after_yes(), "the answer goes first");
+    chat::ended(&e.d, &e.key, t, &Outcome::Done);
+    assert_eq!(e.works(&Outcome::Done), Go::On);
+
+    // Its model failed at the end of its time, and Clio asked for a change since (`task_start`).
+    let e = cut(&broke, "\"Time\"");
+    e.change(|t| {
+        let w = t.work.as_mut().unwrap();
+        (w.ended, w.tries, w.next_ms) = (None, 0, 0);
+    });
+    chat::hand(&e.d, &e.key, "viajes", "otra cosa", Some(Go::More)).unwrap();
+    e.tick(0);
+    e.tick(WAITS_MS[0] + 5_000);
+    assert_eq!((e.is().1, stopped(&e)), (Phase::Queued, false));
+
+    // A limit on what is spent holds it still: it is looked at as it is.
+    let e = cut(&up, "\"DayCost\"");
+    e.tick(0);
+    assert_eq!((e.is().1, stopped(&e)), (Phase::Reviewing, true));
+}

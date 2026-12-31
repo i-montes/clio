@@ -1604,7 +1604,6 @@ fn turn(
         });
         let mut ender = round::ender(d, run, &flagged, &cancel);
         let mut watch = |e: &Event| {
-            seen.store(true, Ordering::SeqCst);
             match e {
                 Event::ToolStart { .. } => _ = tools.fetch_add(1, Ordering::SeqCst),
                 Event::ToolEnd { .. } => {
@@ -1617,6 +1616,8 @@ fn turn(
                 }
                 _ => {}
             }
+            // Last: the looker cuts by what the lines above keep.
+            seen.store(true, Ordering::SeqCst);
             // The person is at the page: a mark goes on as in her chat (S-72).
             if !web {
                 ender(e);

@@ -1600,11 +1600,7 @@ pub(crate) fn tick(
             let look = |s: &mut State| (waits(s), theirs(s) > 0, s.queue.clone());
             let (first, said, queue) = with_state(d, &key, look).ok()?;
             idea |= queue.iter().any(|q| q.idea.is_some() || q.review.is_some());
-            let held = !said
-                && (first.as_ref()).is_some_and(|q| !q.hers())
-                && channel_head(d, &key)
-                    .is_some_and(|(run, _)| d.runs.join(run).join(STOPPED).exists());
-            let first = first.filter(|_| !held)?;
+            let first = first.filter(|q| !kept_back(d, &key, q, said))?;
             if person_channels::is_hidden(d, &key) {
                 authors.push((key, first, queue));
                 return None;
@@ -1645,6 +1641,14 @@ pub(crate) fn tick(
         }
     }
     false
+}
+
+/// Whether `first`, which waits in channel `key`, starts no turn: a limit cut one there, and it goes
+/// with the person's next message (`said`: one waits).
+fn kept_back(d: &Dirs, key: &str, first: &Queued, said: bool) -> bool {
+    !said
+        && !first.hers()
+        && channel_head(d, key).is_some_and(|(run, _)| d.runs.join(run).join(STOPPED).exists())
 }
 
 /// Starts the turn of what waits in channel `key` (`first`, of `queue`), unless its conversation is
@@ -1797,8 +1801,11 @@ fn where_is(d: &Dirs, key: &str) -> (Option<(String, String)>, bool) {
 /// Whether Clio works in the channel now, or will as soon as she can: a message waits there.
 pub(crate) fn busy(d: &Dirs, key: &str) -> bool {
     // One that took its messages a moment ago may have no session yet.
-    let on = |s: &mut State| waits(s).is_some() || !s.taken.is_empty();
-    where_is(d, key).1 || with_state(d, key, on).unwrap_or(false)
+    let on = |s: &mut State| (waits(s), theirs(s) > 0, !s.taken.is_empty());
+    where_is(d, key).1
+        || with_state(d, key, on).is_ok_and(|(first, said, taken)| {
+            taken || first.is_some_and(|q| !kept_back(d, key, &q, said))
+        })
 }
 
 /// `POST /api/channels/<key>/new`: the person begins a new conversation of the channel, as with the
