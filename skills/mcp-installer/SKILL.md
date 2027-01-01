@@ -99,8 +99,8 @@ and all the person does is click «Allow» in Google. Say nothing of clients or 
 
 The rest of this section is only for who wants a client of their own, in their own Google Cloud
 project (they say so, their admin asks for it, or Clio answers that a client is missing). Look first
-whether you have Clio Browser: only with it do you make the client for them, and then all they do is
-click «Allow» in Google. Never promise that without it.
+whether a browser of theirs is connected (`browser`, action `tabs`): only with it do you prepare the
+client for them, and they create it and give you its file. Never promise that without it.
 
 Without it, the person gets the file and adds it on Clio's page, once. Your first line says what is
 left and that it is only this once, not that it cannot be done; then only these steps, with the link:
@@ -113,7 +113,7 @@ left and that it is only this once, not that it cannot be done; then only these 
   card («Ya tengo el archivo del cliente / I have the client's file»), and then they ask you again.
   Never ask them to put a file in a folder, to paste it in the chat or to run a command.
 
-With Clio Browser, make it in this order, saying in one line what you are doing in their browser
+With their browser, make it in this order, saying in one line what you are doing in their browser
 before each step:
 
 1. A project of theirs in console.cloud.google.com (a new one named `clio`, or one they name).
@@ -129,14 +129,14 @@ before each step:
    `github.com`). External starts in «Testing»; publish it then.
 4. A client of type «Desktop app», with «Use this client for an AI-powered agent» checked: without
    it Google's MCP servers answer 401 to every token. It can take a few minutes to apply.
-5. Its JSON: click «Download JSON» in the dialog that shows the client, by `evaluate`, never by
-   reading the dialog or a snapshot of it (it shows the client's secret), and never open the file.
-   It lands in `~/Downloads/client_secret_<id>.json`; find its name with `downloads`, not by
-   reading it.
+5. Stop before «Create» on that form: the dialog after it shows the client's secret, which is not for
+   you to read. The person presses it, then «Download JSON», and adds the file on Clio's page as
+   above. Do not look at that tab again until they close the dialog.
 
 Then propose each server with `catalog`, `profile` (the account's short name: `trabajo`,
 `personal`), `account` (its address, so Google offers that account) and, on the first one only,
-`client_file` (the JSON's path, absolute or `~/…`): `mcp_propose {"catalog": "gmail", "reason":
+`client_file` (the JSON's path, absolute or `~/…`) when the file is on this machine and was not added
+on the page: `mcp_propose {"catalog": "gmail", "reason":
 "...", "profile": "trabajo", "account": "ana@empresa.com", "client_file":
 "~/Downloads/client_secret_….json"}`. Clio reads the file when the person approves, keeps the client
 in the vault for the whole family and removes the file; the other servers need no `client_file`. A

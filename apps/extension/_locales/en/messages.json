@@ -1,0 +1,17 @@
+{
+  "name": { "message": "Clio in your browser" },
+  "description": { "message": "Lets your Clio read and use the tabs of this browser, in sight and with your yes for what goes out in your name." },
+  "using": { "message": "Clio is using this tab" },
+  "stop": { "message": "Stop" },
+  "connect": { "message": "Connect to this Clio" },
+  "connectHelp": { "message": "Clio will be able to read and use the tabs of this browser. Connect only to the Clio that is yours." },
+  "openClio": { "message": "Open your Clio's page in this tab, then press this icon again to connect it." },
+  "connected": { "message": "Clio can use this browser" },
+  "paused": { "message": "Paused: Clio cannot use this browser" },
+  "unreachable": { "message": "Clio does not answer. It connects by itself when she is back." },
+  "pause": { "message": "Pause" },
+  "resume": { "message": "Resume" },
+  "disconnect": { "message": "Disconnect" },
+  "signIn": { "message": "Come into Clio's page first, then connect." },
+  "notClio": { "message": "This page did not answer as Clio." }
+}

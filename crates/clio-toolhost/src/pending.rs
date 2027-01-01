@@ -780,9 +780,15 @@ fn cannot_work_here(
 /// What follows the words of an MCP call closed as not run (`not_run`), wherever it is told.
 pub const NOT_RUN_CLOSED: &str = "it is closed, and the same call asked again is a new item";
 
-/// `p` is an MCP call the person approved that could not run: closed as `not run`, never again.
+/// `p` is asked of someone else's program, an MCP server or the person's browser (S-102): its
+/// answer is outside text, and one that cannot run is closed.
+pub fn reaches(p: &Pending) -> bool {
+    matches!(p.tool.as_str(), "mcp_call" | crate::browser::TOOL)
+}
+
+/// `p` is such a call the person approved that could not run: closed as `not run`, never again.
 pub fn not_run(p: &Pending) -> bool {
-    p.tool == "mcp_call"
+    reaches(p)
         && matches!(
             p.state,
             State::Done {
@@ -1362,9 +1368,7 @@ impl ToolHost {
                         (held.unwrap_or_default().to_owned(), "host/aside")
                     }
                     // `set_aside` gave back the same call, already waiting.
-                    Err(None) if found && req.tool == "mcp_call" => {
-                        (already_text(&p), "host/aside")
-                    }
+                    Err(None) if found && reaches(&p) => (already_text(&p), "host/aside"),
                     Err(None) => (self.kept_text(state, &p), "host/aside"),
                     Err(Some(why)) => (
                         format!(
@@ -1559,7 +1563,7 @@ impl ToolHost {
         })?;
         let code = data.get("exit_code").and_then(Value::as_i64);
         // An MCP call that could not run (Clio's own words, not the server's) was closed.
-        let closed = p.tool == "mcp_call" && !external;
+        let closed = reaches(p) && !external;
         crate::grant::done(
             state,
             &w,
@@ -1571,7 +1575,7 @@ impl ToolHost {
             },
         );
         let rule = approved_rule(Some(&w.id), "");
-        if p.tool == "mcp_call" && external {
+        if reaches(p) && external {
             return Ok(self.mcp_outside(req, ok, rule, &content, &p.what));
         }
         let ran = if closed {
@@ -1680,7 +1684,7 @@ impl ToolHost {
             .approve_as(&p.id, now_ms(), Some(id), Some((req, cancel)))
             .map_err(Some)?;
         let rule = approved_rule(Some(id), "");
-        if p.tool == "mcp_call" && external {
+        if reaches(p) && external {
             return Ok(self.mcp_outside(req, ok, rule, &content, &p.what));
         }
         Ok(Response {
@@ -1845,11 +1849,17 @@ impl ToolHost {
                 return Err(format!("{id} is not of a kind the person taught"));
             }
         }
-        // An MCP call: the exact server, tool and arguments shown, through the session's client.
-        if p.tool == "mcp_call" {
+        // An MCP call: the exact server, tool and arguments shown, through the session's client. Or
+        // an order for the person's browser, as shown.
+        if reaches(&p) {
             let _taken = claim(state, id).map_err(|_| format!("{id} already ran"))?;
             // One that cannot run is closed, its claim kept: the same call again is a new item.
-            let (ran, exit_code, outcome) = match self.mcp_approved(&p.args, granted.is_none()) {
+            let done = if p.tool == crate::browser::TOOL {
+                self.browser_approved(&p.args)
+            } else {
+                self.mcp_approved(&p.args, granted.is_none())
+            };
+            let (ran, exit_code, outcome) = match done {
                 Ok((ok, raw)) => (
                     (ok, raw, Value::Null, true),
                     Some(i64::from(!ok)),
@@ -1867,7 +1877,7 @@ impl ToolHost {
                 ),
             };
             if let Err(e) = log_line(
-                state, &p.run, &p.session, "mcp_call", &p.what, false, outcome, rule, None,
+                state, &p.run, &p.session, &p.tool, &p.what, false, outcome, rule, None,
             ) {
                 eprintln!("clio-toolhost: the action log lost a line: {e}");
             }

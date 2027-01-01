@@ -52,7 +52,7 @@ pub const GUARD_TOOLS: [&str; 24] = [
 /// wakes' three (S-82), the desktop notification (S-83), the person's suggestions (S-85) and the
 /// person's board (S-89), the channels (S-90), the documents (S-99), the images (S-101) and
 /// Clio's own recent trouble (S-58).
-pub const HOST_GUARD_TOOLS: [&str; 33] = [
+pub const HOST_GUARD_TOOLS: [&str; 34] = [
     "job_output",
     "job_stop",
     "service_write",
@@ -85,6 +85,7 @@ pub const HOST_GUARD_TOOLS: [&str; 33] = [
     "doc_read",
     "doc_reply",
     "image_show",
+    "browser",
     "self_check",
 ];
 /// A review's tools (`REVIEW_TOOL_NAMES`): the reading tools and `bash`, whatever the mode. A
@@ -114,8 +115,8 @@ pub fn scrub_json(key: &str) -> String {
     json!({ crate::connector::MODEL_KEY_NAME: key }).to_string()
 }
 
-pub const HOST_PROMPT_NAME: &str = "clio-host@45";
-pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@45.md");
+pub const HOST_PROMPT_NAME: &str = "clio-host@46";
+pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@46.md");
 /// The prompt of a subagent (S-73), reader or writer.
 pub const SUBAGENT_PROMPT_NAME: &str = "clio-subagent@2";
 pub const SUBAGENT_PROMPT: &str = include_str!("../../../../prompts/system/clio-subagent@2.md");
@@ -1079,7 +1080,7 @@ mod tests {
         // The model once took "Jev" (the judge) for the person's name: the judge is not named to it.
         assert!(!PROMPT.contains("Jev"));
         assert!(PROMPT.starts_with("version: 32\n"));
-        assert!(HOST_PROMPT.starts_with("version: 45\n"));
+        assert!(HOST_PROMPT.starts_with("version: 46\n"));
         for t in ["skill_write", "skill_report"] {
             assert!(PROMPT.contains(&format!("`{t}`")) && HOST_PROMPT.contains(&format!("`{t}`")));
         }
@@ -2139,19 +2140,31 @@ mod tests {
         }
     }
 
-    // S-101: `clio-host@45` is `@44` with one line more: what is better seen goes as an image.
+    // S-102: `clio-host@46` is `@45` with one line more: the person's own browser. S-101: `@45` is
+    // `@44` with one: what is better seen goes as an image.
     #[test]
-    fn the_host_prompt_45_only_adds_the_images() {
-        assert_eq!(HOST_PROMPT, file("clio-host@45.md"));
-        let line = HOST_PROMPT.lines().find(|l| l.contains("`image_show`"));
-        let line = format!("{}\n", line.unwrap());
-        assert!(line.contains("Look at it first with `read`"));
-        assert_eq!(
-            HOST_PROMPT
-                .replacen("version: 45", "version: 44", 1)
-                .replacen(&line, "", 1),
-            file("clio-host@44.md")
-        );
+    fn the_host_prompts_46_and_45_each_add_one_line() {
+        assert_eq!(HOST_PROMPT, file("clio-host@46.md"));
+        for (new, old, tool, says) in [
+            (
+                46,
+                45,
+                "is `browser`",
+                "it waits for their yes with what is written in sight",
+            ),
+            (45, 44, "`image_show`", "Look at it first with `read`"),
+        ] {
+            let of = |n: i32| file(&format!("clio-host@{n}.md"));
+            let prompt = of(new);
+            let line = prompt.lines().find(|l| l.contains(tool)).unwrap();
+            assert!(line.contains(says), "{line}");
+            assert_eq!(
+                prompt
+                    .replacen(&format!("version: {new}"), &format!("version: {old}"), 1)
+                    .replacen(&format!("{line}\n"), "", 1),
+                of(old)
+            );
+        }
     }
 
     // S-100: `clio-host@44` is `@43` but for a long job, done apart and looked at before it is told, and
@@ -2545,7 +2558,7 @@ mod tests {
     fn a_prompt_without_blocks_loses_its_placeholder() {
         assert_eq!(
             (HOST_PROMPT_NAME, PROMPT_NAME),
-            ("clio-host@45", "clio-agent@32")
+            ("clio-host@46", "clio-agent@32")
         );
         for p in [HOST_PROMPT, PROMPT] {
             assert_eq!(p.matches(PERSON_BLOCKS).count(), 1);

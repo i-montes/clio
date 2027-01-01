@@ -1278,6 +1278,56 @@ fn an_mcp_call_shows_its_whole_arguments_in_the_chat() {
     );
 }
 
+// S-102: an act in the person's browser says all that their yes covers: what is answered to the
+// page's question, each field `fill` writes in by its name, and which one of many a button is of.
+#[test]
+fn an_act_in_the_browser_shows_all_its_yes_covers() {
+    let card = |action: &str, args: serde_json::Value| {
+        let p = serde_json::json!({ "id": "ab01", "class": "send", "tool": clio_toolhost::browser::TOOL,
+            "args": { "action": action, "call": "", "args": args }, "hash": "", "what": "",
+            "run": "r1", "session": "s1", "created_ms": 0, "expires_ms": 1, "state": "waiting",
+            "reason": clio_toolhost::grant::PAGE_ACT });
+        let p = serde_json::from_value(p).unwrap();
+        let (rows, _) = super::ask::BlockAsk::new(&p, false).unwrap().plain.unwrap();
+        (rows.into_iter().map(|(_, l)| l))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let asked = card(
+        "dialog",
+        serde_json::json!({ "accept": true, "site": "a.example", "same": "A quién?", "text": "eva@example.com" }),
+    );
+    assert!(asked.contains("«A quién?», on a.example"), "{asked}");
+    assert!(asked.contains("answer: eva@example.com"), "{asked}");
+    let fill = card(
+        "fill",
+        serde_json::json!({ "fields": [{ "ref": "e1", "value": true }, { "ref": "e2", "value": "1" }],
+            "same": { "site": "a.example", "fields": [{ "name": "Permitir", "near": "Ana Pérez" },
+                { "name": "Quién ve", "near": "Informe", "to": "Público", "host": "b.example" }] } }),
+    );
+    for l in [
+        "fill this in on a.example",
+        "Permitir (Ana Pérez): true",
+        "Quién ve (Informe) [b.example]: Público",
+    ] {
+        assert!(fill.contains(l), "{l}: {fill}");
+    }
+    let row = card(
+        "click",
+        serde_json::json!({ "same": { "role": "button", "name": "Eliminar", "text": "Eliminar",
+            "site": "a.example", "host": "a.example", "near": "Informe final Eliminar", "around": "Para Ana",
+            "path": "/proyecto/a", "blind": true, "fields": [["Buscar", "x"]] } }),
+    );
+    for l in [
+        "on the page /proyecto/a",
+        "beside it, it says: Informe final",
+        "in its box, it says: Para Ana",
+        "another site's",
+    ] {
+        assert!(row.contains(l), "{l}: {row}");
+    }
+}
+
 // S-70: `/mcp confirm` puts EVERY tool in the chat (its mode in plain words and its description),
 // in line with the other questions (never over one already open), under the approval timing
 // rule; Enter confirms exactly the list shown (its digest goes along).

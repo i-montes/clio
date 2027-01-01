@@ -880,6 +880,9 @@ impl BlockAsk {
         if p.tool == "mcp_call" {
             return Some(Self::mcp_call(p, suspect));
         }
+        if p.tool == clio_toolhost::browser::TOOL {
+            return Some(Self::browser(p, suspect));
+        }
         // A skill from outside: what it is, where from and what the judge said, every list whole.
         if p.tool == clio_toolhost::skill_add::TOOL {
             let mut b = Self::rows(
@@ -1033,6 +1036,170 @@ impl BlockAsk {
             skill: None,
             plain: Some((rows, yes.to_owned())),
         }
+    }
+
+    /// An act in the person's browser set aside (S-102): the button, the site, why it waits, and
+    /// all that is written there, from what the extension saw, never from the model's words.
+    fn browser(p: &clio_toolhost::pending::Pending, suspect: bool) -> Self {
+        let (a, look) = (&p.args["args"], &p.args["args"]["same"]);
+        let line = |v: &serde_json::Value| {
+            let s = match v {
+                serde_json::Value::Null => String::new(),
+                serde_json::Value::String(s) => s.clone(),
+                v => v.to_string(),
+            };
+            sanitize::line(&s).trim().to_owned()
+        };
+        let (name, site) = (line(&look["name"]), line(&look["site"]));
+        // A button with no name for a screen reader says what it shows.
+        let said = line(&look["text"]);
+        let button = if name.is_empty() {
+            said.clone()
+        } else {
+            name.clone()
+        };
+        let action = p.args["action"].as_str().unwrap_or("");
+        let head = match action {
+            "click" => crate::tr!(
+                "Clio quiere pulsar «{button}» en {site}.",
+                "Clio wants to press «{button}» on {site}."
+            ),
+            "press" if look.is_object() => crate::tr!(
+                "Clio quiere pulsar la tecla {} en «{button}», en {site}.",
+                "Clio wants to press the {} key in «{button}», on {site}.",
+                line(&a["key"])
+            ),
+            "dialog" => crate::tr!(
+                "Clio quiere responder que sí a «{}», en {}.",
+                "Clio wants to answer yes to «{}», on {}.",
+                line(look),
+                line(&a["site"])
+            ),
+            "fill" => crate::tr!(
+                "Clio quiere llenar esto en {site}.",
+                "Clio wants to fill this in on {site}."
+            ),
+            "open" => crate::tr!(
+                "Clio quiere abrir {} en tu navegador.",
+                "Clio wants to open {} in your browser.",
+                line(&a["url"])
+            ),
+            _ => crate::tr!(
+                "Clio quiere usar tu navegador: {}.",
+                "Clio wants to use your browser: {}.",
+                line(&p.args["call"])
+            ),
+        };
+        let mut rows = vec![(Part::Head, head)];
+        if !said.is_empty() && said != button {
+            rows.push((
+                Part::Warn,
+                crate::tr!(
+                    "en la pantalla dice «{said}»",
+                    "on the screen it says «{said}»"
+                ),
+            ));
+        }
+        if look["host"].is_string() && line(&look["host"]) != site {
+            rows.push((
+                Part::Warn,
+                crate::tr!(
+                    "está en un recuadro de {}",
+                    "it is in a frame of {}",
+                    line(&look["host"])
+                ),
+            ));
+        }
+        rows.push((
+            Part::Label,
+            crate::tr!(
+                "por qué te espera: {}",
+                "why it waits for you: {}",
+                sanitize::line(&crate::cli::pending::reason_shown(
+                    p.reason.as_deref().unwrap_or("")
+                ))
+                .trim()
+            ),
+        ));
+        let path = line(&look["path"]);
+        if !path.is_empty() && path != "/" {
+            rows.push((
+                Part::Label,
+                crate::tr!("en la página {path}", "on the page {path}"),
+            ));
+        }
+        // Which one of many it is, and who it goes to.
+        let (near, around) = (line(&look["near"]), line(&look["around"]));
+        if !near.is_empty() {
+            rows.push((
+                Part::Label,
+                crate::tr!("a su lado dice: {near}", "beside it, it says: {near}"),
+            ));
+        }
+        if !around.is_empty() && !near.contains(&around) {
+            rows.push((
+                Part::Label,
+                crate::tr!(
+                    "en su recuadro dice: {around}",
+                    "in its box, it says: {around}"
+                ),
+            ));
+        }
+        if look["blind"] == true {
+            rows.push((
+                Part::Warn,
+                crate::cli::words::pick(
+                    "tiene al lado una parte de otro sitio, que Clio no puede leer",
+                    "part of it is another site's, which Clio cannot read",
+                )
+                .into(),
+            ));
+        }
+        // For a yes to what the page asks, what is answered; to fill, what is written in each.
+        let mut fields: Vec<serde_json::Value> = match action {
+            "fill" => (look["fields"].as_array().into_iter().flatten())
+                .zip(a["fields"].as_array().into_iter().flatten())
+                .map(|(seen, f)| {
+                    let mut name = line(&seen["name"]);
+                    // A box to tick, or a list, is one of many as a button is.
+                    let near = line(&seen["near"]);
+                    let picks = f["value"].is_boolean() || seen["to"].is_string();
+                    if picks && !near.is_empty() {
+                        name = format!("{name} ({near})");
+                    }
+                    if line(&seen["host"]) != site && seen["host"].is_string() {
+                        name = format!("{name} [{}]", line(&seen["host"]));
+                    }
+                    serde_json::json!([name, clio_toolhost::browser::filled(f, seen)])
+                })
+                .collect(),
+            _ => look["fields"].as_array().cloned().unwrap_or_default(),
+        };
+        if let ("dialog", Some(t)) = (action, a["text"].as_str().filter(|t| !t.is_empty())) {
+            let answer = crate::cli::words::pick("respuesta", "answer");
+            fields.push(serde_json::json!([answer, t]));
+        }
+        if !fields.is_empty() {
+            rows.push((
+                Part::Label,
+                crate::cli::words::pick("lo que está escrito:", "what is written:").into(),
+            ));
+        }
+        for f in &fields {
+            let text = format!("{}: {}", line(&f[0]), f[1].as_str().unwrap_or(""));
+            rows.extend(
+                sanitize::multiline(&text)
+                    .lines()
+                    .map(|l| (Part::Text, if l.is_empty() { " ".into() } else { l.into() })),
+            );
+        }
+        let mut b = Self::rows(
+            &site,
+            rows,
+            crate::cli::words::pick(" sí, hazlo", " yes, do it"),
+        );
+        b.suspect = suspect;
+        b
     }
 
     /// An MCP tool's call set aside (S-70): the server, the tool, why it waits, and the whole

@@ -102,6 +102,7 @@ fn the_catalog_of_the_guard_is_one_jev_can_be_asked_about() {
             "doc_read",
             "doc_reply",
             "image_show",
+            "browser",
             "self_check"
         ]
     );
@@ -112,5 +113,5 @@ fn the_catalog_of_the_guard_is_one_jev_can_be_asked_about() {
         .collect();
     let hints = parse_catalog(&json!(catalog)).unwrap();
     let questions = tool_questions(&hints).unwrap();
-    assert_eq!(questions.len(), tool_names(&src).len() + 33);
+    assert_eq!(questions.len(), tool_names(&src).len() + 34);
 }

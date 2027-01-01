@@ -68,7 +68,7 @@ fn code_file(dirs: &Dirs) -> PathBuf {
     dirs.data.join("web/code.json")
 }
 
-fn write_json<T: Serialize>(path: &std::path::Path, v: &T) -> Res<()> {
+pub(super) fn write_json<T: Serialize>(path: &std::path::Path, v: &T) -> Res<()> {
     if let Some(dir) = path.parent() {
         mkdir_private(dir)?;
     }

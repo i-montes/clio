@@ -4247,8 +4247,8 @@ impl ChatSession {
     /// withheld it: outside text, so the judge reads it before the model does.
     fn judged_outcome(&self, p: &Pending) -> (String, bool) {
         let (socket, session) = (&self.toolhost.socket, &self.pi.session_id);
-        // An MCP server's answer: the session is marked before the model reads it.
-        if p.tool == "mcp_call" {
+        // An MCP server's answer, or a page's: the session is marked before the model reads it.
+        if clio_toolhost::pending::reaches(p) {
             jev::taint_session(socket, session, false);
         }
         let what = pending::outcome(p);

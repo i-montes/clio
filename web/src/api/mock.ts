@@ -769,6 +769,7 @@ const fixed: Record<string, unknown> = {
     ],
   },
   "/api/parts/mcp": mcp,
+  "/api/browsers": { browsers: [{ id: "a1b2c3", name: "Google Chrome · macOS", on: true, paused: false, old: false }] },
   "/api/parts/skills": {
     skills: [
       {
